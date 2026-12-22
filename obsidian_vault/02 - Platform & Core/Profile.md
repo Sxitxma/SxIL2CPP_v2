@@ -29,11 +29,12 @@ platforms:
 
 On huge Unity games (30,000+ classes) with heavy BeeByte obfuscation, running dozens of structural `ClassQuery` scans on every launch can add cold-start latency — and when a minor game patch breaks a single obfuscated field, recompiling and redistributing a new native binary to every user is slow.
 
-`Sx::Profile` is an **opt-in** (`SX_ENABLE_PROFILES`, default `0`), zero-external-dependency JSON profile store for [[Bindings & BindingSet|Sx::BindingSet]] providing two capabilities:
+`Sx::Profile` is an **opt-in** (`SX_ENABLE_PROFILES`, default `0`), zero-external-dependency JSON profile store for [Sx::BindingSet](Bindings%20&%20BindingSet.md) providing two capabilities:
 1. **Fast Cold-Start Binding Cache (`SaveCache` / `LoadCache`):** Serializes resolved `BindingSet` entries keyed by `ProfileKey` (`buildId`, `appVersion`, `platform`, `arch`). On subsequent launches against the **exact same binary** (`Env::ModuleBuildId(Sx::Module())`), `LoadCache` verifies the key + metadata tokens/offsets/ABI and seeds every binding directly — skipping expensive query scans! Any game update automatically marks the cache `stale = true` without mutating `BindingSet`.
 2. **Metadata-Validated JSON Hotfix Overrides (`LoadOverrides` / `ApplyOverridesJson`):** Applies human-authored or `sx_cli.py diff`-generated JSON overrides on patch day, **validating every single overridden class, field offset, static flag, `TypeEnum`, method `argCount`, `RVA`, and C++ ABI against live IL2CPP metadata** before seeding! Malformed or ABI-mismatched JSON entries are safely rejected in `ProfileLoadResult::issues` so bad hotfix JSON can **never** crash the game.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Profile.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Profile`
@@ -173,16 +174,18 @@ bool BootBindingsWithProfiles(Sx::BindingSet& set) {
 
 ## Pitfalls & Best Practices
 
-> [!tip] Always Give Every `BindingSet::Add(...)` Entry a Stable Explicit `label`
+> [!TIP]
+> **Always Give Every `BindingSet::Add(...)` Entry a Stable Explicit `label`**
 > `Sx::Profile` matches JSON entries to your C++ bindings by their `BindingSet` label (e.g., `"Player"`, `"Player.Health"`). Explicit, stable labels keep hotfix JSON files clean and readable even when the underlying C# names are BeeByte-obfuscated!
 
-> [!note] Safe Behavior When `SX_ENABLE_PROFILES == 0`
+> [!NOTE]
+> **Safe Behavior When `SX_ENABLE_PROFILES == 0`**
 > You can leave `LoadCache` / `SaveCache` / `LoadOverrides` in your startup path even when building with `SX_ENABLE_PROFILES=0`: the inline stubs compile cleanly and `BindingSet::ResolveAll()` simply performs standard resolution.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Bindings & BindingSet]] · [[Exports]] · [[Initializer]] · [[CacheRegistry]] · [[Log]]
-- **Paired With:** [[Env]] (`ModuleBuildId`) · [[Paths]] (`CacheDir`, `WritableDir`) · [[Offline CLI (sx_cli)]] (`diff`)
-- **Concepts & Recipes:** [[Obfuscation & Pattern Matching]] · [[Compile-Time & Opt-In Policy]] · [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
+- **Built On:** [Bindings & BindingSet](Bindings%20&%20BindingSet.md) · [Exports](Exports.md) · [Initializer](Initializer.md) · [CacheRegistry](CacheRegistry.md) · [Log](Log.md)
+- **Paired With:** [Env](Env.md) (`ModuleBuildId`) · [Paths](Paths.md) (`CacheDir`, `WritableDir`) · [Offline CLI (sx_cli)](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md) (`diff`)
+- **Concepts & Recipes:** [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)

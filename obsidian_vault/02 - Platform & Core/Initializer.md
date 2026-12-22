@@ -26,16 +26,17 @@ platforms:
 
 ## Plain-English Overview
 
-`Core/Initializer.hpp` orchestrates the complete startup and teardown lifecycle of `SxIL2CPP_v2`: waiting for the IL2CPP runtime binary (`GameAssembly.dll`, `libil2cpp.so`, or `UnityFramework`), resolving exports (with obfuscated affix recovery or custom resolver), waiting for `il2cpp_domain_get()` to become ready, optionally attaching the calling thread, and probing 3-tier [[RuntimeLayout]].
+`Core/Initializer.hpp` orchestrates the complete startup and teardown lifecycle of `SxIL2CPP_v2`: waiting for the IL2CPP runtime binary (`GameAssembly.dll`, `libil2cpp.so`, or `UnityFramework`), resolving exports (with obfuscated affix recovery or custom resolver), waiting for `il2cpp_domain_get()` to become ready, optionally attaching the calling thread, and probing 3-tier [RuntimeLayout](RuntimeLayout.md).
 
 It offers both **synchronous `Sx::Init()`** (for dedicated worker threads) and **loader-lock-safe, non-blocking `Sx::InitAsync()`** (for `DllMain`, `JNI_OnLoad`, and iOS `__attribute__((constructor))`), plus clean, deterministic teardown via **`Sx::Shutdown()`**.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Initializer.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
 > - **Toggle:** Always-On
-> - **4-Platform Support:** Identical API across Windows (`GameAssembly.dll`), Linux (`libil2cpp.so`), Android (`libil2cpp.so`), and iOS (`UnityFramework`, auto-fallback to image 0). `InitAsync` uses [[ModuleWatcher]] so it never blocks loader locks on any OS.
+> - **4-Platform Support:** Identical API across Windows (`GameAssembly.dll`), Linux (`libil2cpp.so`), Android (`libil2cpp.so`), and iOS (`UnityFramework`, auto-fallback to image 0). `InitAsync` uses [ModuleWatcher](ModuleWatcher.md) so it never blocks loader locks on any OS.
 
 ---
 
@@ -58,10 +59,10 @@ struct InitOptions {
 |---|---|---|
 | `moduleName` | `SX_GAME_ASSEMBLY_NAME` | Target IL2CPP module name (copied internally by `InitAsync`, so temporary strings are safe!). |
 | `timeoutMs` | `SX_INIT_TIMEOUT_MS` (`15000`) | Maximum wait time (ms) for module load **and** for `il2cpp_domain_get()` to return non-null after early module load. |
-| `customExportResolver` | `nullptr` | Optional `std::function<void*(std::string_view)>` checked before `DynLib::GetSymbol` (e.g., for [[Binary ExportRecovery]] on stripped binaries). |
-| `allowObfuscatedExports` | `true` | Enables single-pass `O(S)` export affix recovery in [[Exports]] if any required export fails exact lookup. |
+| `customExportResolver` | `nullptr` | Optional `std::function<void*(std::string_view)>` checked before `DynLib::GetSymbol` (e.g., for [Binary ExportRecovery](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ExportRecovery.md) on stripped binaries). |
+| `allowObfuscatedExports` | `true` | Enables single-pass `O(S)` export affix recovery in [Exports](Exports.md) if any required export fails exact lookup. |
 | `attachThread` | `true` | Automatically calls `il2cpp_thread_attach(domain)` on the initializing thread if not already attached. |
-| `probeLayout` | `true` | Automatically runs `Sx::ProbeRuntimeLayout()` ([[RuntimeLayout]]) before marking initialized. |
+| `probeLayout` | `true` | Automatically runs `Sx::ProbeRuntimeLayout()` ([RuntimeLayout](RuntimeLayout.md)) before marking initialized. |
 
 ### 2. `enum class InitResult : uint8_t`
 
@@ -70,7 +71,7 @@ struct InitOptions {
 | `InitResult::Ok` | Initialization succeeded; `IsInitialized() == true`. |
 | `InitResult::AlreadyInitialized` | `Sx::Init()` was called when already initialized (not an error; previous state untouched). |
 | `InitResult::ModuleNotFound` | Timed out waiting for `moduleName` (and no `customExportResolver` provided), or cancelled. |
-| `InitResult::MissingRequiredExports` | One or more `REQ` exports in [[Exports]] could not be resolved (see `Sx::Log` for exact missing names). |
+| `InitResult::MissingRequiredExports` | One or more `REQ` exports in [Exports](Exports.md) could not be resolved (see `Sx::Log` for exact missing names). |
 | `InitResult::DomainUnavailable` | `il2cpp_domain_get()` remained `nullptr` until `timeoutMs` elapsed (exports are cleanly reset). |
 
 ### 3. `using InitCallback` & Functions
@@ -153,16 +154,18 @@ void WorkerThreadMain() {
 
 ## Pitfalls & Best Practices
 
-> [!caution] Never Call Synchronous `Sx::Init()` Inside `DllMain`, `JNI_OnLoad`, or iOS Constructors
+> [!CAUTION]
+> **Never Call Synchronous `Sx::Init()` Inside `DllMain`, `JNI_OnLoad`, or iOS Constructors**
 > `Sx::Init()` polls and sleeps waiting for the IL2CPP binary to load and initialize its domain. Calling it inside an OS loader callback causes a permanent loader-lock deadlock. Always call **`Sx::InitAsync(...)`** from loader entry points!
 
-> [!tip] `Sx::Shutdown()` Supports Full Re-Initialization (`Init` → `Shutdown` → `Init`)
+> [!TIP]
+> **`Sx::Shutdown()` Supports Full Re-Initialization (`Init` → `Shutdown` → `Init`)**
 > Because `Shutdown()` runs every `CacheRegistry` hook (resetting all `BoundClass`/`BoundField`/`BoundMethod`, `MetadataIndex`, `Lifecycle`, and `ModuleWatcher`) and re-enables `Dispatcher::Reset()` on the next `Init()`, you can safely unload and re-initialize your mod without leaking stale pointers.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Orchestrates:** [[Exports]] · [[RuntimeLayout]] · [[CacheRegistry]] · [[ModuleWatcher]] · [[UnityDispatcher]] · [[DynLib]]
-- **Used With:** [[ThreadGuard]] · [[Env]] · [[Lifecycle]] · [[Binary ExportRecovery]]
-- **Concepts:** [[Threading & Main-Thread Dispatch]] · [[Cross-Platform Architecture]]
+- **Orchestrates:** [Exports](Exports.md) · [RuntimeLayout](RuntimeLayout.md) · [CacheRegistry](CacheRegistry.md) · [ModuleWatcher](ModuleWatcher.md) · [UnityDispatcher](UnityDispatcher.md) · [DynLib](DynLib.md)
+- **Used With:** [ThreadGuard](ThreadGuard.md) · [Env](Env.md) · [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [Binary ExportRecovery](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ExportRecovery.md)
+- **Concepts:** [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)

@@ -30,7 +30,8 @@ Many mobile and injected C++ projects compile with `-fno-exceptions` or cannot a
 
 `Core/Result.hpp` provides **`Sx::ErrorCode`**, zero-allocation **`Sx::Error`** (with an inline 96-byte formatted detail buffer), and a lightweight C++20 **`Sx::Result<T, E = Error>`** (plus **`Sx::Result<void, E>`** specialization) supporting `constexpr`, trivial copy/move/destruction propagation, move-only value types, and Rust/`std::expected`-style monadic chaining (`Map`, `AndThen`, `ValueOr`).
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Result.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
@@ -156,17 +157,19 @@ void SetupTakeDamage() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Notice the Polarity Difference Between `bool(result)` and `bool(error)`!
+> [!WARNING]
+> **Notice the Polarity Difference Between `bool(result)` and `bool(error)`!**
 > - `if (result)` is **`true` on success** (`result.Ok()`) — just like `std::expected` / `std::optional`.
 > - `if (err)` is **`true` when an error occurred** (`err.code != ErrorCode::Ok`) — just like `std::error_code`.
 > When in doubt, write `.Ok()` / `.HasError()` explicitly for crystal clarity!
 
-> [!caution] Never Call `.Value()` When `!res.Ok()` or `.Err()` When `res.Ok()`
+> [!CAUTION]
+> **Never Call `.Value()` When `!res.Ok()` or `.Err()` When `res.Ok()`**
 > Because `Result<T, E>` is `-fno-exceptions`-safe and union-backed, `.Value()` and `.Err()` are unchecked accessors. Always branch on `if (res)` or use `res.ValueOr(fallback)`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Used Directly By:** [[DebugChecks]] (`VerifyDirectCallAbi`) · [[Query v2]] · [[Memory Patch]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]]
+- **Used Directly By:** [DebugChecks](DebugChecks.md) (`VerifyDirectCallAbi`) · [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md) · [Memory Patch](../06%20-%20Hooking%20&%20Memory/Memory%20Patch.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md)

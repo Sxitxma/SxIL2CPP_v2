@@ -24,13 +24,15 @@ platforms:
 
 # `UnityObject` & `UnityObjectPtr<T>`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > Every Unity engine object (`GameObject`, `Transform`, `Component`, `Camera`, `Shader`, `Material`, `Texture2D`, `AssetBundle`) inherits from `UnityEngine.Object`, which has a **dual lifetime**: a managed C# shell living on the Boehm/IL2CPP GC heap and a native C++ engine object pointed to by `UnityEngine.Object.m_CachedPtr`. When Unity destroys an object (or unloads a scene), the native C++ object is freed and `m_CachedPtr` is zeroed **even though the managed `Il2CppObject*` pointer is still non-null** (Unity's infamous "fake null").
 >
 > `UnityObject` provides a zero-overhead, trivially copyable handle whose `IsAlive()` and `operator bool()` verify **both** the managed pointer and the dynamically probed native `m_CachedPtr`. For storing handles across frames or scene transitions, `UnityObjectPtr<T>` combines a weak GC handle (`Sx::GcWeakRef<Il2CppObject>`) with `m_CachedPtr` validation, and `LockAlive()` atomically promotes it to a move-only strong RAII root (`LockedUnityObject<T>`).
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
-> - **Unity 2018 – Unity 6 (6000+):** `m_CachedPtr` offset is never hardcoded; `CachedPtr()` reads `Sx::Layout().unityObject.cachedPtr` probed once at `Sx::Init()` via [[RuntimeLayout]] (handling 32-bit vs. 64-bit object header sizes and Unity 2018–6000+ layout changes). `DestroyImmediate()` automatically selects the 2-arg `DestroyImmediate(Object, bool)` overload and falls back to 1-arg `DestroyImmediate(Object)` if stripped.
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
+> - **Unity 2018 – Unity 6 (6000+):** `m_CachedPtr` offset is never hardcoded; `CachedPtr()` reads `Sx::Layout().unityObject.cachedPtr` probed once at `Sx::Init()` via [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) (handling 32-bit vs. 64-bit object header sizes and Unity 2018–6000+ layout changes). `DestroyImmediate()` automatically selects the 2-arg `DestroyImmediate(Object, bool)` overload and falls back to 1-arg `DestroyImmediate(Object)` if stripped.
 > - **Non-JB iOS (Titanox 6-Hook Budget):** Pure metadata/memory access and standard IL2CPP bindings—consumes **0 hardware breakpoint slots** and works identically on jailed and jailbroken iOS (`arm64` / `arm64e`).
 > - **Android Non-Root & BlueStacks:** Zero root or external process syscalls required. `CachedPtr()` reads directly from the in-process managed object header via `std::memcpy`, safe across ARM64, ARM32, x86, and x86_64 BlueStacks runtimes.
 > - **Compile-Time Toggle:** Always available in `SxIL2CPP_Core` (`unity.h` or `include/SxIL2CPP/Unity/UnityObject.hpp`).
@@ -53,12 +55,12 @@ Inherits `Sx::ManagedHandleTag`. Guaranteed by `static_assert`:
 | `constexpr UnityObject() noexcept = default` | Constructs a null handle. |
 | `constexpr UnityObject(std::nullptr_t) noexcept` | Constructs a null handle from `nullptr`. |
 | `constexpr explicit UnityObject(Il2CppObject* raw) noexcept` | Wraps a raw `Il2CppObject*`. |
-| `constexpr explicit UnityObject(Sx::Object obj) noexcept` | Wraps an existing [[Object\|Sx::Object]] handle. |
+| `constexpr explicit UnityObject(Sx::Object obj) noexcept` | Wraps an existing [Sx::Object](../03%20-%20API%20&%20Reflection/Object.md) handle. |
 | `Il2CppObject* Raw() const noexcept` | Returns the underlying raw `Il2CppObject*`. |
 | `bool Valid() const noexcept` | Returns `raw_ != nullptr` (managed pointer non-null only; does **not** check `m_CachedPtr`). |
 | `explicit operator bool() const noexcept` | Returns `IsAlive()` (both managed non-null **and** native `m_CachedPtr != nullptr`). |
 | `bool operator==(const UnityObject& other) const noexcept` | Pointer identity comparison (`raw_ == other.raw_`). |
-| `Sx::Object AsObject() const noexcept` | Converts to a generic [[Object\|Sx::Object]] handle. |
+| `Sx::Object AsObject() const noexcept` | Converts to a generic [Sx::Object](../03%20-%20API%20&%20Reflection/Object.md) handle. |
 
 #### Native Liveness & UnityEngine.Object Operations
 
@@ -82,7 +84,7 @@ Move-only RAII strong GC root returned by `UnityObjectPtr<T>::LockAlive()`. Keep
 | Signature | Description |
 | --- | --- |
 | `LockedUnityObject() noexcept = default` | Constructs an empty (invalid) locked handle. |
-| `explicit LockedUnityObject(Sx::GcRoot<Il2CppObject> root) noexcept` | Adopts an existing strong [[GcHandle & WriteBarrier\|Sx::GcRoot]]. |
+| `explicit LockedUnityObject(Sx::GcRoot<Il2CppObject> root) noexcept` | Adopts an existing strong [Sx::GcRoot](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md). |
 | `bool Valid() const noexcept` | Returns `root_.Get() != nullptr && UnityObject(root_.Get()).IsAlive()`. |
 | `explicit operator bool() const noexcept` | Returns `Valid()`. |
 | `Il2CppObject* Raw() const noexcept` | Returns the strongly rooted `Il2CppObject*`. |
@@ -156,22 +158,25 @@ void InspectObjectLifetime(Sx::Object rawObj) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Understand `Valid()` vs. `IsAlive()` / `operator bool()`
+> [!WARNING]
+> **Understand `Valid()` vs. `IsAlive()` / `operator bool()`**
 > - `Valid()` only checks `raw_ != nullptr` (pure pointer check, safe even before layout probing).
 > - `IsAlive()` and `if (obj)` check **both** `raw_ != nullptr` and `m_CachedPtr != nullptr`.
 > Never call native Unity methods (`Name()`, `Transform::Position()`, etc.) on an object where only `Valid()` is true; always check `if (obj)` or `obj.IsAlive()`.
 
-> [!caution] Do Not Store `UnityObject` Directly Across Frames
-> `UnityObject` is a non-owning raw pointer handle (just like `GameObject`, `Transform`, `Camera`). Storing it in a `std::vector` across frames risks both GC collection and dangling native pointers. Store `UnityObjectPtr<T>` (for a single object) or [[TripleSnapshot & ObjectCache|UnityObjectCache<T>]] (for collections), and call `LockAlive()` before touching it.
+> [!CAUTION]
+> **Do Not Store `UnityObject` Directly Across Frames**
+> `UnityObject` is a non-owning raw pointer handle (just like `GameObject`, `Transform`, `Camera`). Storing it in a `std::vector` across frames risks both GC collection and dangling native pointers. Store `UnityObjectPtr<T>` (for a single object) or [`UnityObjectCache<T>`](TripleSnapshot%20&%20ObjectCache.md) (for collections), and call `LockAlive()` before touching it.
 
-> [!tip] Main-Thread Requirement for Mutations
-> `Name()`, `SetName()`, `Destroy()`, `DestroyImmediate()`, and `DontDestroyOnLoad()` call into Unity's native engine and MUST be invoked on the Unity main thread (e.g., inside [[Lifecycle|Lifecycle::OnFrame]] or via [[UnityDispatcher]]).
+> [!TIP]
+> **Main-Thread Requirement for Mutations**
+> `Name()`, `SetName()`, `Destroy()`, `DestroyImmediate()`, and `DontDestroyOnLoad()` call into Unity's native engine and MUST be invoked on the Unity main thread (e.g., inside [Lifecycle::OnFrame](Lifecycle.md) or via [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md)).
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Core Foundations:** [[ManagedHandle & GC Safety]] · [[GcHandle & WriteBarrier]] · [[RuntimeLayout]] · [[Bindings & BindingSet]] · [[CacheRegistry]] · [[Types & Handles]]
-- **Built Directly On `UnityObject`:** [[Engine Facades]] · [[TripleSnapshot & ObjectCache]] · [[Coroutines]] (`BoundTo`) · [[Physics]] · [[Rendering & Shaders]] · [[Unity Services]]
-- **API Interop:** [[Object]] · [[String & SmallCStr]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Core Foundations:** [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)
+- **Built Directly On `UnityObject`:** [Engine Facades](Engine%20Facades.md) · [TripleSnapshot & ObjectCache](TripleSnapshot%20&%20ObjectCache.md) · [Coroutines](Coroutines.md) (`BoundTo`) · [Physics](Physics.md) · [Rendering & Shaders](Rendering%20&%20Shaders.md) · [Unity Services](Unity%20Services.md)
+- **API Interop:** [Object](../03%20-%20API%20&%20Reflection/Object.md) · [String & SmallCStr](../04%20-%20System%20Types/String%20&%20SmallCStr.md)

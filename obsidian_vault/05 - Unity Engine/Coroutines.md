@@ -26,15 +26,17 @@ platforms:
 
 # C++20 Frame-Paced Unity Coroutines (`Sx::Unity::Coro<T>`)
 
-> [!abstract] Plain-English Overview
-> `include/SxIL2CPP/Unity/Coroutine.hpp` brings Unity's `IEnumerator` coroutine ergonomics directly to C++20 via **`co_await`**: write sequential multi-frame logic (`NextFrame()`, `WaitFrames(n)`, `WaitSeconds(dt)`, `WaitUntil(pred)`, `WaitWhile(pred)`, nested child `Coro<T>`, `System::AsyncOperation`, `System::Task<T>`) stepped automatically on the Unity main thread by [[Lifecycle|Sx::Unity::Lifecycle::OnFrame]].
+> [!NOTE]
+> **Plain-English Overview**
+> `include/SxIL2CPP/Unity/Coroutine.hpp` brings Unity's `IEnumerator` coroutine ergonomics directly to C++20 via **`co_await`**: write sequential multi-frame logic (`NextFrame()`, `WaitFrames(n)`, `WaitSeconds(dt)`, `WaitUntil(pred)`, `WaitWhile(pred)`, nested child `Coro<T>`, `System::AsyncOperation`, `System::Task<T>`) stepped automatically on the Unity main thread by [Sx::Unity::Lifecycle::OnFrame](Lifecycle.md).
 >
-> Unlike naive C++ coroutines, `Coro<T>` supports **object-lifetime binding** (`co_await BoundTo(enemy)`), which attaches a weak [[UnityObject & UnityObjectPtr|UnityObjectPtr]] and **automatically cancels and destroys the coroutine frame** if the bound Unity object is destroyed or the scene unloads—and every running coroutine is automatically canceled on `Sx::Shutdown()`.
+> Unlike naive C++ coroutines, `Coro<T>` supports **object-lifetime binding** (`co_await BoundTo(enemy)`), which attaches a weak [UnityObjectPtr](UnityObject%20&%20UnityObjectPtr.md) and **automatically cancels and destroys the coroutine frame** if the bound Unity object is destroyed or the scene unloads—and every running coroutine is automatically canceled on `Sx::Shutdown()`.
 
-> [!info] Opt-In Toggle, 4-Platform & Unity 2018–6000+ Compatibility
-> - **Compile-Time Opt-In (`SX_ENABLE_COROUTINES`, Default `0`):** When `SX_ENABLE_COROUTINES == 0` (the default in `config.h` and `CMakeLists.txt`), `Coroutine.hpp` **does NOT include `<coroutine>`**, adds zero compile-time overhead, and exposes minimal `constexpr` no-op stubs for `CoroHandle`, `CancelAllCoroutines()`, `ActiveCoroutineCount()`, and `StartManagedCoroutine()`. Enable via `-DSX_ENABLE_COROUTINES=1` (CMake `-DSX_ENABLE_COROUTINES=ON`; see [[Compile-Time & Opt-In Policy]]).
+> [!NOTE]
+> **Opt-In Toggle, 4-Platform & Unity 2018–6000+ Compatibility**
+> - **Compile-Time Opt-In (`SX_ENABLE_COROUTINES`, Default `0`):** When `SX_ENABLE_COROUTINES == 0` (the default in `config.h` and `CMakeLists.txt`), `Coroutine.hpp` **does NOT include `<coroutine>`**, adds zero compile-time overhead, and exposes minimal `constexpr` no-op stubs for `CoroHandle`, `CancelAllCoroutines()`, `ActiveCoroutineCount()`, and `StartManagedCoroutine()`. Enable via `-DSX_ENABLE_COROUTINES=1` (CMake `-DSX_ENABLE_COROUTINES=ON`; see [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md)).
 > - **Zero `<mutex>` / `<functional>` in Public Header:** `Coroutine.hpp` keeps `<mutex>` completely out of the public header (confined to `src/Unity/Coroutine.cpp`) and stores lambda predicates directly inside the coroutine frame (`WaitPredicateLambdaAwaiter`) for **zero heap allocation on `WaitUntil`/`WaitWhile`**.
-> - **Non-JB iOS (Titanox 6-Hook Budget):** Stepped entirely by [[Lifecycle|Sx::Unity::Lifecycle::OnFrame]] (0 hardware breakpoint slots!). Works identically across iOS (`arm64`/`arm64e`), Android Non-Root/BlueStacks (ARM64/ARM32/x86/x86_64), Windows, and Linux.
+> - **Non-JB iOS (Titanox 6-Hook Budget):** Stepped entirely by [Sx::Unity::Lifecycle::OnFrame](Lifecycle.md) (0 hardware breakpoint slots!). Works identically across iOS (`arm64`/`arm64e`), Android Non-Root/BlueStacks (ARM64/ARM32/x86/x86_64), Windows, and Linux.
 > - **Unity 2018 – Unity 6 (6000+):** Runs natively on top of `Lifecycle::OnFrame` (`deltaTime` driven by `Time.deltaTime` or `NotifyManualFrame`). `StartManagedCoroutine(owner, ienumerator)` probes `MonoBehaviour.StartCoroutine(IEnumerator)` dynamically by rejecting the `string` overload.
 
 ---
@@ -81,7 +83,7 @@ Move-only C++20 coroutine return type (lazy `initial_suspend` = `std::suspend_al
 | Member / Method | Description |
 | --- | --- |
 | `using value_type = T` | Result type (`void` for `Coro<void>`). |
-| `struct promise_type : Detail::CoroPromiseBase` | C++20 promise supporting `return_value(U&&)` (for `Coro<T>`) or `return_void()` (for `Coro<void>`), `unhandled_exception()`, and `SuspendUntilPoll(...)` hook used by [[ModernTypes\|System::AsyncOperation]] and [[ModernTypes\|System::Task<T>]]. |
+| `struct promise_type : Detail::CoroPromiseBase` | C++20 promise supporting `return_value(U&&)` (for `Coro<T>`) or `return_void()` (for `Coro<void>`), `unhandled_exception()`, and `SuspendUntilPoll(...)` hook used by [System::AsyncOperation](../04%20-%20System%20Types/ModernTypes.md) and [`System::Task<T>`](../04%20-%20System%20Types/ModernTypes.md). |
 | `void Start()` | Registers on `Lifecycle::OnFrame` (lazily attaching a single shared scheduler listener) and steps synchronously up to the first `co_await` suspension point. |
 | `void Cancel() noexcept` | Cancels and destroys the coroutine frame (if not currently inside `StepOne`). |
 | `void Detach() noexcept` | Releases RAII cancellation on `~Coro()`. |
@@ -183,20 +185,23 @@ void FlashMaterialBriefly(Sx::Unity::Renderer rend) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] `Lifecycle::Start()` Must Be Active to Step Coroutines
+> [!WARNING]
+> **`Lifecycle::Start()` Must Be Active to Step Coroutines**
 > `StartCoroutine()` runs the coroutine synchronously up to its **first** suspension point, then subscribes to `Sx::Unity::Lifecycle::OnFrame`. If `Lifecycle::Start()` has not been called (and no one pumps `NotifyManualFrame()`), the coroutine will stay suspended indefinitely.
 
-> [!caution] Avoid Capturing Dangling References in `Coro<T>` Parameters or Lambdas
+> [!CAUTION]
+> **Avoid Capturing Dangling References in `Coro<T>` Parameters or Lambdas**
 > Just like all C++20 coroutines, never pass `const T&` or `std::string_view` parameters referencing temporary stack variables into a `Coro<T>` function, and never capture local stack variables by reference in a coroutine lambda! Pass Unity handles (`GameObject`, `Transform`) by value (they are 8-byte trivially copyable handles) and pair them with `co_await BoundTo(handle)` (or store `UnityObjectPtr<T>` if checking across frames manually).
 
-> [!tip] Keep `SX_ENABLE_COROUTINES=0` If You Only Need Simple Frame Callbacks
+> [!TIP]
+> **Keep `SX_ENABLE_COROUTINES=0` If You Only Need Simple Frame Callbacks**
 > Leaving `SX_ENABLE_COROUTINES` at its default `0` avoids parsing `<coroutine>` in every translation unit and keeps binary size minimal. Turn it on only in projects that actively use `co_await`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Scheduler Foundation:** [[Lifecycle]] · [[CacheRegistry]] · [[Compile-Time & Opt-In Policy]]
-- **Lifetime Binding:** [[UnityObject & UnityObjectPtr]] · [[Engine Facades]]
-- **Interop Awaitables:** [[ModernTypes]] (`System::AsyncOperation`, `System::Task<T>`)
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Scheduler Foundation:** [Lifecycle](Lifecycle.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md)
+- **Lifetime Binding:** [UnityObject & UnityObjectPtr](UnityObject%20&%20UnityObjectPtr.md) · [Engine Facades](Engine%20Facades.md)
+- **Interop Awaitables:** [ModernTypes](../04%20-%20System%20Types/ModernTypes.md) (`System::AsyncOperation`, `System::Task<T>`)

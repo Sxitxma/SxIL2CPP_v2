@@ -120,7 +120,7 @@ APP_PLATFORM := android-24
 
 ## Step 2 — Non-Blocking `JNI_OnLoad` with `Sx::InitAsync` & Emulator ABI Diagnostics
 
-**Never** call blocking `Sx::Init()` inside `JNI_OnLoad` — Unity has not finished loading `libil2cpp.so` yet and blocking `JNI_OnLoad` deadlocks the Android app loader (`ANR`). Use [[Initializer|Sx::InitAsync]] instead!
+**Never** call blocking `Sx::Init()` inside `JNI_OnLoad` — Unity has not finished loading `libil2cpp.so` yet and blocking `JNI_OnLoad` deadlocks the Android app loader (`ANR`). Use [Sx::InitAsync](../02%20-%20Platform%20&%20Core/Initializer.md) instead!
 
 ```cpp
 #include "./SxIL2CPP_v2/include.h"
@@ -193,7 +193,7 @@ Many Google Play APKs ship **only `arm64-v8a` or `armeabi-v7a`** inside the APK 
 ### Pulling Dumps & Crash Reports on Non-Root Devices
 
 Because non-root Android prevents reading `/data/data/<pkg>/files` directly from `adb pull` unless the app is debuggable, you have two seamless workflows:
-1. **Zero-Storage USB Streaming (Recommended for Dev):** Enable [[DevBridge]] (`127.0.0.1:9229`), run `adb forward tcp:9229 tcp:9229`, and stream `dump.json` straight to your PC with:
+1. **Zero-Storage USB Streaming (Recommended for Dev):** Enable [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) (`127.0.0.1:9229`), run `adb forward tcp:9229 tcp:9229`, and stream `dump.json` straight to your PC with:
    ```bash
    python tools/sx_cli.py connect 127.0.0.1:9229 --dump-out android_dump.json
    ```
@@ -206,21 +206,24 @@ Because non-root Android prevents reading `/data/data/<pkg>/files` directly from
 
 ## Pitfalls & Best Practices
 
-> [!warning] Android 7+ Split-APKs (`extractNativeLibs="false"`)
-> Never open `libil2cpp.so` with hardcoded `/data/app/.../lib/arm64/libil2cpp.so` paths. [[DynLib]] preserves the full `dlpi_name` from `dl_iterate_phdr` (including `base.apk!/lib/arm64-v8a/libil2cpp.so`) without leaking `dlopen(..., RTLD_NOLOAD)` refcounts.
+> [!WARNING]
+> **Android 7+ Split-APKs (`extractNativeLibs="false"`)**
+> Never open `libil2cpp.so` with hardcoded `/data/app/.../lib/arm64/libil2cpp.so` paths. [DynLib](../02%20-%20Platform%20&%20Core/DynLib.md) preserves the full `dlpi_name` from `dl_iterate_phdr` (including `base.apk!/lib/arm64-v8a/libil2cpp.so`) without leaking `dlopen(..., RTLD_NOLOAD)` refcounts.
 
-> [!warning] Non-Root Tier 2 Watchpoints Use One-Shot `mprotect`
-> On non-root Android, `ptrace` and user-mode ARM64 `PSTATE.SS` single-stepping are blocked by the kernel. [[Watch & FieldWatcher|WatchManager::InstallDataWatch]] automatically uses a non-root **one-shot `mprotect(PROT_READ)` page trap** with immediate `PROT_READ|PROT_WRITE` restoration and a 1 ms hot-page throttle. Prefer Tier 1 `FieldWatcher` / `WatchField` for continuous monitoring.
+> [!WARNING]
+> **Non-Root Tier 2 Watchpoints Use One-Shot `mprotect`**
+> On non-root Android, `ptrace` and user-mode ARM64 `PSTATE.SS` single-stepping are blocked by the kernel. [WatchManager::InstallDataWatch](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md) automatically uses a non-root **one-shot `mprotect(PROT_READ)` page trap** with immediate `PROT_READ|PROT_WRITE` restoration and a 1 ms hot-page throttle. Prefer Tier 1 `FieldWatcher` / `WatchField` for continuous monitoring.
 
-> [!tip] Watch `adb logcat` Out of the Box
-> [[Log|Sx::Log]] automatically routes all `SX_LOG_*` messages to Android's `__android_log_print` (`logcat`) with zero extra setup — filter with `adb logcat | findstr SxIL2CPP`.
+> [!TIP]
+> **Watch `adb logcat` Out of the Box**
+> [Sx::Log](../02%20-%20Platform%20&%20Core/Log.md) automatically routes all `SX_LOG_*` messages to Android's `__android_log_print` (`logcat`) with zero extra setup — filter with `adb logcat | findstr SxIL2CPP`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Android Platform Primitives:** [[Env]] · [[Paths]] · [[DynLib]] · [[ModuleWatcher]] · [[Initializer]] · [[SafeMem]] · [[Log]]
-- **Dumping, Crash Forensics & Debugging:** [[Dumper Pipeline]] · [[CrashGuard]] · [[DevBridge]] · [[Watch & FieldWatcher]] · [[Offline CLI (sx_cli)]]
-- **Concepts:** [[Cross-Platform Architecture]] · [[Threading & Main-Thread Dispatch]]
-- **Next Recipe:** [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Layer MOC:** [[_Recipes MOC]]
+- **Android Platform Primitives:** [Env](../02%20-%20Platform%20&%20Core/Env.md) · [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [DynLib](../02%20-%20Platform%20&%20Core/DynLib.md) · [ModuleWatcher](../02%20-%20Platform%20&%20Core/ModuleWatcher.md) · [Initializer](../02%20-%20Platform%20&%20Core/Initializer.md) · [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [Log](../02%20-%20Platform%20&%20Core/Log.md)
+- **Dumping, Crash Forensics & Debugging:** [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) · [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md) · [Offline CLI (sx_cli)](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md)
+- **Concepts:** [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md) · [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md)
+- **Next Recipe:** [Recipe - Mobile Live Debugging with DevBridge & Watch](Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Layer MOC:** [_Recipes MOC](_Recipes%20MOC.md)

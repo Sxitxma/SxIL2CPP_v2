@@ -24,9 +24,9 @@ platforms:
 
 ## Plain-English Overview
 
-`Sx::Object` is the universal base handle for **every GC-managed heap object** in IL2CPP, wrapping `Il2CppObject*` (the C++ equivalent of C#'s `System.Object`). Every concrete reference-type handle in SxIL2CPP_v2 — including [[Mirror|Sx::Mirror<Derived, Base>]], [[String & SmallCStr|Sx::String]], [[Array & ByteArray|Sx::Array<T>]], [[List|Sx::List<T>]], [[Dictionary|Sx::Dictionary<K, V>]], [[Delegate & MulticastDelegate|Sx::Delegate]], and [[UnityObject & UnityObjectPtr|Sx::Unity::UnityObject]] — shares the same `ManagedHandleTag` layout invariants (`sizeof == sizeof(void*)`, trivially copyable).
+`Sx::Object` is the universal base handle for **every GC-managed heap object** in IL2CPP, wrapping `Il2CppObject*` (the C++ equivalent of C#'s `System.Object`). Every concrete reference-type handle in SxIL2CPP_v2 — including [`Sx::Mirror<Derived, Base>`](Mirror.md), [Sx::String](../04%20-%20System%20Types/String%20&%20SmallCStr.md), [`Sx::Array<T>`](../04%20-%20System%20Types/Array%20&%20ByteArray.md), [`Sx::List<T>`](../04%20-%20System%20Types/List.md), [`Sx::Dictionary<K, V>`](../04%20-%20System%20Types/Dictionary.md), [Sx::Delegate](../04%20-%20System%20Types/Delegate%20&%20MulticastDelegate.md), and [Sx::Unity::UnityObject](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md) — shares the same `ManagedHandleTag` layout invariants (`sizeof == sizeof(void*)`, trivially copyable).
 
-`Object` provides a dynamic, C#-like reflection API right on any runtime instance: inspect its concrete runtime [[Class]] (`GetClass`, `Is`), read/write fields (`Field`, `GetField<T>`, `SetField<T>`), read/write properties (`Prop<T>`, `SetProp<T>`), invoke methods by name (`TryCall<R>`, `Call<R>`), and `Box` / `Unbox` C# value types (`int`, `float`, `Vector3`, `enum`s).
+`Object` provides a dynamic, C#-like reflection API right on any runtime instance: inspect its concrete runtime [Class](Class.md) (`GetClass`, `Is`), read/write fields (`Field`, `GetField<T>`, `SetField<T>`), read/write properties (`Prop<T>`, `SetProp<T>`), invoke methods by name (`TryCall<R>`, `Call<R>`), and `Box` / `Unbox` C# value types (`int`, `float`, `Vector3`, `enum`s).
 
 ---
 
@@ -44,10 +44,11 @@ platforms:
 | **Wrapped Pointer** | `Il2CppObject*` |
 | **Inherits `ManagedHandleTag`?** | **Yes** (`class Object : public ManagedHandleTag`) |
 | **Compile-Time Invariants** | `static_assert(sizeof(Object) == sizeof(void*) && std::is_trivially_copyable_v<Object>)`<br>`static_assert(ManagedHandle<Object>)` |
-| **GC Ownership** | **Non-owning weak-style raw pointer wrapper.** Does NOT keep the managed object alive across GC safepoints! Store long-lived references inside [[GcHandle & WriteBarrier\|Sx::GcRoot<Il2CppObject>]] or [[UnityObject & UnityObjectPtr\|Sx::Unity::UnityObjectPtr]]. |
+| **GC Ownership** | **Non-owning weak-style raw pointer wrapper.** Does NOT keep the managed object alive across GC safepoints! Store long-lived references inside [`Sx::GcRoot<Il2CppObject>`](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) or [Sx::Unity::UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md). |
 
-> [!caution] GC Lifetime Rule for All `ManagedHandle` Types
-> `Sx::Object` (and every `ManagedHandleTag` subclass) is a **pointer-sized value view**, NOT a GC root. It is completely safe on the stack while executing on an attached thread within a single frame/callback, or when the object is already rooted by Unity's scene graph. If you hold an `Object` in a global, queue, or background thread across frames, root it with [[GcHandle & WriteBarrier|Sx::GcRoot]]! See [[ManagedHandle & GC Safety]].
+> [!CAUTION]
+> **GC Lifetime Rule for All `ManagedHandle` Types**
+> `Sx::Object` (and every `ManagedHandleTag` subclass) is a **pointer-sized value view**, NOT a GC root. It is completely safe on the stack while executing on an attached thread within a single frame/callback, or when the object is already rooted by Unity's scene graph. If you hold an `Object` in a global, queue, or background thread across frames, root it with [Sx::GcRoot](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md)! See [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md).
 
 ---
 
@@ -68,7 +69,7 @@ platforms:
 
 | Signature | Description |
 | --- | --- |
-| `[[nodiscard]] Sx::Class GetClass() const noexcept` | Returns the object's concrete runtime [[Class]] (`il2cpp_object_get_class(raw_)`). |
+| `[[nodiscard]] Sx::Class GetClass() const noexcept` | Returns the object's concrete runtime [Class](Class.md) (`il2cpp_object_get_class(raw_)`). |
 | `[[nodiscard]] bool Is(Sx::Class klass) const noexcept` | Runtime `is` check: returns `klass.IsAssignableFrom(GetClass())`. Supports inheritance chains and interface checks! |
 
 ### Dynamic Field Access
@@ -150,22 +151,25 @@ void PassBoxedScore(Sx::Object analyticsDict) {
 
 ## Gotchas & Best Practices
 
-> [!tip] Dynamic `Object` Helpers vs Compiled [[Mirror]] Accessors
-> `obj.GetField<float>("_hp")` and `obj.Call<void>("Heal", 50.0f)` resolve the class and member name on every call (and `Call` goes through `il2cpp_runtime_invoke`). They are fantastic for rapid prototyping, debug consoles, and one-off tools, whereas hot per-frame code should wrap the class with [[Mirror]] (`SX_MIRROR_CLASS` + `SX_MIRROR_FIELD` + `SX_MIRROR_METHOD`) for single-atomic-load offset reads and direct zero-boxing calls!
+> [!TIP]
+> **Dynamic `Object` Helpers vs Compiled [Mirror](Mirror.md) Accessors**
+> `obj.GetField<float>("_hp")` and `obj.Call<void>("Heal", 50.0f)` resolve the class and member name on every call (and `Call` goes through `il2cpp_runtime_invoke`). They are fantastic for rapid prototyping, debug consoles, and one-off tools, whereas hot per-frame code should wrap the class with [Mirror](Mirror.md) (`SX_MIRROR_CLASS` + `SX_MIRROR_FIELD` + `SX_MIRROR_METHOD`) for single-atomic-load offset reads and direct zero-boxing calls!
 
-> [!warning] Never `Unbox<T>()` an Unverified Object Type
+> [!WARNING]
+> **Never `Unbox<T>()` an Unverified Object Type**
 > `Object::Unbox<T>()` copies `sizeof(T)` bytes straight out of `il2cpp_object_unbox(raw_)`. Calling `obj.Unbox<double>()` on a boxed `int32_t` reads 4 bytes past the boxed allocation! Always verify `obj.GetClass() == Sx::Class::WellKnown::Double()` (or check `obj.GetClass().IsValueType()`) before unboxing unknown `System.Object` values.
 
-> [!warning] `Object::Valid()` Does NOT Detect Destroyed Unity Objects
-> In Unity, a destroyed `MonoBehaviour` or `GameObject` still has a non-null C# wrapper (`raw_ != nullptr`, so `Object::Valid() == true`), while its native engine pointer (`m_CachedPtr`) is `nullptr`! For Unity engine types, wrap with [[UnityObject & UnityObjectPtr|Sx::Unity::UnityObject]] and check `IsAlive()`.
+> [!WARNING]
+> **`Object::Valid()` Does NOT Detect Destroyed Unity Objects**
+> In Unity, a destroyed `MonoBehaviour` or `GameObject` still has a non-null C# wrapper (`raw_ != nullptr`, so `Object::Valid() == true`), while its native engine pointer (`m_CachedPtr`) is `nullptr`! For Unity engine types, wrap with [Sx::Unity::UnityObject](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md) and check `IsAlive()`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Direct Neighbors**: [[Class]] · [[Field]] · [[Method]] · [[Property]] · [[Event]] · [[Exception]]
-- **Typed Mirrors**: [[Mirror]] · [[C-Sharp Style Ergonomics]]
-- **GC & Core Safety**: [[ManagedHandle & GC Safety]] · [[GcHandle & WriteBarrier]] · [[Marshal]] · [[Types & Handles]]
-- **Derived Handle Families**: [[String & SmallCStr]] · [[Array & ByteArray]] · [[List]] · [[Dictionary]] · [[UnityObject & UnityObjectPtr]]
-- **Runtime Inspection**: [[ObjectInspector]] · [[ObjectScanner]] · [[DevBridge]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Direct Neighbors**: [Class](Class.md) · [Field](Field.md) · [Method](Method.md) · [Property](Property.md) · [Event](Event.md) · [Exception](Exception.md)
+- **Typed Mirrors**: [Mirror](Mirror.md) · [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md)
+- **GC & Core Safety**: [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md) · [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)
+- **Derived Handle Families**: [String & SmallCStr](../04%20-%20System%20Types/String%20&%20SmallCStr.md) · [Array & ByteArray](../04%20-%20System%20Types/Array%20&%20ByteArray.md) · [List](../04%20-%20System%20Types/List.md) · [Dictionary](../04%20-%20System%20Types/Dictionary.md) · [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md)
+- **Runtime Inspection**: [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md) · [ObjectScanner](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectScanner.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md)

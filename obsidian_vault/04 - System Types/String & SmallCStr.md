@@ -20,17 +20,19 @@ platforms: [windows, linux, android, ios]
 
 # `String` & `SmallCStr<N>`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::System::String` (aliased as `Sx::String` in `include.h`) is a pointer-sized, trivially copyable `ManagedHandle` wrapping `Il2CppString*` (`System.String`). It supports **C#-style implicit creation** (`Sx::String s = "Hello, World!";`), **zero-allocation UTF-16 ↔ UTF-8 equality comparisons**, **zero-allocation stack UTF-8 extraction** via `SmallCStr<N>` (`ToSmallUtf8()`), RAII GC pinning (`NewPinned`), and a thread-safe bounded intern cache (`Intern`).
 >
 > `Sx::System::SmallCStr<N>` (default `N = 128`) is a trivially copyable stack-buffered null-terminated UTF-8 string designed specifically for hot loops (ESP nametags, hook filters, logging) where heap-allocating `std::string` every frame would hurt performance.
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **`String` ABI**: `static_assert` verified: `sizeof(String) == sizeof(void*)`, `std::is_trivially_copyable_v<String>`, satisfies `Sx::ManagedHandle`.
 > - **`SmallCStr<N>` ABI**: `static_assert(std::is_trivially_copyable_v<SmallCStr<128>>)` and `N >= 1` for guaranteed NUL termination.
-> - **Zero hardcoded offsets**: `Length()` and `Chars()` call `il2cpp_string_length` / `il2cpp_string_chars` when exported, and transparently fall back to dynamically probed `Layout().stringLengthOffset` and `Layout().stringCharsOffset` (see [[RuntimeLayout]]).
+> - **Zero hardcoded offsets**: `Length()` and `Chars()` call `il2cpp_string_length` / `il2cpp_string_chars` when exported, and transparently fall back to dynamically probed `Layout().stringLengthOffset` and `Layout().stringCharsOffset` (see [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md)).
 > - **Full Unicode / Surrogate-Pair correctness**: `ToUtf8()`, `ToUtf8(span)`, `ToSmallUtf8<N>()`, and `Equals()` decode UTF-16 surrogate pairs (`0xD800..0xDBFF` + `0xDC00..0xDFFF`) into 4-byte UTF-8 sequences and never split a multi-byte UTF-8 sequence across a buffer boundary on truncation.
 > - **GC Lifetime Tiers**:
 >   - `String("lit")` / `String::NewTemp(...)` / `String::NewTempUtf16(...)` → **unpinned, GC-collectible**. Safe within the current frame or when stored immediately into a managed field/collection.
@@ -163,20 +165,22 @@ auto formatter = Sx::ManagedCallback::CreateFunc<Sx::String, Sx::String, int32_t
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **`String::Intern` eviction**: The intern cache holds up to `4096` entries with FIFO eviction. Never use `Intern()` for unbounded dynamic strings (like timestamps or chat messages) — it is designed for finite static keys/tags (`"MainCamera"`, `"Player"`, shader property names). For long-lived single strings you own explicitly, use `String::NewPinned(...)`.
 > - **Don't cache `ViewUtf16()` or `Chars()` across GC safepoints**: `Chars()` points directly into the managed `Il2CppString` heap object. Copy it via `ToSmallUtf8()` or `ToUtf8()` before leaving the hook or triggering managed allocations if the string isn't rooted.
 > - **Comparing against `nullptr`**: `String{} == nullptr` is `true`, and `String{} == static_cast<const char*>(nullptr)` is `true`, whereas `String{} == std::string_view("")` is `false` (null string is distinct from empty `""`).
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > Prefer `if (str == "Enemy")` over `if (str.ToUtf8() == "Enemy")`! `String::operator==` streams UTF-16 code units against UTF-8 inline with an early length rejection (`blen < ulen`), performing **zero heap allocations** and touching zero GC APIs.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[ManagedArg]], [[TypeMap]], [[Array & ByteArray]], [[Dictionary]], [[Action Func & ManagedCallback]], [[Delegate & MulticastDelegate]]
-- **Core & GC**: [[GcHandle & WriteBarrier]], [[RuntimeLayout]], [[Marshal]], [[CacheRegistry]], [[Types & Handles]], [[Exports]]
-- **Concepts**: [[ManagedHandle & GC Safety]], [[C-Sharp Style Ergonomics]]
-- **Recipes**: [[Recipe - ESP & Aimbot Snapshot Pipeline]], [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [ManagedArg](ManagedArg.md), [TypeMap](TypeMap.md), [Array & ByteArray](Array%20&%20ByteArray.md), [Dictionary](Dictionary.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md), [Delegate & MulticastDelegate](Delegate%20&%20MulticastDelegate.md)
+- **Core & GC**: [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md), [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md), [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md), [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md), [Exports](../02%20-%20Platform%20&%20Core/Exports.md)
+- **Concepts**: [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md), [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md)
+- **Recipes**: [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md), [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)

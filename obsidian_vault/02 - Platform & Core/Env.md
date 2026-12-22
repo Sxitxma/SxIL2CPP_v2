@@ -27,15 +27,16 @@ platforms:
 
 Mods deployed to real players encounter dozens of tricky runtime environments: Windows DLLs running inside Wine/Proton on Steam Deck, Android APKs running on BlueStacks/MuMu under `libhoudini` ARM→x86 binary translation, or iOS dylibs loaded on jailbroken vs. sideloaded devices.
 
-`Sx::Platform::Env` provides non-intrusive runtime environment detectors, actionable Android native-bridge ABI diagnostics, process name resolution, and a deterministic, cross-platform **`ModuleBuildId(ModuleHandle)`** fingerprint used to key [[Profile]] binding caches and [[CrashGuard]] reports.
+`Sx::Platform::Env` provides non-intrusive runtime environment detectors, actionable Android native-bridge ABI diagnostics, process name resolution, and a deterministic, cross-platform **`ModuleBuildId(ModuleHandle)`** fingerprint used to key [Profile](Profile.md) binding caches and [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) reports.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Platform/Env.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Platform::Env`
 > - **Toggle:** Always-On
 > - **4-Platform Support:**
->   - **Windows:** `ntdll!wine_get_version`/`wine_get_build_id`, `SteamDeck`/`STEAM_DECK` env vars, `GetModuleFileNameW`, PE `TimeDateStamp-SizeOfImage[-PDB70GUID-Age]` via [[SafeMem|ReadNoFault]].
+>   - **Windows:** `ntdll!wine_get_version`/`wine_get_build_id`, `SteamDeck`/`STEAM_DECK` env vars, `GetModuleFileNameW`, PE `TimeDateStamp-SizeOfImage[-PDB70GUID-Age]` via [ReadNoFault](SafeMem.md).
 >   - **Linux:** `WINEPREFIX`/`SteamAppId`, DMI `product_name` (`Jupiter`/`Galileo`), `/proc/self/exe` + `/proc/self/comm`, ELF `PT_NOTE` `NT_GNU_BUILD_ID`.
 >   - **Android:** `/proc/self/maps` (`libhoudini`/`libndk_translation`), `__system_property_get` (`ro.kernel.qemu`, `ro.hardware`, etc.), emulator device nodes (BlueStacks, MuMu, LDPlayer, Nox, QEMU/AVD), `/proc/cpuinfo`, `uname`, `/proc/self/cmdline`, ELF `NT_GNU_BUILD_ID`.
 >   - **iOS:** `dlsym` (`MSHookFunction`/`LHHookFunctions`), `_dyld_get_image_name` tweak markers (`MobileSubstrate`, `ElleKit`, `libhooker`, `Substitute`), read-only `access()` checks (`/var/jb`, etc.; zero `fork`/write/ObjC), Mach-O `LC_UUID`.
@@ -87,16 +88,18 @@ void LogEnvironmentAndCheckAbi() {
 
 ## Pitfalls & Best Practices
 
-> [!tip] Always Pair `ModuleBuildId(Sx::Module())` with `Sx::Profile::MakeKey`
-> When caching resolved bindings across runs with [[Profile]], pass `Env::ModuleBuildId(Sx::Module())` as the cache key's `buildId`. Any game patch changes the PE timestamp/PDB GUID, ELF GNU build-id, or Mach-O `LC_UUID`, automatically invalidating stale caches safely.
+> [!TIP]
+> **Always Pair `ModuleBuildId(Sx::Module())` with `Sx::Profile::MakeKey`**
+> When caching resolved bindings across runs with [Profile](Profile.md), pass `Env::ModuleBuildId(Sx::Module())` as the cache key's `buildId`. Any game patch changes the PE timestamp/PDB GUID, ELF GNU build-id, or Mach-O `LC_UUID`, automatically invalidating stale caches safely.
 
-> [!note] `IsIosJailbrokenRuntime()` vs. Compile-Time `SX_IOS_JAILBROKEN`
+> [!NOTE]
+> **`IsIosJailbrokenRuntime()` vs. Compile-Time `SX_IOS_JAILBROKEN`**
 > `IsIosJailbrokenRuntime()` inspects the *host device at runtime* (for diagnostics or telemetry), whereas `SX_IOS_JAILBROKEN` in `config.h` selects the *compiled hooking backend* (Titanox vs. Dobby/Substrate). A Non-JB Titanox build runs cleanly even if sideloaded onto a jailbroken phone!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[DynLib]] · [[SafeMem]] · [[Platform & ABI]]
-- **Consumers:** [[Profile]] · [[CrashGuard]] · [[DevBridge]] · [[Initializer]]
-- **Concepts & Recipes:** [[Cross-Platform Architecture]] · [[Recipe - Non-Root Android & BlueStacks Setup]]
+- **Built On:** [DynLib](DynLib.md) · [SafeMem](SafeMem.md) · [Platform & ABI](Platform%20&%20ABI.md)
+- **Consumers:** [Profile](Profile.md) · [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) · [Initializer](Initializer.md)
+- **Concepts & Recipes:** [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md) · [Recipe - Non-Root Android & BlueStacks Setup](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-Root%20Android%20&%20BlueStacks%20Setup.md)

@@ -28,7 +28,8 @@ platforms:
 
 Paired with `config.h` are **8 root umbrella headers** (`include.h` plus 7 modular headers `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`). Every umbrella uses relative paths so you can drop the repository into any C++20 project and `#include "./SxIL2CPP_v2/include.h"` with **zero `-I` compiler flags**.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Primary Headers:** `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`
 > - **Drop-In Include:** `#include "./SxIL2CPP_v2/include.h"` or `#include "./SxIL2CPP_v2/core.h"`
 > - **Namespace:** `Sx` (C#-style type aliases declared in `include.h`)
@@ -146,16 +147,18 @@ void SetupHooks() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Define `SX_ENABLE_*` Differently Across Translation Units
+> [!WARNING]
+> **Never Define `SX_ENABLE_*` Differently Across Translation Units**
 > Always configure `SX_ENABLE_*`, `SX_IOS_JAILBROKEN`, and `SX_DEBUG_CHECKS` consistently via `config.h` or target-level `PUBLIC` CMake compile definitions — mismatched toggles between the static library and your mod `.cpp` files cause ODR violations or missing symbol errors.
 
-> [!tip] Keep `dumper.h` Isolated for Standalone Dumper Binaries
+> [!TIP]
+> **Keep `dumper.h` Isolated for Standalone Dumper Binaries**
 > If you only need a lightweight runtime dumper injected into a target game, include `./SxIL2CPP_v2/dumper.h` and link only `SxIL2CPP::Dumper` — it never pulls `Core`, `Exports`, or any hooking backend.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Core Siblings:** [[Platform & ABI]] · [[Initializer]] · [[DebugChecks]] · [[Profile]] · [[Log]]
-- **Opt-In Modules Controlled Here:** [[DevBridge]] · [[CrashGuard]] · [[Tracer & Perfetto]] · [[Watch & FieldWatcher]] · [[Coroutines]] · [[Binary ImageView & FunctionIndex]] · [[Dumper Pipeline]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Cross-Platform Architecture]] · [[C-Sharp Style Ergonomics]]
+- **Core Siblings:** [Platform & ABI](Platform%20&%20ABI.md) · [Initializer](Initializer.md) · [DebugChecks](DebugChecks.md) · [Profile](Profile.md) · [Log](Log.md)
+- **Opt-In Modules Controlled Here:** [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) · [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) · [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md) · [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md) · [Coroutines](../05%20-%20Unity%20Engine/Coroutines.md) · [Binary ImageView & FunctionIndex](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ImageView%20&%20FunctionIndex.md) · [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md) · [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md)

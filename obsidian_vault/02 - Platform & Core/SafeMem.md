@@ -32,7 +32,8 @@ Reverse-engineering tools frequently inspect raw pointers from managed heaps, ob
 1. **Non-signaling kernel reads (`ReadNoFault`, `IsReadable`)**: Ask the OS kernel to validate and copy bytes so **no hardware exception or signal is ever raised** — 100% invisible to debuggers, Android `libsigchain`, and Non-JB iOS Titanox Mach exception handlers.
 2. **Fast trap-guarded reads & leaf calls (`TryRead`, `TryReadBytes`, `SafeCall`)**: Execute direct reads inside SEH (`__try`/`__except`) on Windows or chained async-signal-safe `sigaction` + `sigsetjmp`/`siglongjmp` frames on POSIX.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Platform/SafeMem.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Platform::SafeMem`
@@ -144,7 +145,8 @@ bool TrySumHeader(const void* addr, uint32_t& outSum) noexcept {
 
 ## Pitfalls & Best Practices
 
-> [!caution] Mandatory `SafeCall` Leaf-Only Safety Contract
+> [!CAUTION]
+> **Mandatory `SafeCall` Leaf-Only Safety Contract**
 > On a hardware fault, `SafeCall` unwinds immediately via SEH or `siglongjmp` **without executing C++ destructors**!
 > Inside `fn(ctx)`, **NEVER**:
 > - Lock a `std::mutex` / `std::lock_guard` (causes permanent deadlock on fault!)
@@ -153,13 +155,14 @@ bool TrySumHeader(const void* addr, uint32_t& outSum) noexcept {
 > - Throw C++ exceptions or call reentrant runtime/IL2CPP APIs
 > Keep `fn` strictly a tiny, trivial leaf function performing raw pointer/scalar operations.
 
-> [!tip] Prefer `ReadNoFault` Over `TryRead` Under Debuggers & on iOS
+> [!TIP]
+> **Prefer `ReadNoFault` Over `TryRead` Under Debuggers & on iOS**
 > Visual Studio, LLDB, and GDB break on first-chance `SIGSEGV` / `ACCESS_VIOLATION` exceptions triggered by `TryRead`. `ReadNoFault` asks the kernel directly, so debuggers stay completely quiet and Titanox's Mach exception thread is never interrupted.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Platform & ABI]]
-- **Used Directly By:** [[RuntimeLayout]] · [[Env]] · [[ObjectInspector]] · [[ObjectScanner]] · [[Binary ImageView & FunctionIndex]] · [[CrashGuard]]
-- **Concepts:** [[Cross-Platform Architecture]] · [[Non-JB iOS 6-Hook Budget Strategy]]
+- **Built On:** [Platform & ABI](Platform%20&%20ABI.md)
+- **Used Directly By:** [RuntimeLayout](RuntimeLayout.md) · [Env](Env.md) · [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md) · [ObjectScanner](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectScanner.md) · [Binary ImageView & FunctionIndex](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ImageView%20&%20FunctionIndex.md) · [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md)
+- **Concepts:** [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md) · [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md)

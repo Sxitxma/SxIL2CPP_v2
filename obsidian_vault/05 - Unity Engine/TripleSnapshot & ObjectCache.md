@@ -24,13 +24,15 @@ platforms:
 
 # `TripleSnapshot<T>` & `UnityObjectCache<T>`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `include/SxIL2CPP/Unity/Snapshot.hpp` solves the two hardest engineering problems in real-time Unity mods and ESP overlays:
 > 1. **`TripleSnapshot<T>`** — A strictly **O(1) wait-free SPSC (Single-Producer, Single-Consumer) triple buffer** designed to hand off frame snapshots (camera matrices, entity coordinates, bone skeletons, HUD telemetry) from the Unity main thread to a DX11/DX12/Vulkan/GLES/Metal ImGui render thread at 1000+ FPS with **zero mutexes, zero CAS retry loops, zero allocations on `Read()`/`Publish()`, and zero IL2CPP calls on the render thread**.
 > 2. **`UnityObjectCache<T>`** — A **self-compacting weak handle container** holding `UnityObjectPtr<T>`. It caches discovered entities across frames without ever leaking across scene unloads or dereferencing destroyed native Unity objects; `ForEachAlive()` promotes each live object to a temporary strong `GcRoot` and compacts away dead entries in a single linear pass.
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
-> - **Unity 2018 – Unity 6 (6000+):** `TripleSnapshot<T>` is pure standard C++20 (`<atomic>`, `<array>`) with zero Unity version coupling. `UnityObjectCache<T>` inherits full Unity 2018–6000+ liveness safety from [[UnityObject & UnityObjectPtr|UnityObjectPtr<T>]].
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
+> - **Unity 2018 – Unity 6 (6000+):** `TripleSnapshot<T>` is pure standard C++20 (`<atomic>`, `<array>`) with zero Unity version coupling. `UnityObjectCache<T>` inherits full Unity 2018–6000+ liveness safety from [`UnityObjectPtr<T>`](UnityObject%20&%20UnityObjectPtr.md).
 > - **Non-JB iOS (Titanox 6-Hook Budget):** Zero hooks, zero syscalls. `TripleSnapshot<T>` uses single-instruction `std::atomic<uint8_t>::exchange` (ARM64 `SWPALB` / `LDAXRB`+`STLXRB`), making it ideal for Metal `CAMetalDrawable` overlays on jailed iOS.
 > - **Android Non-Root & BlueStacks:** Wait-free memory synchronization (`memory_order_acq_rel` / `acquire` / `release`) guarantees proper visibility on weakly-ordered ARM64/ARM32 mobile CPUs as well as x86/x86_64 BlueStacks emulators, with zero root permissions required.
 > - **Header-Only Templates:** Both `TripleSnapshot<T>` and `UnityObjectCache<T>` are header-only templates in `include/SxIL2CPP/Unity/Snapshot.hpp` (included by `unity.h`).
@@ -167,23 +169,26 @@ Sx::Unity::GameObject FindFirstVisibleEnemy() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Store Managed Pointers (`Il2CppObject*`, `GameObject`, `System::String`) Inside `TripleSnapshot<T>`
+> [!WARNING]
+> **Never Store Managed Pointers (`Il2CppObject*`, `GameObject`, `System::String`) Inside `TripleSnapshot<T>`**
 > `TripleSnapshot<T>` is read on a non-Unity render thread that is **not** attached to the IL2CPP GC and cannot safely read Unity native memory. Store only plain C++ POD structs (`CameraProjection`, `Vector3`, `Bounds`, `std::string`, `int`, `float`) inside `T`.
 
-> [!caution] Respect the SPSC Contract of `TripleSnapshot<T>`
+> [!CAUTION]
+> **Respect the SPSC Contract of `TripleSnapshot<T>`**
 > `TripleSnapshot<T>` is strictly **Single-Producer, Single-Consumer**:
 > - Only **one** thread (Unity main thread) may call `WriteSlot()` / `Publish()` / `PublishValue()`.
 > - Only **one** thread (the overlay render thread) may call `Read()` / `Peek()`.
 > Calling `Publish()` concurrently from two threads corrupts `writeIdx_`.
 
-> [!tip] Avoid Duplicate Entries in `UnityObjectCache<T>`
+> [!TIP]
+> **Avoid Duplicate Entries in `UnityObjectCache<T>`**
 > `UnityObjectCache::Add()` does not deduplicate automatically (keeping `Add()` O(1)). When periodically re-scanning the scene via `GameObject::FindObjectsByType()`, either `Clear()` the cache first (on scene change or rescan) or deduplicate by `InstanceId()` before calling `Add()`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Direct Dependencies:** [[UnityObject & UnityObjectPtr]] · [[GcHandle & WriteBarrier]] · [[ManagedHandle & GC Safety]]
-- **Used Together With:** [[Screen & CameraProjection]] · [[Lifecycle]] · [[Engine Facades]] · [[Math Suite]]
-- **End-to-End Recipe:** [[Recipe - ESP & Aimbot Snapshot Pipeline]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Direct Dependencies:** [UnityObject & UnityObjectPtr](UnityObject%20&%20UnityObjectPtr.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)
+- **Used Together With:** [Screen & CameraProjection](Screen%20&%20CameraProjection.md) · [Lifecycle](Lifecycle.md) · [Engine Facades](Engine%20Facades.md) · [Math Suite](../04%20-%20System%20Types/Math%20Suite.md)
+- **End-to-End Recipe:** [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md)

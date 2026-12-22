@@ -21,19 +21,21 @@ platforms: [windows, linux, android, ios]
 
 # `Delegate` & `MulticastDelegate`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::System::Delegate` and `Sx::System::MulticastDelegate` (aliased as `Sx::Delegate` and `Sx::MulticastDelegate` in `include.h`) are pointer-sized, trivially copyable `ManagedHandle` wrappers for `System.Delegate` and `System.MulticastDelegate`. They let you **inspect live C# delegates and event chains** — reading their raw native function pointer (`MethodPtr()`, `InvokeImpl()`), bound receiver object (`Target()`), reflection `MethodInfo*` (`GetMethod()`), full invocation list (`MulticastDelegate::InvocationList()`), and composing/removing delegates safely via `Delegate::Combine()` and `Delegate::Remove()`.
 >
-> To **create** new managed delegates (`System.Action`, `System.Func`, `UnityEngine.Events.UnityAction`, or custom delegate types) backed by C++20 capturing lambdas or native functions, see [[Action Func & ManagedCallback]].
+> To **create** new managed delegates (`System.Action`, `System.Func`, `UnityEngine.Events.UnityAction`, or custom delegate types) backed by C++20 capturing lambdas or native functions, see [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md).
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **ABI**: `static_assert` verified for both `Delegate` and `MulticastDelegate`: `sizeof == sizeof(void*)`, `std::is_trivially_copyable_v`, and satisfies `Sx::ManagedHandle`.
-> - **Zero hardcoded offsets**: All field reads (`method_ptr`, `invoke_impl`, `m_target`, `method`, and `MulticastDelegate::delegates`) use 3-tier probed `Layout().delegate` and `Layout().multicastDelegate` (see [[RuntimeLayout]]).
+> - **Zero hardcoded offsets**: All field reads (`method_ptr`, `invoke_impl`, `m_target`, `method`, and `MulticastDelegate::delegates`) use 3-tier probed `Layout().delegate` and `Layout().multicastDelegate` (see [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md)).
 > - **`TypeMap` built-in**: `ToIl2CppClass<Delegate>()` and `ToIl2CppClass<MulticastDelegate>()` resolve via `Sx::Class::WellKnown::Delegate()` and `MulticastDelegate()`, so delegates work inside `Array<Delegate>`, `List<Delegate>`, `Dictionary<String, Delegate>`, and `ManagedArg<Sx::Object>`.
 > - **Null-safe static composition**: `Delegate::Combine(a, b)` returns `b` when `a` is null and `a` when `b` is null (mirroring C# `Delegate.Combine`). `Delegate::Remove(src, val)` returns `{}` when `src` is null and `src` when `val` is null.
-> - **Non-owning handles**: `Delegate` and `MulticastDelegate` do **not** root the delegate object. If you extract a delegate from an event or create one via `Combine`, root `.Raw()` in `Sx::GcRoot<Il2CppObject>` if persisted across frames — or keep the owning [[Action Func & ManagedCallback|`ManagedCallback`]] / [[Action Func & ManagedCallback|`EventSubscription`]] alive!
+> - **Non-owning handles**: `Delegate` and `MulticastDelegate` do **not** root the delegate object. If you extract a delegate from an event or create one via `Combine`, root `.Raw()` in `Sx::GcRoot<Il2CppObject>` if persisted across frames — or keep the owning [`ManagedCallback`](Action%20Func%20&%20ManagedCallback.md) / [`EventSubscription`](Action%20Func%20&%20ManagedCallback.md) alive!
 
 ---
 
@@ -156,21 +158,23 @@ void InspectAndHookDelegate(Sx::Delegate del) {
 
 ---
 
-> [!warning] Pitfalls & Gotchas
-> - **Apple `arm64e` PAC pointers**: On Apple Silicon / modern iOS (`arm64e`), `MethodPtr()` and `InvokeImpl()` may carry pointer authentication signatures. Use `SX_STRIP_PAC(ptr)` (from [[Platform & ABI]]) when comparing or logging raw code addresses!
-> - **Prefer `EventSubscription` over manual `Combine`/`Remove` for real C# events**: Events can have custom `add_`/`remove_` accessors (thread locks, side effects, or UnityEvent registration). Use [[Action Func & ManagedCallback|`EventSubscription::Subscribe`]] or `SubscribeUnityEvent` whenever a C# `Event` or `UnityEvent` exists; use `Delegate::Combine`/`Remove` for raw delegate fields (`public Action OnDied;`).
+> [!WARNING]
+> **Pitfalls & Gotchas**
+> - **Apple `arm64e` PAC pointers**: On Apple Silicon / modern iOS (`arm64e`), `MethodPtr()` and `InvokeImpl()` may carry pointer authentication signatures. Use `SX_STRIP_PAC(ptr)` (from [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md)) when comparing or logging raw code addresses!
+> - **Prefer `EventSubscription` over manual `Combine`/`Remove` for real C# events**: Events can have custom `add_`/`remove_` accessors (thread locks, side effects, or UnityEvent registration). Use [`EventSubscription::Subscribe`](Action%20Func%20&%20ManagedCallback.md) or `SubscribeUnityEvent` whenever a C# `Event` or `UnityEvent` exists; use `Delegate::Combine`/`Remove` for raw delegate fields (`public Action OnDied;`).
 > - **`Delegate::Combine` allocates a new `MulticastDelegate`**: Always write the returned `Delegate` back into the target field — `Combine` does NOT mutate `a` in place (C# delegates are immutable!).
 
-> [!tip] Reverse Engineering Tip
+> [!TIP]
+> **Reverse Engineering Tip**
 > Reading `MulticastDelegate::InvocationList()` on an obfuscated game's `InputManager` or `NetworkDispatcher` event field is one of the fastest ways to discover **every handler class and `MethodInfo*` subscribed to gameplay events** — completely immune to method name obfuscation!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Companion Note (Creating Callbacks & Event Subscriptions)**: [[Action Func & ManagedCallback]]
-- **Related System Types**: [[TypeMap]], [[ManagedArg]], [[Array & ByteArray]], [[String & SmallCStr]]
-- **Core & API**: [[RuntimeLayout]], [[Event]], [[Field]], [[Method]], [[Object]], [[Class]], [[GcHandle & WriteBarrier]], [[Platform & ABI]]
-- **Hooking & Tooling**: [[Hook & ScopedHook]], [[ObjectInspector]], [[Watch & FieldWatcher]]
-- **Concepts**: [[ManagedHandle & GC Safety]], [[Obfuscation & Pattern Matching]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Companion Note (Creating Callbacks & Event Subscriptions)**: [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Related System Types**: [TypeMap](TypeMap.md), [ManagedArg](ManagedArg.md), [Array & ByteArray](Array%20&%20ByteArray.md), [String & SmallCStr](String%20&%20SmallCStr.md)
+- **Core & API**: [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md), [Event](../03%20-%20API%20&%20Reflection/Event.md), [Field](../03%20-%20API%20&%20Reflection/Field.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [Class](../03%20-%20API%20&%20Reflection/Class.md), [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md), [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md)
+- **Hooking & Tooling**: [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md), [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md), [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md)
+- **Concepts**: [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md), [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)

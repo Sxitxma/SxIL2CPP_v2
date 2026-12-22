@@ -32,8 +32,8 @@ platforms:
 
 Query v2 lets you describe **what a class, field, or method *is* structurally** rather than what it is named:
 - **Hard structural predicates**: inheritance, implemented interfaces, exact/range field counts, field type multisets (`HasFieldMultiset`), ordered field-type subsequences with gap tolerance (`HasFieldSubsequence` — exact $O(k \cdot n)$ DP), `Between(anchorBefore, anchorAfter)` field bracketing, generic type arguments (`GenericArg`), and parameter count ranges (`ParamCountRange`).
-- **Relational graph predicates** (accelerated to $O(\text{degree})$ via [[MetadataIndex]]): `ReferencedByFieldOf`, `ReferencesClass`, `DeclaringClass`, `HasNested`, and value-only `HasEnumValues` (matches enums even when 100% of enum member names are obfuscated!).
-- **Semantic obfuscation wildcards**: any type or class string specifier accepts `"*"` or [[NameClassifier]]'s semantic tags (`"OBF_CLASS"`, `"OBF_STRUCT"`, `"OBF_ENUM"`, `"OBF_IFACE"`, `"OBF_DELEGATE"`).
+- **Relational graph predicates** (accelerated to $O(\text{degree})$ via [MetadataIndex](MetadataIndex.md)): `ReferencedByFieldOf`, `ReferencesClass`, `DeclaringClass`, `HasNested`, and value-only `HasEnumValues` (matches enums even when 100% of enum member names are obfuscated!).
+- **Semantic obfuscation wildcards**: any type or class string specifier accepts `"*"` or [NameClassifier](NameClassifier.md)'s semantic tags (`"OBF_CLASS"`, `"OBF_STRUCT"`, `"OBF_ENUM"`, `"OBF_IFACE"`, `"OBF_DELEGATE"`).
 - **Weighted fuzzy scoring (`Score` / `FindBest` / `FindTopK`)**: combine hard guarantees with soft hints (`PreferFieldType`, `PreferMethod`, `PreferInherits`, `PreferFieldCountNear`) and enforce both `minScore` and winner-vs-runner-up `minMargin` to eliminate false positives!
 
 ---
@@ -61,7 +61,7 @@ Query v2 lets you describe **what a class, field, or method *is* structurally** 
 
 Whenever a query method accepts a type or class name string (e.g., `FieldQuery::Type`, `MethodQuery::Returns`, `ClassQuery::HasFieldType`, `ClassQuery::Inherits`), Query v2 matches in this order:
 1. `"*"` matches **any** valid type/class.
-2. Semantic obfuscation tags from [[NameClassifier]] (`"OBF_ENUM"`, `"OBF_DELEGATE"`, `"OBF_IFACE"`, `"OBF_STRUCT"`, `"OBF_CLASS"`) match iff `NameClassifier::SemanticObfTag(cls) == spec`.
+2. Semantic obfuscation tags from [NameClassifier](NameClassifier.md) (`"OBF_ENUM"`, `"OBF_DELEGATE"`, `"OBF_IFACE"`, `"OBF_STRUCT"`, `"OBF_CLASS"`) match iff `NameClassifier::SemanticObfTag(cls) == spec`.
 3. Exact match against `Type::FullName()`, `Type::Name()`, `Type::PatternFullName()`, `Class::FullName()`, or `Class::Name()`.
 
 ### `Sx::ScoredMatch<T>` & `Sx::ScoredClassMatch`
@@ -88,7 +88,7 @@ Every builder method returns `FieldQuery&` for fluent chaining.
 | Builder / Execution Signature | Semantics |
 | --- | --- |
 | `FieldQuery& Name(std::string_view name)` | Exact field name (`"*"` matches any). |
-| `FieldQuery& Type(std::string_view typeName)` | Matches field [[Type]] against `MatchesTypeSpec` (supports full name, short name, pattern name, `"*"`, or `"OBF_*"`). |
+| `FieldQuery& Type(std::string_view typeName)` | Matches field [Type](Type.md) against `MatchesTypeSpec` (supports full name, short name, pattern name, `"*"`, or `"OBF_*"`). |
 | `FieldQuery& TypeClass(Class cls)` | Exact `Field::GetType().GetClass() == cls` pointer match (guards `Var`/`MVar`). |
 | `FieldQuery& TypeMatches(ClassQuery query)` | Matches iff the field's type class satisfies nested `ClassQuery`! |
 | `FieldQuery& GenericArg(size_t argIndex, std::string_view typeName)` | Inspects `GenericInst` argument `argIndex` (e.g. `0` for `T` in `List<T>`, `1` for `V` in `Dictionary<K, V>`) via `SafeMem`-guarded ABI read with string fallback. Can be chained multiple times for multi-arg generics! |
@@ -102,8 +102,8 @@ Every builder method returns `FieldQuery&` for fluent chaining.
 | `FieldQuery& Unique(bool value = true)` | Requires **exactly one** matching field in the class; returns empty if 0 or $\ge 2$ fields match (evaluated before `Nth`). |
 | `[[nodiscard]] bool RequiresUnique() const noexcept` | Returns whether `Unique(true)` is set. |
 | `[[nodiscard]] bool Matches(Field field) const` | Tests whether `field` satisfies all predicates (including `Between`/`Nth`/`Unique` evaluated on `field.Parent()`). |
-| `[[nodiscard]] Field Find(Class cls) const` | Evaluates on `cls.FieldsSpan()` and returns the first surviving [[Field]] (or invalid). |
-| `[[nodiscard]] std::vector<Field> FindAll(Class cls) const` | Returns all surviving [[Field]]s declared on `cls`. |
+| `[[nodiscard]] Field Find(Class cls) const` | Evaluates on `cls.FieldsSpan()` and returns the first surviving [Field](Field.md) (or invalid). |
+| `[[nodiscard]] std::vector<Field> FindAll(Class cls) const` | Returns all surviving [Field](Field.md)s declared on `cls`. |
 
 ### `Sx::MethodQuery`
 
@@ -128,8 +128,8 @@ Every builder method returns `MethodQuery&` for fluent chaining.
 | `MethodQuery& Unique(bool value = true)` | Fails (returns empty) if match count `!= 1`. |
 | `[[nodiscard]] bool RequiresUnique() const noexcept` | Returns whether `Unique(true)` is set. |
 | `[[nodiscard]] bool Matches(Method method) const` | Tests all predicates (evaluating `Nth`/`Unique` on `method.DeclaringClass()`). |
-| `[[nodiscard]] Method Find(Class cls) const` | Returns first surviving [[Method]] on `cls` (or invalid). |
-| `[[nodiscard]] std::vector<Method> FindAll(Class cls) const` | Returns all surviving [[Method]]s on `cls`. |
+| `[[nodiscard]] Method Find(Class cls) const` | Returns first surviving [Method](Method.md) on `cls` (or invalid). |
+| `[[nodiscard]] std::vector<Method> FindAll(Class cls) const` | Returns all surviving [Method](Method.md)s on `cls`. |
 
 ### `Sx::ClassQuery`
 
@@ -140,9 +140,9 @@ Every builder method returns `MethodQuery&` for fluent chaining.
 | `ClassQuery& Namespace(std::string_view ns)` | Exact `Class::Namespace()` (`""` for global, `"*"` for any). |
 | `ClassQuery& Name(std::string_view name)` | Exact `Class::Name()` (`"*"` for any). |
 | `ClassQuery& Inherits(std::string_view baseClassName)` | Checks `Class::Parents()` against `MatchesClassNameSpec` (chainable). |
-| `ClassQuery& Inherits(Class baseClass)` | Exact `Class::IsSubclassOf(baseClass)`. **Triggers $O(\text{degree})$ [[MetadataIndex]] narrowing!** |
+| `ClassQuery& Inherits(Class baseClass)` | Exact `Class::IsSubclassOf(baseClass)`. **Triggers $O(\text{degree})$ [MetadataIndex](MetadataIndex.md) narrowing!** |
 | `ClassQuery& Implements(std::string_view interfaceName)` | Checks direct + inherited interfaces against `MatchesClassNameSpec`. |
-| `ClassQuery& Implements(Class iface)` | Exact `Class::Implements(iface)`. **Triggers $O(\text{degree})$ [[MetadataIndex]] narrowing!** |
+| `ClassQuery& Implements(Class iface)` | Exact `Class::Implements(iface)`. **Triggers $O(\text{degree})$ [MetadataIndex](MetadataIndex.md) narrowing!** |
 | `ClassQuery& HasFieldType(std::string_view typeName)` | Requires at least one declared field matching `typeName` (chainable). |
 | `ClassQuery& HasField(FieldQuery query)` | Requires `query.Find(cls).Valid()` (chainable; supports full `Between`/`Nth`/`Unique`!). |
 | `ClassQuery& HasFieldCount(size_t count)` | Exact `cls.FieldsSpan().size() == count`. |
@@ -157,15 +157,15 @@ Every builder method returns `MethodQuery&` for fluent chaining.
 | `ClassQuery& IsInterface(bool value)` | Filters `Class::IsInterface() == value`. |
 | `ClassQuery& IsAbstract(bool value)` | Filters `Class::IsAbstract() == value`. |
 
-#### 2. Relational & Enum-Literal Predicates ([[MetadataIndex]]-Accelerated)
+#### 2. Relational & Enum-Literal Predicates ([MetadataIndex](MetadataIndex.md)-Accelerated)
 
 | Signature | Semantics |
 | --- | --- |
 | `ClassQuery& ReferencedByFieldOf(Class ownerClass)` | Matches classes that appear in a field (direct, array element, pointer, or generic arg) of `ownerClass`. Uses `MetadataIndex::ClassesWithFieldOfType` with direct fallback for dynamically inflated types. |
 | `ClassQuery& ReferencedByFieldOf(ClassQuery ownerQuery)` | Matches classes referenced by a field of *any* class satisfying `ownerQuery`! |
-| `ClassQuery& ReferencesClass(Class targetClass)` | Matches classes holding a field that references `targetClass`. **Triggers $O(\text{degree})$ [[MetadataIndex]] narrowing!** |
+| `ClassQuery& ReferencesClass(Class targetClass)` | Matches classes holding a field that references `targetClass`. **Triggers $O(\text{degree})$ [MetadataIndex](MetadataIndex.md) narrowing!** |
 | `ClassQuery& ReferencesClass(ClassQuery targetQuery)` | Matches classes holding a field whose referenced class satisfies `targetQuery`. |
-| `ClassQuery& DeclaringClass(Class declaringClass)` | Matches nested classes declared directly inside `declaringClass`. **Triggers $O(\text{degree})$ [[MetadataIndex]] narrowing!** |
+| `ClassQuery& DeclaringClass(Class declaringClass)` | Matches nested classes declared directly inside `declaringClass`. **Triggers $O(\text{degree})$ [MetadataIndex](MetadataIndex.md) narrowing!** |
 | `ClassQuery& DeclaringClass(ClassQuery declaringQuery)` | Matches nested classes whose `DeclaringType()` satisfies `declaringQuery`. |
 | `ClassQuery& HasNested(ClassQuery nestedQuery)` | Matches classes possessing at least one direct nested class matching `nestedQuery`. |
 | `ClassQuery& HasEnumValues(std::initializer_list<std::pair<std::string_view, int64_t>> requiredValues)` | Matches `enum` types containing each `(name, int64Value)` constant (handles all underlying integer types `I1`..`U8`). Pass `""` or `"*"` as the name to ignore obfuscated member names! |
@@ -176,7 +176,7 @@ Every builder method returns `MethodQuery&` for fluent chaining.
 | Signature | Semantics |
 | --- | --- |
 | `ClassQuery& AcrossAllImages(bool value = true)` | Overrides single-image scope and searches all loaded images via `MetadataIndex::AllClasses()`. |
-| `ClassQuery& Unique(bool value = true)` | `Find()` returns invalid [[Class]] unless **exactly one** candidate matches. |
+| `ClassQuery& Unique(bool value = true)` | `Find()` returns invalid [Class](Class.md) unless **exactly one** candidate matches. |
 | `ClassQuery& PreferFieldType(std::string_view typeName, float weight = 1.0f)` | Soft scoring hint: awards `weight` if any declared field matches `typeName`. |
 | `ClassQuery& PreferMethod(MethodQuery mq, float weight = 1.0f)` | Soft scoring hint: awards `weight` if `mq.Find(cls).Valid()`. |
 | `ClassQuery& PreferInherits(std::string_view parentName, float weight = 2.0f)` | Soft scoring hint: awards `weight` if any parent matches `parentName`. |
@@ -190,7 +190,7 @@ Every builder method returns `MethodQuery&` for fluent chaining.
 | `[[nodiscard]] bool IsAcrossAllImages() const noexcept` | Returns whether `AcrossAllImages(true)` is set. |
 | `[[nodiscard]] bool Matches(Class cls) const` | Returns `true` iff `cls` satisfies **all** hard & relational predicates. |
 | `[[nodiscard]] float Score(Class cls) const` | Returns `0.0f` if `!Matches(cls)`. Otherwise evaluates soft predicates and returns `earnedWeight / totalWeight` in `[0.0f, 1.0f]` (returns `1.0f` if no soft predicates with `weight > 0` exist). |
-| `[[nodiscard]] Class Find(Image image) const` | Searches candidates (with [[MetadataIndex]] narrowing if sharp anchors exist) in `image` (or all images if `AcrossAllImages()` or `!image.Valid()`). Respects `Unique()`. |
+| `[[nodiscard]] Class Find(Image image) const` | Searches candidates (with [MetadataIndex](MetadataIndex.md) narrowing if sharp anchors exist) in `image` (or all images if `AcrossAllImages()` or `!image.Valid()`). Respects `Unique()`. |
 | `[[nodiscard]] std::vector<Class> FindAll(Image image) const` | Returns all matching classes in `image` (or all images). |
 | `[[nodiscard]] ScoredClassMatch FindBest(Image image, float minScore = 0.5f, float minMargin = 0.1f) const` | Scores all matches, stable-sorts descending, populates `runnerUpScore`, and returns the winner **only** if `best.score >= minScore && best.Margin() >= minMargin`. |
 | `[[nodiscard]] ScoredClassMatch FindBest(float minScore = 0.5f, float minMargin = 0.1f) const` | Cross-image overload (`FindBest(Image{}, minScore, minMargin)`). |
@@ -243,7 +243,7 @@ void ResolveObfuscatedGameplayTypes() {
 }
 ```
 
-### 2. Plugging `ClassQuery` / `FieldQuery` / `MethodQuery` Directly Into [[Mirror]]
+### 2. Plugging `ClassQuery` / `FieldQuery` / `MethodQuery` Directly Into [Mirror](Mirror.md)
 
 ```cpp
 #include "./SxIL2CPP_v2/api.h"
@@ -275,21 +275,24 @@ class ObfPlayer : public Sx::Mirror<ObfPlayer> {
 
 ## Gotchas & Best Practices
 
-> [!tip] Always Pass a `Class` Handle (Not Just a String) to `Inherits` / `Implements` / `ReferencesClass` When Possible
-> `ClassQuery::Inherits(monoBehaviourClass)` narrows candidates in $O(\text{degree})$ via [[MetadataIndex]] before running any predicate checks, whereas `ClassQuery::Inherits("MonoBehaviour")` has to scan every class in the image/domain.
+> [!TIP]
+> **Always Pass a `Class` Handle (Not Just a String) to `Inherits` / `Implements` / `ReferencesClass` When Possible**
+> `ClassQuery::Inherits(monoBehaviourClass)` narrows candidates in $O(\text{degree})$ via [MetadataIndex](MetadataIndex.md) before running any predicate checks, whereas `ClassQuery::Inherits("MonoBehaviour")` has to scan every class in the image/domain.
 
-> [!warning] `Unique()` Is Evaluated *Before* `Nth()` in `FieldQuery` and `MethodQuery`
+> [!WARNING]
+> **`Unique()` Is Evaluated *Before* `Nth()` in `FieldQuery` and `MethodQuery`**
 > Never combine `.Unique()` with `.Nth(1)` — if a query produces 2 fields so you can pick index 1, `.Unique()` clears the result set first! Use `.Unique()` when you expect exactly 1 match; use `.Nth(k)` when multiple fields share the same type and you want the $k$-th occurrence.
 
-> [!tip] Debug Failed `FindBest()` Calls With `FindTopK(img, 5)`
+> [!TIP]
+> **Debug Failed `FindBest()` Calls With `FindTopK(img, 5)`**
 > When `FindBest` returns empty because `score < minScore` or `Margin() < minMargin`, call `q.FindTopK(img, 5)` and log each `m.klass.FullName()`, `m.score`, and `m.runnerUpScore` — you will immediately see which sibling class tied with your target and which structural predicate separates them!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Core Partners**: [[MetadataIndex]] · [[NameClassifier]] · [[Mirror]]
-- **Reflection Targets**: [[Domain]] · [[Image]] · [[Class]] · [[Type]] · [[Field]] · [[Method]]
-- **Concepts & Recipes**: [[Obfuscation & Pattern Matching]] · [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
-- **Caching & Tooling**: [[Bindings & BindingSet]] · [[Profile]] · [[Dumper Pipeline]] · [[Offline CLI (sx_cli)]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Core Partners**: [MetadataIndex](MetadataIndex.md) · [NameClassifier](NameClassifier.md) · [Mirror](Mirror.md)
+- **Reflection Targets**: [Domain](Domain.md) · [Image](Image.md) · [Class](Class.md) · [Type](Type.md) · [Field](Field.md) · [Method](Method.md)
+- **Concepts & Recipes**: [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)
+- **Caching & Tooling**: [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md) · [Profile](../02%20-%20Platform%20&%20Core/Profile.md) · [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [Offline CLI (sx_cli)](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md)

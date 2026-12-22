@@ -36,7 +36,8 @@ platforms:
 3. **`Sx::ManagedHandleTag` & the `Sx::ManagedHandle` C++20 Concept** — enforcing pointer-sized, trivially copyable, non-owning GC handle semantics across `API/`, `System/`, `Unity/`, and user `Sx::Mirror` types.
 4. **`Sx::TypeEnum` (`IL2CPP_TYPE_*`)** and **ECMA-335 metadata bitmasks** (`FieldAttr`, `MethodAttr`, `TypeAttr`, `ParamAttr`).
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Types.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** Global C ABI (`Il2Cpp*` structs & aliases) + `Sx` (`ManagedHandleTag`, `ManagedHandle`, `TypeEnum`, `FieldAttr`, `MethodAttr`, `TypeAttr`, `ParamAttr`)
@@ -82,7 +83,7 @@ concept ManagedHandle =
 } // namespace Sx
 ```
 
-Any type deriving from `ManagedHandleTag` (e.g., `Sx::Object`, `Sx::String`, `Sx::Array<T>`, `Sx::List<T>`, `Sx::Dictionary<K, V>`, `Sx::Unity::UnityObject`, `Sx::Mirror<...>`) satisfies `Sx::ManagedHandle` and is automatically recognized by [[Marshal]], [[Bindings & BindingSet]], and [[DebugChecks]].
+Any type deriving from `ManagedHandleTag` (e.g., `Sx::Object`, `Sx::String`, `Sx::Array<T>`, `Sx::List<T>`, `Sx::Dictionary<K, V>`, `Sx::Unity::UnityObject`, `Sx::Mirror<...>`) satisfies `Sx::ManagedHandle` and is automatically recognized by [Marshal](Marshal.md), [Bindings & BindingSet](Bindings%20&%20BindingSet.md), and [DebugChecks](DebugChecks.md).
 
 ### 3. `enum class Sx::TypeEnum : uint8_t`
 
@@ -176,14 +177,15 @@ void ListInstanceDataFields(Sx::Class cls) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Add Data Members or Virtual Functions to a `ManagedHandle` Subclass
-> Adding even one `int` field or `virtual` method breaks `sizeof(T) == sizeof(void*)` and `std::is_trivially_copyable_v<T>`, causing `Sx::ManagedHandle<T>` constraints to fail at compile time. Always derive custom wrappers from [[Mirror|Sx::Mirror<Derived, Base>]] and keep all metadata bindings in `static` storage!
+> [!WARNING]
+> **Never Add Data Members or Virtual Functions to a `ManagedHandle` Subclass**
+> Adding even one `int` field or `virtual` method breaks `sizeof(T) == sizeof(void*)` and `std::is_trivially_copyable_v<T>`, causing `Sx::ManagedHandle<T>` constraints to fail at compile time. Always derive custom wrappers from [`Sx::Mirror<Derived, Base>`](../03%20-%20API%20&%20Reflection/Mirror.md) and keep all metadata bindings in `static` storage!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Platform & ABI]]
-- **Used Across Core:** [[Exports]] · [[GcHandle & WriteBarrier]] · [[Marshal]] · [[Bindings & BindingSet]] · [[DebugChecks]] · [[RuntimeLayout]]
-- **Higher-Level Wrappers:** [[Object]] · [[Type]] · [[Field]] · [[Method]] · [[Class]] · [[Mirror]]
-- **Concepts:** [[ManagedHandle & GC Safety]]
+- **Built On:** [Platform & ABI](Platform%20&%20ABI.md)
+- **Used Across Core:** [Exports](Exports.md) · [GcHandle & WriteBarrier](GcHandle%20&%20WriteBarrier.md) · [Marshal](Marshal.md) · [Bindings & BindingSet](Bindings%20&%20BindingSet.md) · [DebugChecks](DebugChecks.md) · [RuntimeLayout](RuntimeLayout.md)
+- **Higher-Level Wrappers:** [Object](../03%20-%20API%20&%20Reflection/Object.md) · [Type](../03%20-%20API%20&%20Reflection/Type.md) · [Field](../03%20-%20API%20&%20Reflection/Field.md) · [Method](../03%20-%20API%20&%20Reflection/Method.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md) · [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md)
+- **Concepts:** [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)

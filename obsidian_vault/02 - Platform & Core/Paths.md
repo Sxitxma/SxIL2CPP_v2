@@ -29,7 +29,8 @@ Mobile sandboxes (non-root Android & jailed iOS) and locked-down Windows install
 
 `Sx::Platform::Paths` resolves guaranteed-writable data, cache, and executable directories across all 4 platforms with **zero JNI (`JNIEnv*`) on Android** and **zero Objective-C (`NSFileManager`) on iOS**, alongside portable path joining (`Join`) and recursive directory creation (`EnsureDir`).
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Platform/Paths.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Platform::Paths`
@@ -95,16 +96,18 @@ void SaveStartupArtifacts(Sx::BindingSet& bindings) {
 
 ## Pitfalls & Best Practices
 
-> [!tip] Always Call `EnsureDir` Before Opening Output Files
+> [!TIP]
+> **Always Call `EnsureDir` Before Opening Output Files**
 > `WritableDir()` and `CacheDir()` compute the canonical path string without creating the directory on disk (for instance, `%LOCALAPPDATA%\SxIL2CPP` won't exist on first run). Always call `Sx::Platform::Paths::EnsureDir(dir)` before opening a file inside it.
 
-> [!warning] Never Write Mod Files to `BinaryDir()` on Mobile or `Program Files`
+> [!WARNING]
+> **Never Write Mod Files to `BinaryDir()` on Mobile or `Program Files`**
 > `BinaryDir()` is read-only inside iOS `.app` bundles, Android `/system` or APK directories, and non-elevated Windows `C:\Program Files\...` game installs. Use `BinaryDir()` strictly for locating adjacent read-only game assets, and use `WritableDir()` / `CacheDir()` for all writes.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Platform & ABI]]
-- **Paired With:** [[Env]] · [[Profile]] · [[CrashGuard]] · [[Dumper Pipeline]] · [[Tracer & Perfetto]]
-- **Concepts & Recipes:** [[Cross-Platform Architecture]] · [[Recipe - Non-Root Android & BlueStacks Setup]]
+- **Built On:** [Platform & ABI](Platform%20&%20ABI.md)
+- **Paired With:** [Env](Env.md) · [Profile](Profile.md) · [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) · [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md)
+- **Concepts & Recipes:** [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md) · [Recipe - Non-Root Android & BlueStacks Setup](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-Root%20Android%20&%20BlueStacks%20Setup.md)

@@ -36,12 +36,13 @@ Looking up an IL2CPP class, field offset, or method pointer on every frame waste
 - **`ResolveChain<PtrT>`** and chainable **`.Or(...)`** build ordered multi-strategy fallback ladders (exact name → obfuscated `Query v2` → fuzzy match).
 - **`BindingSet`** + **`BindingHealthReport`** resolve an entire mod's bindings upfront, verify C++ vs. IL2CPP metadata ABI (sizes, `static` vs. instance, parameter count, return/param types), and report the **top-3 closest candidate** classes/fields/methods for every patch-day breakage!
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Bindings.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
-> - **Toggle:** Always-On (integrates with opt-in [[Profile]] when `SX_ENABLE_PROFILES == 1`)
-> - **4-Platform Support:** Pure C++20 lock-free atomics; handles Unity <2021.2 dummy-`this` static methods via [[RuntimeLayout]] and incremental GC write barriers via [[GcHandle & WriteBarrier|GcWriteField]] across Windows, Linux, Android, and iOS.
+> - **Toggle:** Always-On (integrates with opt-in [Profile](Profile.md) when `SX_ENABLE_PROFILES == 1`)
+> - **4-Platform Support:** Pure C++20 lock-free atomics; handles Unity <2021.2 dummy-`this` static methods via [RuntimeLayout](RuntimeLayout.md) and incremental GC write barriers via [GcWriteField](GcHandle%20&%20WriteBarrier.md) across Windows, Linux, Android, and iOS.
 
 ---
 
@@ -87,7 +88,7 @@ Move-only ordered fallback chain (zero `<functional>`):
 | Constructors | `BoundField()`<br>`BoundField(const BoundClass& owner, const char* fieldName)`<br>`explicit BoundField(ResolveChain<FieldInfo*> chain)`<br>`explicit BoundField(Fn&& resolver)`<br>`BoundField(const BoundClass& owner, Fn&& resolver)` (accepts `fn(Il2CppClass*)`, `fn(const BoundClass&)`, or `fn()`) |
 | Fallbacks | `Or(const char* altFieldName)` · `Or(const BoundClass& altOwner, const char* altFieldName)` · `Or(ResolveChain)` · `Or(Fn&& resolver)` |
 | Metadata access | `Raw()` → `FieldInfo*` · `Offset()` → `size_t` (`kUnresolved` on failure) · `IsStatic()` → `bool` · `State()` → `BindState` · `Valid()` / `operator bool()` · `Reset()` · `HintOwner()` · `HintName()` |
-| Instance access | `Ptr(void* instance)` / `Ptr(const void* instance)` / `Ptr(const ManagedHandle& instance)` → `T*` (returns `nullptr` and logs error if static!)<br>`Get(const Obj& instance)` → `T` (unwraps `ManagedHandle`, `GcRoot`, `GcPinned`, raw pointer; converts `Il2CppString*` to `std::string` if `T == std::string`)<br>`Set(const Obj& instance, const T& value)` → `bool` (automatically routes reference/handle/pointer/string writes through [[GcHandle & WriteBarrier\|GcWriteField]]!) |
+| Instance access | `Ptr(void* instance)` / `Ptr(const void* instance)` / `Ptr(const ManagedHandle& instance)` → `T*` (returns `nullptr` and logs error if static!)<br>`Get(const Obj& instance)` → `T` (unwraps `ManagedHandle`, `GcRoot`, `GcPinned`, raw pointer; converts `Il2CppString*` to `std::string` if `T == std::string`)<br>`Set(const Obj& instance, const T& value)` → `bool` (automatically routes reference/handle/pointer/string writes through [GcWriteField](GcHandle%20&%20WriteBarrier.md)!) |
 | Static access | `GetStatic<U = T>()` → `U` (calls `il2cpp_field_static_get_value`)<br>`SetStatic<U = T>(const U& value)` → `bool` (calls `il2cpp_field_static_set_value`) |
 
 ### 5. `class BoundMethod<Ret(Args...)>` (Inherits `Detail::BoundMethodBase`, Non-Copyable, Non-Movable)
@@ -100,7 +101,7 @@ Move-only ordered fallback chain (zero `<functional>`):
 | **Managed Path** (`il2cpp_runtime_invoke`, full exception capture) | `TryInvoke(instance, args...)` → `InvokeResult<Ret>` (captures managed `Sx::Exception`)<br>`TryInvokeStatic(args...)` → `InvokeResult<Ret>`<br>`InvokeEx(instance, Il2CppException** outExc, args...)` → `Ret`<br>`Invoke(instance, args...)` → `Ret`<br>`InvokeStatic(args...)` → `Ret` |
 | **Direct Native Path** (zero GC boxing via `MethodInfo::methodPointer`) | `CallDirect(instance, args...)` → `Ret`<br>`CallDirectStatic(args...)` → `Ret` (automatically adapts to `Layout().staticMethodHasDummyThis`!)<br>`CallVirtual(instance, args...)` → `Ret` (resolves concrete override via `il2cpp_object_get_virtual_method` then invokes directly!) |
 
-All invoke and direct-call paths automatically wrap string arguments (`const char*`, `std::string_view`, `std::string`) in a call-scoped `MarshalScope<kStrCount>` ([[Marshal]]).
+All invoke and direct-call paths automatically wrap string arguments (`const char*`, `std::string_view`, `std::string`) in a call-scoped `MarshalScope<kStrCount>` ([Marshal](Marshal.md)).
 
 ### 6. `BindingSet`, `BindingFailure` & `BindingHealthReport`
 
@@ -183,16 +184,18 @@ bool InitAllBindings() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Copy or Move `BoundClass` / `BoundField` / `BoundMethod`
+> [!WARNING]
+> **Never Copy or Move `BoundClass` / `BoundField` / `BoundMethod`**
 > Each binding owns an intrusive `Detail::BindingNode` linked into the global shutdown registry, so bindings are intentionally non-copyable and non-movable. Declare them as `static` / global variables or members of a non-movable singleton struct.
 
-> [!tip] Use `CallDirect` for Hot Loops, `TryInvoke` When C# Exceptions Matter
+> [!TIP]
+> **Use `CallDirect` for Hot Loops, `TryInvoke` When C# Exceptions Matter**
 > `CallDirect` / `CallVirtual` skip `il2cpp_runtime_invoke` boxing overhead completely, making them 5–10× faster in frame loops — but C# exceptions thrown inside a direct call will propagate directly as native exceptions unless caught via `TryInvoke` / `InvokeEx`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Marshal]] · [[GcHandle & WriteBarrier]] · [[RuntimeLayout]] · [[CacheRegistry]] · [[Exception]] · [[Log]]
-- **Higher-Level Sugar:** [[Mirror]] · [[Query v2]] · [[Profile]] · [[DebugChecks]]
-- **Concepts & Recipes:** [[Obfuscation & Pattern Matching]] · [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
+- **Built On:** [Marshal](Marshal.md) · [GcHandle & WriteBarrier](GcHandle%20&%20WriteBarrier.md) · [RuntimeLayout](RuntimeLayout.md) · [CacheRegistry](CacheRegistry.md) · [Exception](../03%20-%20API%20&%20Reflection/Exception.md) · [Log](Log.md)
+- **Higher-Level Sugar:** [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md) · [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md) · [Profile](Profile.md) · [DebugChecks](DebugChecks.md)
+- **Concepts & Recipes:** [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)

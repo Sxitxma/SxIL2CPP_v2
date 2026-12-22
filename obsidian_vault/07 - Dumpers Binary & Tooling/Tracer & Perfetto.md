@@ -36,11 +36,12 @@ Because `MethodInfo` lives in writable runtime metadata memory (never `__TEXT`),
 - **Full Unity 2018–6000+ ABI coverage:** Automatically probes whether `invoker_method` sits at `MethodInfo` slot `[1]` (Unity `< 2021.2`) or slot `[2]` (Unity `>= 2021.2` / Unity 6) via `SafeMem::ReadNoFault`, and uses a 5-parameter universal invoker ABI shim compatible with both legacy 4-arg `void*`-returning invokers and Unity 2022.2+/Unity 6 5-arg `retBuf` invokers across `x64`, `x86`, `ARM64`, and `ARM32`.
 - **Direct Perfetto UI export:** Exports captured events as Chrome Tracing / Perfetto JSON ready to drag-and-drop into `https://ui.perfetto.dev`.
 
-> [!info] Opt-In Toggle & 4-Platform Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Diagnostics/Tracer.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_Tracer` (enabled when `-DSX_ENABLE_TRACER=ON`)
 > - **Toggle:** `SX_ENABLE_TRACER` — defaults to **`0`** (`OFF`). When disabled, every function compiles to a zero-overhead inline no-op stub returning `false` / `0` / `{}`.
-> - **Shutdown Safety:** Automatically registers `Tracer::StopAll()` in [[CacheRegistry]] and keeps retired slots alive in a tombstone table so calls racing with `UntraceMethod()` / `StopAll()` never UAF or drop their original invoker.
+> - **Shutdown Safety:** Automatically registers `Tracer::StopAll()` in [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) and keeps retired slots alive in a tombstone table so calls racing with `UntraceMethod()` / `StopAll()` never UAF or drop their original invoker.
 > - **4-Platform Support:** Identical zero-HW-slot behavior on **Windows** (`x64`/`x86`), **Linux** (`x64`/`arm64`), **Android** (Root & Non-Root), and **iOS** (JB & Non-JB `arm64`/`arm64e`, strips PAC before slot comparison via `SX_STRIP_PAC`).
 
 ---
@@ -160,19 +161,21 @@ void FinishAndExportTrace() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Invoker Tracing Captures Invoker-Dispatched Calls Only
-> `Sx::Tracer` hooks `MethodInfo::invoker_method`, which intercepts every call routed through `il2cpp_runtime_invoke`, Unity `MonoBehaviour` engine callbacks (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnTriggerEnter`, etc.), reflection invokes, delegates/events, and `Sx::Method::Invoke()`. **Direct AOT C++-to-C++ calls** compiled directly to `methodPointer` bypass `invoker_method` — to hook a direct AOT call site, use [[SmartRouter & ICallHook|Sx::Hook::SmartRouter]] instead.
+> [!WARNING]
+> **Invoker Tracing Captures Invoker-Dispatched Calls Only**
+> `Sx::Tracer` hooks `MethodInfo::invoker_method`, which intercepts every call routed through `il2cpp_runtime_invoke`, Unity `MonoBehaviour` engine callbacks (`Awake`, `Start`, `Update`, `FixedUpdate`, `LateUpdate`, `OnTriggerEnter`, etc.), reflection invokes, delegates/events, and `Sx::Method::Invoke()`. **Direct AOT C++-to-C++ calls** compiled directly to `methodPointer` bypass `invoker_method` — to hook a direct AOT call site, use [Sx::Hook::SmartRouter](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) instead.
 
-> [!tip] Call `StopAll()` Before Reading `GetTopMethods()` or Exporting
+> [!TIP]
+> **Call `StopAll()` Before Reading `GetTopMethods()` or Exporting**
 > `StopAll()` immediately restores every `invoker_method` pointer so tracing overhead drops to zero while keeping all recorded events and stats intact for `GetStats()`, `GetTopMethods()`, and `ExportPerfettoJson()`. Call `Clear()` only when you want to wipe the buffers for the next capture session.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Complementary Diagnostics:** [[Watch & FieldWatcher]] · [[CrashGuard]] · [[DevBridge]]
-- **Zero-Slot Hooking Siblings:** [[SmartRouter & ICallHook]] · [[VTableHook]] · [[Lifecycle]] · [[Non-JB iOS 6-Hook Budget Strategy]]
-- **Core Foundations:** [[Method]] · [[Class]] · [[RuntimeLayout]] · [[SafeMem]] · [[Paths]] · [[CacheRegistry]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]]
-- **Recipes:** [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]] · [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Complementary Diagnostics:** [Watch & FieldWatcher](Watch%20&%20FieldWatcher.md) · [CrashGuard](CrashGuard.md) · [DevBridge](DevBridge.md)
+- **Zero-Slot Hooking Siblings:** [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) · [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md) · [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md)
+- **Core Foundations:** [Method](../03%20-%20API%20&%20Reflection/Method.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md)
+- **Recipes:** [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md) · [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

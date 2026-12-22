@@ -26,12 +26,14 @@ platforms:
 
 # `Screen` & `CameraProjection`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `include/SxIL2CPP/Unity/Screen.hpp` combines two closely related rendering-geometry tools:
 > 1. **`Sx::Unity::Screen`** — Mobile-accurate queries over `UnityEngine.Screen` (`Width`, `Height`, `Dpi`, platform-aware `ScaleFactor`, and notch/Dynamic Island `SafeArea`).
-> 2. **`Sx::Unity::CameraProjection`** — A plain, trivially copyable snapshot of a Unity camera's view/projection matrices, `pixelRect`, screen dimensions, DPI scale, and coordinate origin (`originTopLeft`). Captured once per frame on the Unity main thread via `Camera::CaptureProjection()` and published inside [[TripleSnapshot & ObjectCache|TripleSnapshot<T>]], it lets your DX11/DX12/Vulkan/GLES/Metal ImGui render thread project thousands of 3D world points and 3D `Bounds` AABBs to 2D screen rectangles at 1000+ FPS with **zero IL2CPP calls** and **near-plane clipping accuracy**.
+> 2. **`Sx::Unity::CameraProjection`** — A plain, trivially copyable snapshot of a Unity camera's view/projection matrices, `pixelRect`, screen dimensions, DPI scale, and coordinate origin (`originTopLeft`). Captured once per frame on the Unity main thread via `Camera::CaptureProjection()` and published inside [`TripleSnapshot<T>`](TripleSnapshot%20&%20ObjectCache.md), it lets your DX11/DX12/Vulkan/GLES/Metal ImGui render thread project thousands of 3D world points and 3D `Bounds` AABBs to 2D screen rectangles at 1000+ FPS with **zero IL2CPP calls** and **near-plane clipping accuracy**.
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Retina & High-DPI Mobile Accuracy (`Screen::ScaleFactor()`):**
 >   - **iOS (`SX_PLATFORM_IOS`):** Maps Apple DPI buckets accurately to logical Retina scales: `>= 380 DPI` → `3.0f` (`@3x` Pro/Plus/Dynamic Island iPhones), `>= 210 DPI` → `2.0f` (`@2x` standard iPhones/iPads), else `1.0f`. Dividing physical pixels by `dpiScale` aligns ESP boxes cleanly with UIKit/Metal logical points.
 >   - **Android (`SX_PLATFORM_ANDROID`):** Computes `dpi / 160.0f` (matching Android `DisplayMetrics.density`). Works identically on non-root phones and BlueStacks high-DPI windows.
@@ -145,21 +147,23 @@ void LayoutMobileMenuButton(float& outBtnX, float& outBtnY) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Match `dpiScale` to Your Overlay's Coordinate Space!
+> [!WARNING]
+> **Match `dpiScale` to Your Overlay's Coordinate Space!**
 > - If your ImGui viewport uses **physical framebuffer pixels** (standard DX11/DX12, Android `ANativeWindow` / GLES / Vulkan, or iOS Metal with `DisplayFramebufferScale = 1`), pass `dpiScale = 1.0f`.
 > - If your overlay renders in **logical UIKit points** (common on iOS `UIView` / `MTKView` overlays where `ImGui::GetIO().DisplaySize` is in points and `DisplayFramebufferScale` is `2.0` or `3.0`), pass `dpiScale = Screen::ScaleFactor()`.
 > Mismatching `dpiScale` shifts ESP boxes to 1/2 or 1/3 of the screen!
 
-> [!tip] Off-Screen Bounds Check After `WorldToScreen()`
+> [!TIP]
+> **Off-Screen Bounds Check After `WorldToScreen()`**
 > `WorldToScreen()` returns `true` for any point in front of the camera (`clip.w > 1e-6f`), including points off the left/right/top/bottom edges of the viewport. Check `outScreen.x >= 0 && outScreen.x <= maxX && outScreen.y >= 0 && outScreen.y <= maxY` if you want to cull off-screen markers.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Capture Producer:** [[Engine Facades]] (`Camera::CaptureProjection`)
-- **Transport:** [[TripleSnapshot & ObjectCache]]
-- **Math Primitives:** [[Math Suite]] (`Matrix4x4`, `Vector3`, `Vector4`, `Rect`, `Bounds`)
-- **3D Bounds Sources:** [[Physics]] (`Collider::Bounds`) · [[Rendering & Shaders]] (`Renderer::Bounds`, `Animator::GetBoneTransform`)
-- **Recipe:** [[Recipe - ESP & Aimbot Snapshot Pipeline]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Capture Producer:** [Engine Facades](Engine%20Facades.md) (`Camera::CaptureProjection`)
+- **Transport:** [TripleSnapshot & ObjectCache](TripleSnapshot%20&%20ObjectCache.md)
+- **Math Primitives:** [Math Suite](../04%20-%20System%20Types/Math%20Suite.md) (`Matrix4x4`, `Vector3`, `Vector4`, `Rect`, `Bounds`)
+- **3D Bounds Sources:** [Physics](Physics.md) (`Collider::Bounds`) · [Rendering & Shaders](Rendering%20&%20Shaders.md) (`Renderer::Bounds`, `Animator::GetBoneTransform`)
+- **Recipe:** [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md)

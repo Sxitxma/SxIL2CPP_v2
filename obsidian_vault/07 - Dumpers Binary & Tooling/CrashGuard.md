@@ -34,11 +34,12 @@ To remain safe when the heap or locks are already corrupted at crash time, `Cras
 - Cached `Platform::Env::Summary()`, IL2CPP `ModuleBase()`, and `ModuleBuildId`,
 - A lock-free **64-slot seqlock ring mirror** of recent `Sx::Log` lines so crash handlers can read recent log history without acquiring any mutex.
 
-> [!info] Opt-In Toggle & 4-Platform Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Diagnostics/CrashGuard.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_CrashGuard` (enabled when `-DSX_ENABLE_CRASHGUARD=ON`)
 > - **Toggle:** `SX_ENABLE_CRASHGUARD` — defaults to **`0`** (`OFF`). When disabled, every function compiles to a zero-overhead inline no-op stub returning `false` or `{}`.
-> - **Shutdown Safety:** Automatically registers `CrashGuard::Uninstall()` in [[CacheRegistry]] so `Sx::Shutdown()` restores previous OS handlers and unregisters the log sink.
+> - **Shutdown Safety:** Automatically registers `CrashGuard::Uninstall()` in [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) so `Sx::Shutdown()` restores previous OS handlers and unregisters the log sink.
 > - **Windows (`x64`/`x86`):** Installs a **last-chance** `AddVectoredExceptionHandler(0, ...)` (flushes immediately only on non-continuable / stack-overflow / illegal-instruction faults, always returning `EXCEPTION_CONTINUE_SEARCH` so SEH `SafeMem` and IL2CPP `NullReferenceException` are never disrupted) plus `SetUnhandledExceptionFilter` (chained to the previous UEF when `chainPreviousHandler == true`), writing via raw Win32 `CreateFileW`/`WriteFile`/`CloseHandle`.
 > - **Linux / Android / iOS (POSIX):** Installs `sigaction` with `SA_SIGINFO | SA_ONSTACK` on `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGILL`, and `SIGFPE`, writes using async-signal-safe `open(O_CLOEXEC)`/`write`/`close`, clears its re-entrancy latch *before* chaining to the previous handler (so `SafeMem` `siglongjmp` or IL2CPP NRE handlers never leave `CrashGuard` latched!), and uses `<unwind.h>` / `<execinfo.h>` where supported.
 
@@ -62,7 +63,7 @@ struct CrashGuardOptions {
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `outputDir` | `std::string_view` | `{}` | Target directory for `sx_last_crash.txt`. Empty defaults to [[Paths\|Platform::Paths::WritableDir()]]. Created via `Paths::EnsureDir()` at `Install()` time. |
+| `outputDir` | `std::string_view` | `{}` | Target directory for `sx_last_crash.txt`. Empty defaults to [Platform::Paths::WritableDir()](../02%20-%20Platform%20&%20Core/Paths.md). Created via `Paths::EnsureDir()` at `Install()` time. |
 | `captureManagedStack` | `bool` | `false` | Opt-in managed stack walk during crash capture (defaults to `false` because walking IL2CPP frames on a corrupted stack can secondary-fault). |
 | `chainPreviousHandler` | `bool` | `true` | Chains to the previously installed UEF (Windows) or `sigaction` handler (POSIX) after writing the crash report. |
 
@@ -128,22 +129,25 @@ void DumpBugReportOnAssertionFailure() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Call `Install()` After `Sx::Init()` (or Re-Call It Once Initialized)
+> [!WARNING]
+> **Call `Install()` After `Sx::Init()` (or Re-Call It Once Initialized)**
 > `Install()` caches `Sx::ModuleBase()` and `Env::ModuleBuildId(Sx::Module())` so crash-time formatting never has to touch loader locks. If you install `CrashGuard` very early during `DllMain`/`JNI_OnLoad` before `Sx::Init()`, call `Install(opts)` a second time after `Sx::Init()` succeeds to refresh the cached module base and build ID.
 
-> [!warning] Keep `captureManagedStack = false` in Field Testing
+> [!WARNING]
+> **Keep `captureManagedStack = false` in Field Testing**
 > Walking IL2CPP's managed stack (`Diagnostics & StackWalk`) inspects thread-local runtime frames, which is helpful for clean logic bugs but risky during heap/stack corruption. Prefer `false` for crash handlers and inspect managed frames explicitly in non-fatal `FormatDiagnosticsSnapshot()` calls.
 
-> [!tip] Correlate `sx_last_crash.txt` RVAs with `FunctionIndex` or IDA
-> Because `CrashGuard` records the exact `ModuleBuildId` and faulting RVA, you can drop the RVA straight into an IDA/Ghidra database populated by [[Offline CLI (sx_cli)|sx_cli.py export]] or look it up live with [[Binary ImageView & FunctionIndex|FunctionIndex::FindMethodContaining]].
+> [!TIP]
+> **Correlate `sx_last_crash.txt` RVAs with `FunctionIndex` or IDA**
+> Because `CrashGuard` records the exact `ModuleBuildId` and faulting RVA, you can drop the RVA straight into an IDA/Ghidra database populated by [sx_cli.py export](Offline%20CLI%20%28sx_cli%29.md) or look it up live with [FunctionIndex::FindMethodContaining](Binary%20ImageView%20&%20FunctionIndex.md).
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Environment & Storage:** [[Paths]] · [[Env]] · [[SafeMem]] · [[Log]] · [[CacheRegistry]]
-- **Stack & Hook Forensics:** [[Diagnostics & StackWalk]] · [[Hook & ScopedHook]] · [[Titanox Non-JB iOS]]
-- **Post-Crash Analysis:** [[Binary ImageView & FunctionIndex]] · [[Offline CLI (sx_cli)]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Cross-Platform Architecture]]
-- **Recipes:** [[Recipe - Non-Root Android & BlueStacks Setup]] · [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Environment & Storage:** [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [Env](../02%20-%20Platform%20&%20Core/Env.md) · [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [Log](../02%20-%20Platform%20&%20Core/Log.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)
+- **Stack & Hook Forensics:** [Diagnostics & StackWalk](../04%20-%20System%20Types/Diagnostics%20&%20StackWalk.md) · [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md) · [Titanox Non-JB iOS](../06%20-%20Hooking%20&%20Memory/Titanox%20Non-JB%20iOS.md)
+- **Post-Crash Analysis:** [Binary ImageView & FunctionIndex](Binary%20ImageView%20&%20FunctionIndex.md) · [Offline CLI (sx_cli)](Offline%20CLI%20%28sx_cli%29.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)
+- **Recipes:** [Recipe - Non-Root Android & BlueStacks Setup](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-Root%20Android%20&%20BlueStacks%20Setup.md) · [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

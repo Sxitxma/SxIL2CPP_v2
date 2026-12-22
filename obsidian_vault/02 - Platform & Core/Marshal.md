@@ -26,14 +26,15 @@ platforms:
 
 ## Plain-English Overview
 
-`Core/Marshal.hpp` is the internal C++20 type-bridging engine powering [[Bindings & BindingSet]], [[Method]], [[Field]], and [[Mirror]]. It seamlessly translates between C++ values, [[Types & Handles|ManagedHandle]] wrappers, `GcRoot`/`GcPinned` smart handles, and UTF-8 C++ strings (`const char*`, `std::string_view`, `std::string`) across both IL2CPP calling conventions:
+`Core/Marshal.hpp` is the internal C++20 type-bridging engine powering [Bindings & BindingSet](Bindings%20&%20BindingSet.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [Field](../03%20-%20API%20&%20Reflection/Field.md), and [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md). It seamlessly translates between C++ values, [ManagedHandle](Types%20&%20Handles.md) wrappers, `GcRoot`/`GcPinned` smart handles, and UTF-8 C++ strings (`const char*`, `std::string_view`, `std::string`) across both IL2CPP calling conventions:
 
 1. **Managed Path (`il2cpp_runtime_invoke`)** — builds `void* params[]` where reference types pass their raw pointer directly and value types pass `&arg`.
 2. **Direct Native Path (`MethodInfo::methodPointer`)** — unwraps handles to native ABI pointers/scalars with zero boxing and converts managed return values (`Il2CppString*`, `Il2CppObject*`, or primitives) back into C++ return types (`std::string`, `ManagedHandle`, or scalars).
 
 Critically, **`MarshalScope<N>`** roots temporary `Il2CppString*` allocations on the stack for the duration of a multi-argument call — and compiles to a **zero-overhead empty struct** (`MarshalScope<0>`) when a call has no C++ string arguments.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Marshal.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Detail` (internal infrastructure header; used indirectly through `BoundMethod`, `BoundField`, `Method`, `Mirror`)
@@ -121,16 +122,18 @@ bool SendSystemNotice(Il2CppObject* chatObj) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Passing `ManagedHandle&` to a C# `ref`/`out` Parameter
-> `MarshalDirectArg` passes `ManagedHandle` arguments by **value** (`arg.Raw()`). If a managed method takes a `ref` or `out` reference parameter (e.g., `out string result`), declare the parameter in `BoundMethod` as `Il2CppString**` or `Sx::String*` and pass `&outHandle` — [[DebugChecks|VerifyDirectCallAbi]] specifically checks and enforces this rule!
+> [!WARNING]
+> **Passing `ManagedHandle&` to a C# `ref`/`out` Parameter**
+> `MarshalDirectArg` passes `ManagedHandle` arguments by **value** (`arg.Raw()`). If a managed method takes a `ref` or `out` reference parameter (e.g., `out string result`), declare the parameter in `BoundMethod` as `Il2CppString**` or `Sx::String*` and pass `&outHandle` — [VerifyDirectCallAbi](DebugChecks.md) specifically checks and enforces this rule!
 
-> [!note] Prefer Public APIs Over Calling `Sx::Detail::*` Directly
-> `Core/Marshal.hpp` lives in `namespace Sx::Detail`. Use [[Bindings & BindingSet]], [[Method]], [[String & SmallCStr]], and [[ManagedArg]] in application code.
+> [!NOTE]
+> **Prefer Public APIs Over Calling `Sx::Detail::*` Directly**
+> `Core/Marshal.hpp` lives in `namespace Sx::Detail`. Use [Bindings & BindingSet](Bindings%20&%20BindingSet.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [String & SmallCStr](../04%20-%20System%20Types/String%20&%20SmallCStr.md), and [ManagedArg](../04%20-%20System%20Types/ManagedArg.md) in application code.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Types & Handles]] · [[Exports]] · [[GcHandle & WriteBarrier]]
-- **Consumers:** [[Bindings & BindingSet]] · [[DebugChecks]] · [[Method]] · [[Field]] · [[Mirror]]
-- **Concepts:** [[ManagedHandle & GC Safety]] · [[C-Sharp Style Ergonomics]]
+- **Built On:** [Types & Handles](Types%20&%20Handles.md) · [Exports](Exports.md) · [GcHandle & WriteBarrier](GcHandle%20&%20WriteBarrier.md)
+- **Consumers:** [Bindings & BindingSet](Bindings%20&%20BindingSet.md) · [DebugChecks](DebugChecks.md) · [Method](../03%20-%20API%20&%20Reflection/Method.md) · [Field](../03%20-%20API%20&%20Reflection/Field.md) · [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md)
+- **Concepts:** [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md) · [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md)

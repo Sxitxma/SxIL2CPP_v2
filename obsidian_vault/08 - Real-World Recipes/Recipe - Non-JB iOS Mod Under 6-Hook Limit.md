@@ -207,20 +207,23 @@ void InstallBudgetedHooks(Sx::Method virtTakeDamage,
 
 Check Titanox telemetry (`Sx::Hook::GetTelemetry()`) to ensure `strayBreakpoints` stays low and `activeHwHooks <= 6`.
 
-> [!danger] Never Patch Executable `__TEXT` Code Pages on Non-JB iOS
+> [!CAUTION]
+> **Never Patch Executable `__TEXT` Code Pages on Non-JB iOS**
 > Calling `Sx::Memory::Patch::Nop()` or `ReturnBool()` on an executable IL2CPP function when `SX_IOS_JAILBROKEN == 0` cleanly returns `PatchStatus::CodesignForbidden` rather than crashing — iOS kills any jailed process attempting unsigned `__TEXT` modification. Use `SmartRouter` (`VTable` / `ICall` / `PageFault` / `Hardware`) for code interception, and use `Memory::Patch` only on writable data pages or jailbroken (`SX_IOS_JAILBROKEN=1`) builds.
 
-> [!warning] Always Call Originals Through `ctx.Original(...)` or `CallMethodOriginal(...)`
+> [!WARNING]
+> **Always Call Originals Through `ctx.Original(...)` or `CallMethodOriginal(...)`**
 > On Non-JB iOS, calling the raw target pointer directly from inside a Titanox hardware-breakpoint detour re-triggers the breakpoint infinitely. `HookContext::Original(...)`, `ScopedHook::Original(...)`, and `SmartHookHandle::CallOriginal<Ret>(...)` automatically invoke `Detail::ArmOriginalCall(target)` *after* argument evaluation and immediately before the indirect branch so every original call passes through cleanly once.
 
-> [!tip] Need to Profile 100 Methods on Non-JB iOS? Use `Sx::Tracer`!
-> [[Tracer & Perfetto|Sx::Tracer]] swaps writable `MethodInfo::invoker_method` slots instead of touching `__TEXT` or HW breakpoints — giving you full Perfetto flamegraphs on jailed iOS with **0 HW slots spent**.
+> [!TIP]
+> **Need to Profile 100 Methods on Non-JB iOS? Use `Sx::Tracer`!**
+> [Sx::Tracer](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md) swaps writable `MethodInfo::invoker_method` slots instead of touching `__TEXT` or HW breakpoints — giving you full Perfetto flamegraphs on jailed iOS with **0 HW slots spent**.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Strategy & Engine Deep Dives:** [[Non-JB iOS 6-Hook Budget Strategy]] · [[Titanox Non-JB iOS]] · [[SmartRouter & ICallHook]] · [[HookHub]] · [[VTableHook]] · [[Hook & ScopedHook]]
-- **Zero-Slot Subsystems:** [[Lifecycle]] · [[Action Func & ManagedCallback]] · [[Tracer & Perfetto]] · [[Memory Patch]]
-- **Mobile Debugging:** [[Recipe - Mobile Live Debugging with DevBridge & Watch]] · [[Platform & ABI]] · [[Paths]]
-- **Layer MOC:** [[_Recipes MOC]]
+- **Strategy & Engine Deep Dives:** [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Titanox Non-JB iOS](../06%20-%20Hooking%20&%20Memory/Titanox%20Non-JB%20iOS.md) · [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) · [HookHub](../06%20-%20Hooking%20&%20Memory/HookHub.md) · [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md) · [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md)
+- **Zero-Slot Subsystems:** [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [Action Func & ManagedCallback](../04%20-%20System%20Types/Action%20Func%20&%20ManagedCallback.md) · [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md) · [Memory Patch](../06%20-%20Hooking%20&%20Memory/Memory%20Patch.md)
+- **Mobile Debugging:** [Recipe - Mobile Live Debugging with DevBridge & Watch](Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md) · [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md) · [Paths](../02%20-%20Platform%20&%20Core/Paths.md)
+- **Layer MOC:** [_Recipes MOC](_Recipes%20MOC.md)

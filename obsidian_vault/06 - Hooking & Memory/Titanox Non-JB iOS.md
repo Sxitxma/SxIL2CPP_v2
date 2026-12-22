@@ -24,18 +24,20 @@ platforms:
 
 # Titanox — Audited Non-Jailbroken iOS ARM64 Hooking Engine
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > On stock (non-jailbroken / sideloaded) iOS, Apple's kernel strictly enforces **W^X code signing**: you cannot allocate RWX JIT pages, cannot call `vm_protect` to make `__TEXT` writable (`SIGBUS` / `CS_KILL`), and hold zero debugging entitlements.
 >
 > **Titanox** (`third_party/titanox/`) bypasses this completely without breaking W^X by using **Mach `EXCEPTION_STATE_IDENTITY` interception** with two complementary engines:
 > 1. **`TITANOX_ENGINE_HW` (Hardware Breakpoint Engine):** Programs ARM64 debug breakpoint comparators (`DBGBVR_EL1` / `DBGBCR_EL1`) across all threads (plus the task template for newly spawned threads). Fast zero-syscall hot path, zero `.text` writes, **strict CPU limit of typically 6 comparators** on Apple Silicon (`sysctlbyname("hw.optional.breakpoint")`, clamped to `[1, 16]`).
 > 2. **`TITANOX_ENGINE_PAGE` (NX Page-Fault Engine):** Strips `VM_PROT_EXECUTE` from the target 16 KB page via `vm_protect(..., VM_PROT_READ)` and claims `EXC_MASK_BAD_ACCESS`. Instruction fetches on the hooked address redirect to the detour; non-hook instruction fetches on the same page temporarily restore execute and hardware single-step (`MDSCR_EL1.SS`). Consumes **0 HW slots** (up to `TITANOX_MAX_HOOKS = 256` total hooks), ideal for **cold or one-shot hooks**!
 
-> [!info] 4-Platform & SxIL2CPP_v2 Integration Notes
+> [!NOTE]
+> **4-Platform & SxIL2CPP_v2 Integration Notes**
 > - **Platform Scope:** Active exclusively when `SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN` (`defined(__APPLE__) && defined(__aarch64__)`). On all other platforms (Windows, Linux, Android Non-Root/BlueStacks, Jailbroken iOS), `hook.c` compiles safe no-op stubs returning `false` / `0` so accidental inclusion never breaks a build.
 > - **Zero Framework Bloat:** Audited and stripped of all `<CoreFoundation>`, `<dlfcn.h>`, `<mach-o/dyld_images.h>`, `<sys/mman.h>`, and Objective-C dependencies—compiles purely with Mach kernel headers, `<os/lock.h>`, and `<pthread.h>`.
 > - **Full `arm64e` PAC Support:** Normalizes every `target` via `strip_pac()` (`__builtin_ptrauth_strip(..., ptrauth_key_asia)`), rejects unaligned addresses (`(canon_target & 3u) != 0`), and preserves unstripped `replacement` pointers for `arm_thread_state64_set_pc_fptr()`.
-> - **Usually Used Indirectly:** Most SxIL2CPP_v2 code interacts with Titanox transparently through [[SmartRouter & ICallHook|SmartRouter]], [[HookHub]], or [[Hook & ScopedHook|ScopedHook]]—you rarely need to call raw `titanox_*` APIs directly unless debugging exception telemetry or writing low-level C detours.
+> - **Usually Used Indirectly:** Most SxIL2CPP_v2 code interacts with Titanox transparently through [SmartRouter](SmartRouter%20&%20ICallHook.md), [HookHub](HookHub.md), or [ScopedHook](Hook%20&%20ScopedHook.md)—you rarely need to call raw `titanox_*` APIs directly unless debugging exception telemetry or writing low-level C detours.
 
 ---
 
@@ -127,7 +129,8 @@ From `third_party/titanox/CHANGES.md`, the vendored Titanox engine in SxIL2CPP_v
 
 ## Real-World C++20 Example (Direct C++ Usage)
 
-> [!tip] Prefer `SmartRouter` / `HookHub` / `ScopedHook` Over Direct Titanox Calls
+> [!TIP]
+> **Prefer `SmartRouter` / `HookHub` / `ScopedHook` Over Direct Titanox Calls**
 > Calling `Sx::Hook::SmartRouter::HookMethod()` or `Sx::Hook::ScopedHook` automatically invokes Titanox on Non-JB iOS while remaining portable to Windows, Linux, Android, and Jailbroken iOS. Use `titanox::OrigFn` directly only in iOS-specific low-level C/C++ code.
 
 ```cpp
@@ -157,13 +160,16 @@ bool InstallDirectTitanox(void* targetAddr) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Beware PAGE-Engine Co-Location Penalty on Hot 16 KB Pages
+> [!WARNING]
+> **Beware PAGE-Engine Co-Location Penalty on Hot 16 KB Pages**
 > Apple Silicon iOS pages are **16 KB** (`16384` bytes). Stripping `VM_PROT_EXECUTE` via `TITANOX_ENGINE_PAGE` causes *every* non-hooked function residing on that same 16 KB page to fault and single-step! Only assign `EngineHint::Page` / `HookFreq::Cold` / `HookFreq::OneShot` to **cold** functions (login, shop, init, infrequent callbacks) — never to a function sitting on the same page as `Update()` or tight math loops.
 
-> [!caution] Never Debug a Titanox-Hooked App with Xcode LLDB Attached on `EXC_BREAKPOINT`
-> LLDB claims the task's `EXC_MASK_BREAKPOINT` Mach exception port. Running Titanox under an active debugger causes port contention (`task_set_exception_ports` override). Test Titanox hooks detached from Xcode (launch the sideloaded app normally on-device) and inspect live state via [[DevBridge]] or [[CrashGuard]] / `Sx::Hook::GetTelemetry()`.
+> [!CAUTION]
+> **Never Debug a Titanox-Hooked App with Xcode LLDB Attached on `EXC_BREAKPOINT`**
+> LLDB claims the task's `EXC_MASK_BREAKPOINT` Mach exception port. Running Titanox under an active debugger causes port contention (`task_set_exception_ports` override). Test Titanox hooks detached from Xcode (launch the sideloaded app normally on-device) and inspect live state via [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) or [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) / `Sx::Hook::GetTelemetry()`.
 
-> [!note] Respect the Hard Architectural Limits
+> [!NOTE]
+> **Respect the Hard Architectural Limits**
 > - `TITANOX_MAX_HW_SLOTS`: Hardware-limited to `titanox_hw_slots()` (typically **6** on Apple A-series/M-series iOS devices).
 > - `TITANOX_MAX_HOOKS`: **256** combined `HW + PAGE` hooks.
 > - `TITANOX_STEP_TABLE_SZ`: **128** concurrently stepping/armed threads.
@@ -173,8 +179,8 @@ bool InstallDirectTitanox(void* targetAddr) {
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Hooking & Memory MOC]]
-- **SxIL2CPP Hooking Wrappers:** [[SmartRouter & ICallHook]] · [[HookHub]] · [[Hook & ScopedHook]] · [[VTableHook]] · [[Memory Patch]]
-- **Zero-HW-Slot Lifecycle:** [[Lifecycle]]
-- **Strategy & Recipes:** [[Non-JB iOS 6-Hook Budget Strategy]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]] · [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Diagnostics:** [[CrashGuard]] · [[DevBridge]]
+- **Layer MOC:** [_Hooking & Memory MOC](_Hooking%20&%20Memory%20MOC.md)
+- **SxIL2CPP Hooking Wrappers:** [SmartRouter & ICallHook](SmartRouter%20&%20ICallHook.md) · [HookHub](HookHub.md) · [Hook & ScopedHook](Hook%20&%20ScopedHook.md) · [VTableHook](VTableHook.md) · [Memory Patch](Memory%20Patch.md)
+- **Zero-HW-Slot Lifecycle:** [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md)
+- **Strategy & Recipes:** [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md) · [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Diagnostics:** [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md)

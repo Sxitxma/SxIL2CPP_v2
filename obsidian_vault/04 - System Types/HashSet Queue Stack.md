@@ -22,15 +22,17 @@ platforms: [windows, linux, android, ios]
 
 # `HashSet<T>`, `Queue<T>` & `Stack<T>`
 
-> [!abstract] Plain-English Overview
-> `Collections.hpp` provides three pointer-sized, trivially copyable `ManagedHandle` wrappers for ``System.Collections.Generic.HashSet`1<T>``, ``Queue`1<T>``, and ``Stack`1<T>`` (aliased as `Sx::HashSet<T>`, `Sx::Queue<T>`, and `Sx::Stack<T>` in `include.h`). All three feature **cross-assembly generic resolution** (Unity 2018–6000+ Mono & CoreFX), **lock-free per-class method caches**, **C#-style `{...}` initializers**, full [[TypeMap]] and [[ManagedArg]] specializations (so they nest freely inside `Dictionary`, `List`, and `Array` literals!), and version-resilient `TryDequeue`/`TryPop`/`TryPeek`/`ForEach`.
+> [!NOTE]
+> **Plain-English Overview**
+> `Collections.hpp` provides three pointer-sized, trivially copyable `ManagedHandle` wrappers for ``System.Collections.Generic.HashSet`1<T>``, ``Queue`1<T>``, and ``Stack`1<T>`` (aliased as `Sx::HashSet<T>`, `Sx::Queue<T>`, and `Sx::Stack<T>` in `include.h`). All three feature **cross-assembly generic resolution** (Unity 2018–6000+ Mono & CoreFX), **lock-free per-class method caches**, **C#-style `{...}` initializers**, full [TypeMap](TypeMap.md) and [ManagedArg](ManagedArg.md) specializations (so they nest freely inside `Dictionary`, `List`, and `Array` literals!), and version-resilient `TryDequeue`/`TryPop`/`TryPeek`/`ForEach`.
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **ABI**: `static_assert` verified for all three (`HashSet<T>`, `Queue<T>`, `Stack<T>`): `sizeof == sizeof(void*)`, `std::is_trivially_copyable_v`, and satisfies `Sx::ManagedHandle`.
 > - **Cross-Assembly Generic Resolution (`Detail::GenericCollectionDefs`)**: ``HashSet`1``, ``Queue`1``, and ``Stack`1`` moved between `System.Core.dll`, `System.dll`, `mscorlib.dll`, `System.Collections.dll`, and `netstandard.dll` across Unity/Mono/CoreFX versions. `GenericCollectionDefs` probes `Corlib`, then those known assemblies, then falls back to scanning `Sx::Image::All()`, caching the resolved open `Il2CppClass*` atomically and clearing on `Sx::Shutdown()`.
-> - **Lock-Free Per-Class Method Caches**: `HashSetMethodCache`, `QueueMethodCache`, and `StackMethodCache` each use a 128-slot seqlock-protected `PerClassMethodCache`, cleared automatically on `Sx::Shutdown()` via [[CacheRegistry]].
+> - **Lock-Free Per-Class Method Caches**: `HashSetMethodCache`, `QueueMethodCache`, and `StackMethodCache` each use a 128-slot seqlock-protected `PerClassMethodCache`, cleared automatically on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md).
 > - **Layout-Independent `HashSet::ForEach`**: Avoids fragile Mono vs CoreFX internal `Slot`/`Entry` struct layouts! Uses a **single `CopyTo(T[])` call** (fast path), with an automatic **`GetEnumerator()` → `MoveNext()` / `get_Current()` / `Dispose()`** fallback (pinning the boxed enumerator in `Sx::GcRoot<Il2CppObject>` so GC cannot collect it mid-loop!).
 > - **Unity 2018–6000+ `TryDequeue` / `TryPop` / `TryPeek`**: Calls native CoreFX `TryDequeue`/`TryPop`/`TryPeek` when present, and automatically falls back to `Count() > 0` + exception-safe `TryRuntimeInvoke` of `Dequeue`/`Pop`/`Peek` on older Mono/.NET 4.x runtimes!
 > - **GC Lifetime**: All three are non-owning handles; wrap `.Raw()` in `Sx::GcRoot<Il2CppObject>` if kept across frames.
@@ -159,20 +161,22 @@ auto onWhitelistSync = Sx::ManagedCallback::CreateAction<Sx::HashSet<Sx::String>
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **AOT Generic Stripping**: Just like `List<T>` and `Dictionary<K, V>`, calling `HashSet<MyCustomStruct>::New()` requires that IL2CPP AOT-compiled `HashSet<MyCustomStruct>` (or shares reference codegen when `T` is a reference type like `String` or `Object`). Always check `.Valid()` on newly created handles!
 > - **Stack initializer order**: `Sx::Stack<int32_t> s = { 1, 2, 3 };` pushes `1`, then `2`, then `3` — so `s.Peek()` / `s.Pop()` yields **`3`** (LIFO).
-> - **Thread safety**: Managed `HashSet`, `Queue`, and `Stack` are not thread-safe for concurrent mutation. Always mutate from the Unity main thread (see [[UnityDispatcher]] and [[ThreadGuard]]).
+> - **Thread safety**: Managed `HashSet`, `Queue`, and `Stack` are not thread-safe for concurrent mutation. Always mutate from the Unity main thread (see [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) and [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md)).
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > `HashSet::ForEach` allocates a single temporary `Array<T>` and invokes `CopyTo(T[])` once — avoiding N managed `MoveNext()`/`get_Current()` transitions across the native/managed boundary.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[TypeMap]], [[ManagedArg]], [[Array & ByteArray]], [[List]], [[Dictionary]], [[String & SmallCStr]], [[Action Func & ManagedCallback]]
-- **Core & GC**: [[GcHandle & WriteBarrier]], [[CacheRegistry]], [[RuntimeLayout]], [[Types & Handles]], [[Marshal]], [[UnityDispatcher]]
-- **API**: [[Class]], [[Image]], [[Method]], [[Field]], [[Object]]
-- **Concepts**: [[C-Sharp Style Ergonomics]], [[ManagedHandle & GC Safety]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [TypeMap](TypeMap.md), [ManagedArg](ManagedArg.md), [Array & ByteArray](Array%20&%20ByteArray.md), [List](List.md), [Dictionary](Dictionary.md), [String & SmallCStr](String%20&%20SmallCStr.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Core & GC**: [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md), [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md), [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md), [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md), [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md)
+- **API**: [Class](../03%20-%20API%20&%20Reflection/Class.md), [Image](../03%20-%20API%20&%20Reflection/Image.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [Field](../03%20-%20API%20&%20Reflection/Field.md), [Object](../03%20-%20API%20&%20Reflection/Object.md)
+- **Concepts**: [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md), [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)

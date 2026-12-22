@@ -30,7 +30,7 @@ platforms:
 
 ## Plain-English Overview
 
-`Binary/Pattern.hpp` provides two complementary, hardware-accelerated native code/data pattern scanners over raw buffers and XOM-safe [[Binary ImageView & FunctionIndex|ImageView]] segments:
+`Binary/Pattern.hpp` provides two complementary, hardware-accelerated native code/data pattern scanners over raw buffers and XOM-safe [ImageView](Binary%20ImageView%20&%20FunctionIndex.md) segments:
 
 1. **Unified IDA-Style Byte Scanner (`BytePattern`, `ParseIdaPattern`, `Scan`, `ScanFirst`, `ScanModule`):**
    - Accepts standard IDA syntax with `?` or `??` wildcards (e.g., `"48 89 5C 24 ? 57 48 83 EC 20"`).
@@ -39,7 +39,8 @@ platforms:
    - Plain byte patterns break constantly on ARM64 (Android & iOS) because Clang freely reassigns registers (`x0`→`x8`, `w1`→`w9`) and shifts PC-relative immediates between Unity builds.
    - `Arm64Pattern` scans **4-byte aligned 32-bit instructions** where **`(insn & mask) == value`**, using concise `"<hexValue>/<hexMask>"` tokens plus `"*"` wildcards (e.g., `"90000000/9F000000 91000000/FF800000 *"` matches *any* `ADRP` followed by *any* `ADD (imm)` regardless of registers or page offsets!).
 
-> [!info] Opt-In Toggle & 4-Platform Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Binary/Pattern.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_Binary` (`-DSX_ENABLE_BINARY_ANALYSIS=ON`)
 > - **Toggle:** `SX_ENABLE_BINARY_ANALYSIS` — defaults to **`0`** (`OFF`). When disabled, all scan functions compile to inline stubs returning empty vectors or `kPatternNotFound`.
@@ -154,19 +155,21 @@ void FindNativeUnityInternalHelpers() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Confuse Native Byte Patterns With IL2CPP Metadata Patterns
-> - **For C# classes, fields, and methods:** Always prefer IL2CPP metadata queries ([[Query v2]], [[Mirror]], [[Field|Field::Pattern]]) — they work identically across all 4 platforms and survive XOM, compiler upgrades, and architecture switches.
-> - **For native engine functions or stripped internal helpers:** Use `Sx::Binary::ScanModule` / `ScanModuleArm64`, ideally combined with [[Binary XRefEngine]] string anchors instead of fragile long byte sequences.
+> [!WARNING]
+> **Never Confuse Native Byte Patterns With IL2CPP Metadata Patterns**
+> - **For C# classes, fields, and methods:** Always prefer IL2CPP metadata queries ([Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md), [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md), [Field::Pattern](../03%20-%20API%20&%20Reflection/Field.md)) — they work identically across all 4 platforms and survive XOM, compiler upgrades, and architecture switches.
+> - **For native engine functions or stripped internal helpers:** Use `Sx::Binary::ScanModule` / `ScanModuleArm64`, ideally combined with [Binary XRefEngine](Binary%20XRefEngine.md) string anchors instead of fragile long byte sequences.
 
-> [!tip] Prefer `Arm64Pattern` Over `BytePattern` on Android & iOS
+> [!TIP]
+> **Prefer `Arm64Pattern` Over `BytePattern` on Android & iOS**
 > On ARM64, a 4-instruction `Arm64Pattern` masking out register fields survives across Unity 2021 → 2022 → Unity 6 Clang upgrades, whereas a raw IDA byte pattern often breaks on the very first minor patch.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Required Input:** [[Binary ImageView & FunctionIndex]] (`ImageView`)
-- **Higher-Level Alternatives:** [[Binary XRefEngine]] · [[Query v2]] · [[Obfuscation & Pattern Matching]]
-- **Native Patching Companion:** [[Memory Patch]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Cross-Platform Architecture]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Required Input:** [Binary ImageView & FunctionIndex](Binary%20ImageView%20&%20FunctionIndex.md) (`ImageView`)
+- **Higher-Level Alternatives:** [Binary XRefEngine](Binary%20XRefEngine.md) · [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md) · [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)
+- **Native Patching Companion:** [Memory Patch](../06%20-%20Hooking%20&%20Memory/Memory%20Patch.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

@@ -61,19 +61,19 @@ All OS-specific logic lives strictly inside `src/Platform/*.cpp` and `src/Core/*
 
 ### `arm64e` Pointer Authentication (PAC) on iOS
 On modern iOS (`arm64e` with `__has_feature(ptrauth_calls)`), function pointers stored in `MethodInfo::methodPointer`, vtables, and hooks carry cryptographic authentication signatures in their upper bits.
-- `SX_STRIP_PAC(ptr)` and `SX_SIGN_PAC_FN(ptr)` ([[Platform & ABI]]) strip PAC bits before RVA math or binary reading and re-sign function pointers with `ptrauth_key_function_pointer` before installing vtable/method detours.
+- `SX_STRIP_PAC(ptr)` and `SX_SIGN_PAC_FN(ptr)` ([Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md)) strip PAC bits before RVA math or binary reading and re-sign function pointers with `ptrauth_key_function_pointer` before installing vtable/method detours.
 - Zero-cost no-ops on every non-PAC platform.
 
 ### ARM32 Thumb Interworking (`armeabi-v7a`)
 On 32-bit Android (`SX_ARCH_ARM32`), Thumb function pointers set bit 0 (`addr & 1`).
-- `Sx::Platform::IsThumbAddress(addr)` and `Sx::Platform::StripThumbBit(addr)` ([[DynLib]]) ensure code-byte readers, `Memory::Patch`, and `Binary::ImageView` never read 1 byte off-alignment.
+- `Sx::Platform::IsThumbAddress(addr)` and `Sx::Platform::StripThumbBit(addr)` ([DynLib](../02%20-%20Platform%20&%20Core/DynLib.md)) ensure code-byte readers, `Memory::Patch`, and `Binary::ImageView` never read 1 byte off-alignment.
 
 ### Android Split-APK (`extractNativeLibs="false"`) & Native Bridge Emulators
 - Modern Play Store APKs map `libil2cpp.so` directly from inside a zip archive (`.../split_config.arm64_v8a.apk!/lib/arm64-v8a/libil2cpp.so`). `DynLib` caches the full `dlpi_name` from `dl_iterate_phdr` and falls back to direct ELF `PT_DYNAMIC` (`DT_SYMTAB` / `DT_GNU_HASH`) walking when Android 7+ linker namespaces deny `dlopen`.
 - On BlueStacks, MuMu, LDPlayer, Nox, and AVD, `Sx::Platform::Env::IsAndroidEmulator()`, `IsAndroidNativeBridge()`, and `DiagnoseAbiMismatch()` detect `libhoudini` / `libndk_translation` immediately so you can warn users if an ARM mod is running under x86 translation.
 
 ### Non-Root Android & Jailed iOS File I/O
-- `Sx::Platform::Paths::WritableDir()` and `CacheDir()` ([[Paths]]) never require `JNIEnv*` on Android (reads `/proc/self/cmdline`) and never require Objective-C `NSSearchPathForDirectoriesInDomains` on iOS (uses `$HOME/Documents` and `$HOME/Library/Caches`).
+- `Sx::Platform::Paths::WritableDir()` and `CacheDir()` ([Paths](../02%20-%20Platform%20&%20Core/Paths.md)) never require `JNIEnv*` on Android (reads `/proc/self/cmdline`) and never require Objective-C `NSSearchPathForDirectoriesInDomains` on iOS (uses `$HOME/Documents` and `$HOME/Library/Caches`).
 
 ### Windows Wine / Proton & Steam Deck
 - `Sx::Platform::Env::IsWineOrProton()` probes `ntdll!wine_get_version` / `wine_get_build_id` on Windows (or `WINEPREFIX`/`SteamAppId` on Linux), while `IsSteamDeck()` detects `SteamDeck=1` and Valve DMI product names (`Jupiter` / `Galileo`).
@@ -93,6 +93,6 @@ On 32-bit Android (`SX_ARCH_ARM32`), Thumb function pointers set bit 0 (`addr & 
 
 ## Cross-References (XRefs)
 
-- **Platform Layer Notes:** [[Config & Umbrellas]] · [[Platform & ABI]] · [[DynLib]] · [[SafeMem]] · [[Paths]] · [[ModuleWatcher]] · [[Env]]
-- **Related Concepts:** [[Non-JB iOS 6-Hook Budget Strategy]] · [[Compile-Time & Opt-In Policy]]
-- **Platform Recipes:** [[Recipe - Non-Root Android & BlueStacks Setup]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
+- **Platform Layer Notes:** [Config & Umbrellas](../02%20-%20Platform%20&%20Core/Config%20&%20Umbrellas.md) · [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md) · [DynLib](../02%20-%20Platform%20&%20Core/DynLib.md) · [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [ModuleWatcher](../02%20-%20Platform%20&%20Core/ModuleWatcher.md) · [Env](../02%20-%20Platform%20&%20Core/Env.md)
+- **Related Concepts:** [Non-JB iOS 6-Hook Budget Strategy](Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Compile-Time & Opt-In Policy](Compile-Time%20&%20Opt-In%20Policy.md)
+- **Platform Recipes:** [Recipe - Non-Root Android & BlueStacks Setup](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-Root%20Android%20&%20BlueStacks%20Setup.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)

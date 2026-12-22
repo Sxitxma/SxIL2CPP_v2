@@ -26,16 +26,18 @@ platforms:
 
 # `Quiescence` (Cache-Line-Striped Detour Draining & Safe Unload)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > Removing a hook or unloading an injected DLL/dylib while another CPU core is still executing inside your detour is the #1 cause of crash-on-unhook and crash-on-eject in game mods. A naive global `std::atomic<int>` counter creates severe cache-line bouncing across cores on hot hooks, while a `std::shared_mutex` adds heavy contention and risks self-deadlock if a detour unhooks itself.
 >
 > `include/SxIL2CPP/Hooking/Quiescence.hpp` implements a **16 × 64-byte cache-line-striped, lock-free active-detour tracker** (`QuiescenceSlot`) paired with a zero-overhead, non-movable RAII guard (`QuiescenceGuard`) and a 3-phase progressive wait engine (`WaitForQuiescence` / `WaitForQuiescenceBatch`). Each OS thread hashes once to its own 64-byte cache line (eliminating false sharing) and tracks its own per-slot recursion depth in constant-initialized TLS (`ThreadQuiescenceState`)—so **self-unhooking from inside a detour never deadlocks**!
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **4-Platform CPU Relaxation:** Phase 1 spin uses `_mm_pause()` on x86/x64 (MSVC/Clang/GCC), `yield` / `__yield()` on ARM64 (iOS/Android/Windows ARM64), and `std::atomic_signal_fence` fallback on ARM32.
 > - **Zero Dynamic TLS Overhead:** `ThreadQuiescenceState` is constant-initialized (`thread_local ThreadQuiescenceState state{}`) with zero dynamic TLS init guards, zero TLS destructors, and zero OS headers in `Quiescence.hpp`.
 > - **Dekker Memory Ordering Guarantee:** `Enter()` uses `fetch_add(1, std::memory_order_seq_cst)` and `WaitForQuiescenceBatch()` opens with `std::atomic_thread_fence(std::memory_order_seq_cst)`, creating a full Dekker barrier across weakly-ordered ARM64 mobile CPUs (iOS & Android) as well as x86/x64 (Windows/Linux/BlueStacks) so no thread entering a detour simultaneously with hook removal can ever be missed.
-> - **Unity 2018 – Unity 6 (6000+) & Non-JB iOS:** Pure C++20 synchronization primitive—0 hardware slots, used automatically by [[Hook & ScopedHook]], [[HookHub]], and [[SmartRouter & ICallHook]].
+> - **Unity 2018 – Unity 6 (6000+) & Non-JB iOS:** Pure C++20 synchronization primitive—0 hardware slots, used automatically by [Hook & ScopedHook](Hook%20&%20ScopedHook.md), [HookHub](HookHub.md), and [SmartRouter & ICallHook](SmartRouter%20&%20ICallHook.md).
 
 ---
 
@@ -144,17 +146,19 @@ void SwapConfigSafe(MyConfig* nextCfg) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Call `Enter()` on One Thread and `Leave()` on Another
+> [!WARNING]
+> **Never Call `Enter()` on One Thread and `Leave()` on Another**
 > `QuiescenceSlot` tracks per-thread self-depth in `thread_local` storage. Always use `QuiescenceGuard` on the stack so `Enter()` and `Leave()` are strictly paired on the same OS thread, even if an exception unwinds the stack.
 
-> [!tip] Check `IsIdle()` vs. `IsQuiescentForCaller()` When Freeing Memory
+> [!TIP]
+> **Check `IsIdle()` vs. `IsQuiescentForCaller()` When Freeing Memory**
 > - Use `WaitForQuiescence()` (`IsQuiescentForCaller()`) to check if *other* threads have finished.
-> - Before deleting an RCU snapshot or recycling a slot, also verify `slot.IsIdle()` (meaning `SelfActiveCount() == 0` too)—just as [[HookHub]] does, deferring cleanup until after `QuiescenceGuard` exits on self-detach!
+> - Before deleting an RCU snapshot or recycling a slot, also verify `slot.IsIdle()` (meaning `SelfActiveCount() == 0` too)—just as [HookHub](HookHub.md) does, deferring cleanup until after `QuiescenceGuard` exits on self-detach!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Hooking & Memory MOC]]
-- **Primary Consumers:** [[Hook & ScopedHook]] · [[HookHub]] · [[SmartRouter & ICallHook]]
-- **Platform Primitives:** [[Platform & ABI]] · [[CacheRegistry]]
+- **Layer MOC:** [_Hooking & Memory MOC](_Hooking%20&%20Memory%20MOC.md)
+- **Primary Consumers:** [Hook & ScopedHook](Hook%20&%20ScopedHook.md) · [HookHub](HookHub.md) · [SmartRouter & ICallHook](SmartRouter%20&%20ICallHook.md)
+- **Platform Primitives:** [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)

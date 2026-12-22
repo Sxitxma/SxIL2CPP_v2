@@ -28,18 +28,20 @@ platforms: [windows, linux, android, ios]
 
 # Unity Math Suite (`Vector2`..`Vector4`, `Quaternion`, `Color`/`Color32`, `Rect`, `Bounds`, `Matrix4x4`)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Math.hpp` provides 9 **bit-for-bit ABI-identical** C++20 structs matching `UnityEngine`'s core math types: `Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Color`, `Color32`, `Rect`, `Bounds`, and column-major `Matrix4x4`. Because they are plain trivially copyable value structs with full native implementations (`src/System/Math.cpp`), you can compute aimbot angles, bone transforms, quaternion rotations, bounding boxes, and **zero-IL2CPP-call `Matrix4x4::WorldToScreen` projections** directly on background/render threads at native C++ speed — while also passing them seamlessly by value to IL2CPP hooks, `Field::Get/Set`, `Method::Invoke`, `ManagedArg<Sx::Object>` boxing, and `ManagedCallback` `Action`/`Func` delegates!
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **Exact `static_assert`-verified sizes & trivial copyability**:
 >   - `Vector2` = **8 B**, `Vector3` = **12 B**, `Vector4` = **16 B**, `Quaternion` = **16 B**, `Color` = **16 B**, `Color32` = **4 B**, `Rect` = **16 B**, `Bounds` = **24 B**, `Matrix4x4` = **64 B**.
 >   - Every struct satisfies `std::is_trivially_copyable_v<T>`.
-> - **Zero GC / Zero IL2CPP overhead**: All arithmetic, normalization, interpolation, Euler/Quaternion conversion, and `WorldToScreen` projection execute purely in native C++ (`noexcept`), completely thread-safe for render threads and [[TripleSnapshot & ObjectCache]] pipelines!
+> - **Zero GC / Zero IL2CPP overhead**: All arithmetic, normalization, interpolation, Euler/Quaternion conversion, and `WorldToScreen` projection execute purely in native C++ (`noexcept`), completely thread-safe for render threads and [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) pipelines!
 > - **Division-by-zero & Gimbal-lock safe**: Scalar/vector division by `0.0f` returns zero (or `Identity()` for `Quaternion`), `Normalized()` / `Inverse()` guard against near-zero magnitudes (`kSqrEpsilon = 1e-12f`), and `Quaternion::ToEuler()` matches **Unity's intrinsic Y-X-Z Euler order** (`q_y * q_x * q_z`) with NaN-free gimbal-lock folding at `X = +/-90°`.
-> - **Full `TypeMap` & `ManagedArg` integration**: All 9 structs are built into [[TypeMap|`ToIl2CppClass<T>()`]] (`UnityEngine.*` in `UnityCore`), so `Array<Vector3>`, `List<Color>`, `Dictionary<String, Object>` auto-boxing, and `ManagedCallback::CreateAction<Vector3, Quaternion>(...)` work out of the box!
+> - **Full `TypeMap` & `ManagedArg` integration**: All 9 structs are built into [`ToIl2CppClass<T>()`](TypeMap.md) (`UnityEngine.*` in `UnityCore`), so `Array<Vector3>`, `List<Color>`, `Dictionary<String, Object>` auto-boxing, and `ManagedCallback::CreateAction<Vector3, Quaternion>(...)` work out of the box!
 > - **Namespace note**: All 9 math structs live in `Sx::System::*` (not hoisted into `namespace Sx` by `include.h`).
 
 ---
@@ -186,19 +188,21 @@ auto onTeleport = Sx::ManagedCallback::CreateAction<Sx::System::Vector3, Sx::Sys
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **`WorldToScreen` coordinate origin**: `Matrix4x4::WorldToScreen` outputs **top-left origin** (`y = 0` at top), matching ImGui, DirectX, Metal, and Skia overlays. Unity's `Camera.WorldToScreenPoint` uses **bottom-left origin** (`y = 0` at bottom) — flip with `screenHeight - y` if comparing directly against Unity's managed method!
-> - **Matrix multiplication order**: Unity's `Matrix4x4` is **column-major** (`viewProjection = projection * worldToCamera`, NOT `worldToCamera * projection`). Pair with [[Screen & CameraProjection|`Sx::Unity::CameraProjection`]] to snapshot the matrices on the main thread once per frame.
+> - **Matrix multiplication order**: Unity's `Matrix4x4` is **column-major** (`viewProjection = projection * worldToCamera`, NOT `worldToCamera * projection`). Pair with [`Sx::Unity::CameraProjection`](../05%20-%20Unity%20Engine/Screen%20&%20CameraProjection.md) to snapshot the matrices on the main thread once per frame.
 > - **`Bounds` constructor takes `size`, not `extents`**: `Bounds(center, size)` stores `size * 0.5f` in `extents`, matching Unity C# `new Bounds(center, size)`.
 
-> [!tip] Performance Tip
-> Combine `Matrix4x4::WorldToScreen` with [[TripleSnapshot & ObjectCache]] and [[Screen & CameraProjection]]: capture `Camera`'s `projectionMatrix * worldToCameraMatrix` + entity `Vector3` positions once on the Unity main thread, then run all ESP box math and projections lock-free on the render thread with **zero IL2CPP calls**!
+> [!TIP]
+> **Performance Tip**
+> Combine `Matrix4x4::WorldToScreen` with [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) and [Screen & CameraProjection](../05%20-%20Unity%20Engine/Screen%20&%20CameraProjection.md): capture `Camera`'s `projectionMatrix * worldToCameraMatrix` + entity `Vector3` positions once on the Unity main thread, then run all ESP box math and projections lock-free on the render thread with **zero IL2CPP calls**!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[TypeMap]], [[ManagedArg]], [[Array & ByteArray]], [[ModernTypes]], [[Action Func & ManagedCallback]]
-- **Unity Consumers**: [[Screen & CameraProjection]], [[Engine Facades]], [[Physics]], [[Rendering & Shaders]], [[TripleSnapshot & ObjectCache]]
-- **Recipes**: [[Recipe - ESP & Aimbot Snapshot Pipeline]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [TypeMap](TypeMap.md), [ManagedArg](ManagedArg.md), [Array & ByteArray](Array%20&%20ByteArray.md), [ModernTypes](ModernTypes.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Unity Consumers**: [Screen & CameraProjection](../05%20-%20Unity%20Engine/Screen%20&%20CameraProjection.md), [Engine Facades](../05%20-%20Unity%20Engine/Engine%20Facades.md), [Physics](../05%20-%20Unity%20Engine/Physics.md), [Rendering & Shaders](../05%20-%20Unity%20Engine/Rendering%20&%20Shaders.md), [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md)
+- **Recipes**: [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md)

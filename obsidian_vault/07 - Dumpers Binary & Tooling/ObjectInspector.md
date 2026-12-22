@@ -32,7 +32,8 @@ Crucially, `ObjectInspector` is engineered to be **completely side-effect-free**
 - **Zero managed allocations:** Calls IL2CPP metadata exports directly without allocating managed strings, boxed values, or reflection objects.
 - **Zero `.cctor` side effects:** `DumpStaticFields()` reads static storage via `il2cpp_class_get_static_field_data` directly — it **never** calls `il2cpp_runtime_class_init`, so inspecting an uninitialized class will never run game static constructors (displaying `<uninitialized>` instead).
 
-> [!info] Umbrella, Toggle & 4-Platform Support
+> [!NOTE]
+> **Umbrella, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Inspector/ObjectInspector.hpp`
 > - **Umbrellas:** `#include "./SxIL2CPP_v2/inspector.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **CMake Target:** `SxIL2CPP::Inspector` (linked automatically by `SxIL2CPP::SxIL2CPP_v2`)
@@ -84,7 +85,7 @@ struct InspectOptions {
 - **Behavior:**
   - Directly handles top-level `System.String` (full UTF-16 surrogate pair decoding to valid 4-byte UTF-8) and `SzArray` / `Array`.
   - Reads unaligned primitive values cleanly via `std::memcpy`, formats enums as `Namespace.EnumName(underlyingValue)`, subtracts `Layout().objectHeaderSize` for inline value-type struct fields, and skips `[ThreadStatic]` (`offset == -1`) and `const` literal fields safely.
-  - Also powers [[DevBridge]]'s `object.inspect` RPC `dumpText` field.
+  - Also powers [DevBridge](DevBridge.md)'s `object.inspect` RPC `dumpText` field.
 
 #### `DumpStaticFields`
 
@@ -142,22 +143,25 @@ void InspectGameManagerStatics() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Keep Target Alive & Call From an Attached Thread
-> `DumpObject` takes a raw `Il2CppObject*` and reads managed memory directly. Either call it on the Unity main thread (e.g., inside [[Lifecycle|Lifecycle::OnFrame]] or [[UnityDispatcher|Dispatcher::RunSync]]) or hold a [[GcHandle & WriteBarrier|GcRoot<Il2CppObject>]] while inspecting on a background thread wrapped in [[ThreadGuard]].
+> [!WARNING]
+> **Keep Target Alive & Call From an Attached Thread**
+> `DumpObject` takes a raw `Il2CppObject*` and reads managed memory directly. Either call it on the Unity main thread (e.g., inside [Lifecycle::OnFrame](../05%20-%20Unity%20Engine/Lifecycle.md) or [Dispatcher::RunSync](../02%20-%20Platform%20&%20Core/UnityDispatcher.md)) or hold a [`GcRoot<Il2CppObject>`](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) while inspecting on a background thread wrapped in [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md).
 
-> [!warning] Be Careful With Deep `maxDepth` on Unity Objects
+> [!WARNING]
+> **Be Careful With Deep `maxDepth` on Unity Objects**
 > Unity components reference `GameObject` → `Transform` → `Scene` → sibling components. Setting `maxDepth` above `3`–`4` can generate multi-megabyte dumps even with cycle detection because of wide fan-out DAG references. Keep `maxDepth = 2` or `3` for logs.
 
-> [!tip] Prefer `FieldWatcher` When Looking for Changing Fields
-> `DumpObject` is ideal for one-shot structural inspection. If you want to diff an object before and after taking damage to pinpoint an obfuscated field offset, use [[Watch & FieldWatcher|Sx::Watch::FieldWatcher]] instead.
+> [!TIP]
+> **Prefer `FieldWatcher` When Looking for Changing Fields**
+> `DumpObject` is ideal for one-shot structural inspection. If you want to diff an object before and after taking damage to pinpoint an obfuscated field offset, use [Sx::Watch::FieldWatcher](Watch%20&%20FieldWatcher.md) instead.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Companion Heap Scanner:** [[ObjectScanner]]
-- **Used By:** [[DevBridge]] (`object.inspect` RPC)
-- **Related Diagnostics:** [[Watch & FieldWatcher]] · [[Log]]
-- **Core Foundations:** [[RuntimeLayout]] · [[Exports]] · [[GcHandle & WriteBarrier]] · [[ThreadGuard]] · [[Object]] · [[Class]]
-- **Recipes:** [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Companion Heap Scanner:** [ObjectScanner](ObjectScanner.md)
+- **Used By:** [DevBridge](DevBridge.md) (`object.inspect` RPC)
+- **Related Diagnostics:** [Watch & FieldWatcher](Watch%20&%20FieldWatcher.md) · [Log](../02%20-%20Platform%20&%20Core/Log.md)
+- **Core Foundations:** [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md) · [Object](../03%20-%20API%20&%20Reflection/Object.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md)
+- **Recipes:** [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

@@ -19,18 +19,20 @@ platforms: [windows, linux, android, ios]
 
 # `Dictionary<K, V>` & `ValueProxy`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::System::Dictionary<K, V>` (aliased as `Sx::Dictionary<K, V>` in `include.h`) is a pointer-sized, trivially copyable `ManagedHandle` wrapping ``System.Collections.Generic.Dictionary`2<K, V>``. It delivers full **C#-style literal construction** (`Sx::Dictionary<Sx::String, Sx::Array<Sx::byte>> d = { {"key", u8"byte arr"} };`), **ergonomic read/write subscripting** (`d["key"] = u8"new";`, `auto val = d["key"];`), accurate live entry counting (`_count - _freeCount`), safe tombstone-skipping `ForEach`, and lock-free cached `TryGet`/`Set`/`Remove`/`Clear`/`ContainsKey`.
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **ABI**: `static_assert` verified: `sizeof(Dictionary<K, V>) == sizeof(void*)`, `std::is_trivially_copyable_v<Dictionary<K, V>>`, satisfies `Sx::ManagedHandle`.
-> - **Zero hardcoded offsets**: Reads `_entries`, `_count`, and `_freeCount` via 3-tier probed `Layout().dictionary` (Tier 2 structural probing discriminates `SZARRAY(I4)` `_buckets` vs `SZARRAY(ValueType)` `_entries` even under full BeeByte obfuscation — see [[RuntimeLayout]]).
+> - **Zero hardcoded offsets**: Reads `_entries`, `_count`, and `_freeCount` via 3-tier probed `Layout().dictionary` (Tier 2 structural probing discriminates `SZARRAY(I4)` `_buckets` vs `SZARRAY(ValueType)` `_entries` even under full BeeByte obfuscation — see [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md)).
 > - **Accurate live `Count()`**: Computes `_count - _freeCount` clamped to `>= 0` (many naive IL2CPP wrappers erroneously report `_count`, which includes deleted free-list slots!).
 > - **Tombstone-safe `ForEach`**: Null-checks `_entries`, bounds by `min(_count, entries.Length())` (never `MaxLength`), and skips deleted/free slots (`hashCode < 0`).
 > - **`ManagedHandle` `out` parameter safety in `TryGet`**: Properly passes `&outRaw` (`Il2CppObject*`) for any `Sx::ManagedHandle` value type `V`, unboxes the `bool` result, and wraps `outRaw` back into `V`.
-> - **Lock-Free Method Cache**: `Detail::DictMethodCache` (128-slot seqlock table keyed by `Il2CppClass*`) caches `set_Item`, `Remove`, `Clear`, `ContainsKey`, `TryGetValue`, `.ctor()`, and `.ctor(Int32)`, cleared automatically on `Sx::Shutdown()` via [[CacheRegistry]].
+> - **Lock-Free Method Cache**: `Detail::DictMethodCache` (128-slot seqlock table keyed by `Il2CppClass*`) caches `set_Item`, `Remove`, `Clear`, `ContainsKey`, `TryGetValue`, `.ctor()`, and `.ctor(Int32)`, cleared automatically on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md).
 
 ---
 
@@ -60,7 +62,7 @@ Lightweight read/write proxy returned by `dict[key]` while keeping `Dictionary<K
 | Constructor | `constexpr ValueProxy(Dictionary<K, V> dict, K key) noexcept` | Captures handle + key |
 | Write exact `V` | `const ValueProxy& operator=(const V& value) const` | Calls `dict_.Set(key_, value)` |
 | Write proxy-to-proxy | `const ValueProxy& operator=(const ValueProxy& other) const` | Copies `dict_.Set(key_, other.Get())` |
-| Write `Sx::Object` ergonomic | `template <typename U> const ValueProxy& operator=(U&& value) const` (`V == Sx::Object`) | Auto-converts strings, `u8"..."`, primitives, structs, nested dicts via [[ManagedArg]] |
+| Write `Sx::Object` ergonomic | `template <typename U> const ValueProxy& operator=(U&& value) const` (`V == Sx::Object`) | Auto-converts strings, `u8"..."`, primitives, structs, nested dicts via [ManagedArg](ManagedArg.md) |
 | Write convertible `U` | `template <typename U> const ValueProxy& operator=(U&& value) const` (`V != Sx::Object && is_convertible_v<U, V>`) | Converts e.g. `u8"val"` → `ByteArray`, `"str"` → `String` |
 | `Get()` | `[[nodiscard]] V Get() const` | Calls `TryGet`; returns `V{}` if key is absent |
 | `TryGet(V& outValue)` | `[[nodiscard]] bool TryGet(V& outValue) const` | Delegates to `dict_.TryGet(key_, outValue)` |
@@ -79,7 +81,7 @@ Lightweight read/write proxy returned by `dict[key]` while keeping `Dictionary<K
 | Default / Null | `constexpr Dictionary() noexcept = default`<br>`constexpr Dictionary(std::nullptr_t) noexcept` | Null handle |
 | Raw VM pointer | `constexpr explicit Dictionary(Il2CppObject* raw) noexcept` | Non-owning wrap of managed `Dictionary<K, V>` |
 | From `Sx::Object` | `constexpr explicit Dictionary(Sx::Object obj) noexcept` | Wraps `obj.Raw()` |
-| C#-style braced pairs | `Dictionary(std::initializer_list<std::pair<ManagedArg<K>, ManagedArg<V>>> values)` | Defined in [[ManagedArg\|ManagedArg.hpp]]; allocates with checked capacity and calls `Set()` for each pair |
+| C#-style braced pairs | `Dictionary(std::initializer_list<std::pair<ManagedArg<K>, ManagedArg<V>>> values)` | Defined in [ManagedArg.hpp](ManagedArg.md); allocates with checked capacity and calls `Set()` for each pair |
 
 #### Handle Access & Extraction
 
@@ -105,7 +107,7 @@ Lightweight read/write proxy returned by `dict[key]` while keeping `Dictionary<K
 | `Set(const K& key, U&& value)` | Constrained to `V == Sx::Object` (`U != Sx::Object`) | Auto-boxes/converts `value` via `ManagedArg<Sx::Object>` |
 | `Remove(const K& key)` | `bool Remove(const K& key) const` | Calls cached managed `Remove(key)` |
 | `Clear()` | `void Clear() const` | Calls cached managed `Clear()` |
-| `New(int32_t capacity = 0)` | `[[nodiscard]] static Dictionary<K, V> New(int32_t capacity = 0)` | Inflates ``Dictionary`2<K, V>`` via [[TypeMap]], allocates, and invokes `.ctor(Int32)` or `.ctor()` |
+| `New(int32_t capacity = 0)` | `[[nodiscard]] static Dictionary<K, V> New(int32_t capacity = 0)` | Inflates ``Dictionary`2<K, V>`` via [TypeMap](TypeMap.md), allocates, and invokes `.ctor(Int32)` or `.ctor()` |
 
 ---
 
@@ -179,20 +181,22 @@ auto onConfigChanged = Sx::ManagedCallback::CreateAction<Sx::Dictionary<Sx::Stri
 
 ---
 
-> [!warning] Pitfalls & Gotchas
-> - **`ForEach` requires exact `Entry` field layout**: `Dictionary<K, V>::Entry` assumes standard `{ int32_t hashCode; int32_t next; K key; V value; }` layout (with C++ natural alignment matching IL2CPP for `K` and `V`). For exotic struct keys with `[StructLayout(Pack=...)]` or custom alignment, prefer managed `TryGet` / `ContainsKey` or inspect via [[Field]] / [[ObjectInspector]].
+> [!WARNING]
+> **Pitfalls & Gotchas**
+> - **`ForEach` requires exact `Entry` field layout**: `Dictionary<K, V>::Entry` assumes standard `{ int32_t hashCode; int32_t next; K key; V value; }` layout (with C++ natural alignment matching IL2CPP for `K` and `V`). For exotic struct keys with `[StructLayout(Pack=...)]` or custom alignment, prefer managed `TryGet` / `ContainsKey` or inspect via [Field](../03%20-%20API%20&%20Reflection/Field.md) / [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md).
 > - **Proxy `operator==` with missing keys**: `dict["missing"] == 0` returns **`false`** (not `true`), because `ValueProxy::operator==` checks `TryGet` first — preventing false positives against default-constructed `V{}`.
 > - **Mutating inside `ForEach`**: Calling `Set()` or `Remove()` inside a `ForEach` callback may resize `_entries` and invalidate the raw `Entry*` pointer. Collect keys to mutate into a `std::vector<K>` first, then mutate after `ForEach` returns.
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > `Count()` and `ForEach()` read directly from `RuntimeLayout::dictionary` offsets with zero managed method calls. Use `ForEach` for full-table ESP/entity scans and `TryGet` / `operator[]` for O(1) keyed lookups.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[ManagedArg]], [[TypeMap]], [[String & SmallCStr]], [[Array & ByteArray]], [[List]], [[HashSet Queue Stack]], [[Action Func & ManagedCallback]]
-- **Core & GC**: [[RuntimeLayout]], [[GcHandle & WriteBarrier]], [[CacheRegistry]], [[Marshal]], [[Types & Handles]]
-- **API & Tooling**: [[Class]], [[Method]], [[Object]], [[ObjectInspector]], [[Watch & FieldWatcher]]
-- **Concepts**: [[C-Sharp Style Ergonomics]], [[ManagedHandle & GC Safety]], [[Obfuscation & Pattern Matching]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [ManagedArg](ManagedArg.md), [TypeMap](TypeMap.md), [String & SmallCStr](String%20&%20SmallCStr.md), [Array & ByteArray](Array%20&%20ByteArray.md), [List](List.md), [HashSet Queue Stack](HashSet%20Queue%20Stack.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Core & GC**: [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md), [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md), [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md), [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)
+- **API & Tooling**: [Class](../03%20-%20API%20&%20Reflection/Class.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md), [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md)
+- **Concepts**: [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md), [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md), [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)

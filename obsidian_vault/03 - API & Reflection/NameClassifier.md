@@ -28,7 +28,7 @@ platforms:
 
 `Sx::NameClassifier` is SxIL2CPP_v2's **zero-allocation obfuscation detector and semantic type tagger**. Legacy tools only flagged non-ASCII/Unicode symbol names (`\u200B`, CJK blocks, control bytes), which completely missed modern ASCII-only obfuscators like **BeeByte** (`KDJFHGTPLMN`), **Obfuz / ConfuserEx confusable charsets** (`O0I1l1O0I1`), **random hex hashes** (`Class_a7f3c9e1b2d4`), and **high-entropy alphanumeric gibberish** (`xK9mP2vQ7nR4`).
 
-`NameClassifier` classifies any class, field, method, or nested path name in a single zero-heap-allocation pass and also maps any [[Class]] to one of five canonical semantic category tags (`OBF_ENUM`, `OBF_DELEGATE`, `OBF_IFACE`, `OBF_STRUCT`, `OBF_CLASS`) consumed natively by [[Query v2]] — while deliberately **preserving** `Sx::IsObfuscated` ([[Type]]) as strict non-ASCII so `Field::Pattern()` / `Method::Pattern()` keep 100% parity with AdvancedDumper's `"nullptr"` format!
+`NameClassifier` classifies any class, field, method, or nested path name in a single zero-heap-allocation pass and also maps any [Class](Class.md) to one of five canonical semantic category tags (`OBF_ENUM`, `OBF_DELEGATE`, `OBF_IFACE`, `OBF_STRUCT`, `OBF_CLASS`) consumed natively by [Query v2](Query%20v2.md) — while deliberately **preserving** `Sx::IsObfuscated` ([Type](Type.md)) as strict non-ASCII so `Field::Pattern()` / `Method::Pattern()` keep 100% parity with AdvancedDumper's `"nullptr"` format!
 
 ---
 
@@ -45,7 +45,7 @@ platforms:
 | **Namespace** | `Sx` (static utility class + free-function wrappers) |
 | **Heap Allocations** | **Zero** — operates purely on `std::string_view` slices and a `constexpr` 104-byte English/C# bigram bitmask table (`kCommonBigrams[26]`). |
 | **Inherits `ManagedHandleTag`?** | **No** |
-| **Custom Hook & Teardown** | `SetCustomClassifier` uses a lock-free `std::atomic<bool>` fast path (zero mutex overhead when unset) and auto-clears on `Sx::Shutdown()` via [[CacheRegistry]]. |
+| **Custom Hook & Teardown** | `SetCustomClassifier` uses a lock-free `std::atomic<bool>` fast path (zero mutex overhead when unset) and auto-clears on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md). |
 
 ---
 
@@ -74,7 +74,7 @@ using CustomNameClassifier = bool (*)(std::string_view name, void* userData);
 | `[[nodiscard]] static bool IsLikelyObfuscated(std::string_view name) noexcept` | Returns `Classify(name) != ObfuscationReason::None`. |
 | `static void SetCustomClassifier(CustomNameClassifier fn, void* userData = nullptr) noexcept` | Registers a game-specific custom rule evaluated **first** (returns `ObfuscationReason::UserRule` when `fn(name, userData)` returns `true`). Exceptions thrown by `fn` are caught safely. Auto-cleared on `Sx::Shutdown()`. |
 | `static void ClearCustomClassifier() noexcept` | Unregisters any custom classifier callback and resets the atomic fast-path flag. |
-| `[[nodiscard]] static std::string_view SemanticObfTag(Class cls) noexcept` | Classifies a valid [[Class]] into its structural semantic tag (evaluated in strict precedence order):<br>1. `cls.IsEnum()` -> `"OBF_ENUM"`<br>2. Derives from `System.Delegate` / `System.MulticastDelegate` -> `"OBF_DELEGATE"`<br>3. `cls.IsInterface()` -> `"OBF_IFACE"`<br>4. `cls.IsValueType()` -> `"OBF_STRUCT"`<br>5. Otherwise -> `"OBF_CLASS"`<br>Returns empty `std::string_view{}` if `!cls.Valid()`. |
+| `[[nodiscard]] static std::string_view SemanticObfTag(Class cls) noexcept` | Classifies a valid [Class](Class.md) into its structural semantic tag (evaluated in strict precedence order):<br>1. `cls.IsEnum()` -> `"OBF_ENUM"`<br>2. Derives from `System.Delegate` / `System.MulticastDelegate` -> `"OBF_DELEGATE"`<br>3. `cls.IsInterface()` -> `"OBF_IFACE"`<br>4. `cls.IsValueType()` -> `"OBF_STRUCT"`<br>5. Otherwise -> `"OBF_CLASS"`<br>Returns empty `std::string_view{}` if `!cls.Valid()`. |
 | `[[nodiscard]] bool IsLikelyObfuscated(std::string_view name) noexcept` | Free-function convenience wrapper calling `NameClassifier::IsLikelyObfuscated(name)`. |
 | `[[nodiscard]] std::string_view SemanticObfTag(Class cls) noexcept` | Free-function convenience wrapper calling `NameClassifier::SemanticObfTag(cls)`. |
 
@@ -128,7 +128,7 @@ void AuditAssemblyObfuscation() {
 }
 ```
 
-### 2. Combining `SemanticObfTag` With [[Query v2]]
+### 2. Combining `SemanticObfTag` With [Query v2](Query%20v2.md)
 
 ```cpp
 #include "./SxIL2CPP_v2/api.h"
@@ -151,22 +151,25 @@ Sx::Class FindObfuscatedCombatController(Sx::Image game) {
 
 ## Gotchas & Best Practices
 
-> [!note] Two Different Obfuscation Functions — Know Which One to Call!
-> - **`Sx::IsObfuscated(sv)`** (in [[Type|Type.hpp]]): strictly checks non-ASCII/control bytes only. Used by `Field::Pattern()`, `Method::Pattern()`, and `Type::PatternFullName()` so AdvancedDumper `"nullptr"` patterns never change unexpectedly.
+> [!NOTE]
+> **Two Different Obfuscation Functions — Know Which One to Call!**
+> - **`Sx::IsObfuscated(sv)`** (in [Type.hpp](Type.md)): strictly checks non-ASCII/control bytes only. Used by `Field::Pattern()`, `Method::Pattern()`, and `Type::PatternFullName()` so AdvancedDumper `"nullptr"` patterns never change unexpectedly.
 > - **`Sx::IsLikelyObfuscated(sv)` / `Sx::NameClassifier::Classify(sv)`** (in `NameClassifier.hpp`): full multi-heuristic detector covering BeeByte, Confusable, Entropy, Non-ASCII, and Custom rules!
 
-> [!warning] Semantic Tags Match *Category*, Not Obfuscation Status
-> Notice that `NameClassifier::SemanticObfTag(cls)` returns `"OBF_ENUM"` / `"OBF_DELEGATE"` / `"OBF_IFACE"` / `"OBF_STRUCT"` / `"OBF_CLASS"` for **any** valid class of that kind (whether its name is scrambled or not). That makes `OBF_*` tags inside [[Query v2]] behave as resilient structural category wildcards that keep working even if a future build partially de-obfuscates or re-obfuscates a type!
+> [!WARNING]
+> **Semantic Tags Match *Category*, Not Obfuscation Status**
+> Notice that `NameClassifier::SemanticObfTag(cls)` returns `"OBF_ENUM"` / `"OBF_DELEGATE"` / `"OBF_IFACE"` / `"OBF_STRUCT"` / `"OBF_CLASS"` for **any** valid class of that kind (whether its name is scrambled or not). That makes `OBF_*` tags inside [Query v2](Query%20v2.md) behave as resilient structural category wildcards that keep working even if a future build partially de-obfuscates or re-obfuscates a type!
 
-> [!tip] Keep `CustomNameClassifier` Callbacks Fast & Lock-Free
+> [!TIP]
+> **Keep `CustomNameClassifier` Callbacks Fast & Lock-Free**
 > If you install a custom classifier via `SetCustomClassifier`, it runs on every `Classify()` call (including during full-assembly dumps). Avoid heap allocations or regex engines inside your callback!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Direct Partners**: [[Query v2]] · [[Type]] · [[Class]]
-- **Concepts & Recipes**: [[Obfuscation & Pattern Matching]] · [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
-- **Core Dependencies**: [[CacheRegistry]]
-- **Tooling**: [[Dumper Pipeline]] · [[Offline CLI (sx_cli)]] · [[ObjectInspector]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Direct Partners**: [Query v2](Query%20v2.md) · [Type](Type.md) · [Class](Class.md)
+- **Concepts & Recipes**: [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)
+- **Core Dependencies**: [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)
+- **Tooling**: [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [Offline CLI (sx_cli)](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md) · [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md)

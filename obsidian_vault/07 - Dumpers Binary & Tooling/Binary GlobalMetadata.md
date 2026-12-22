@@ -26,15 +26,16 @@ platforms:
 
 ## Plain-English Overview
 
-Many Unity IL2CPP games encrypt, compress, or obfuscate `global-metadata.dat` on disk and decrypt it into process memory during `il2cpp_init`. `GlobalMetadataView` locates and parses that **live decrypted `global-metadata.dat`** in memory (sanity magic **`0xFAB11BAF`**, metadata versions **24 through 31**, covering Unity 2018 through Unity 6+) using non-signaling [[SafeMem|Platform::SafeMem::ReadNoFault]] probes.
+Many Unity IL2CPP games encrypt, compress, or obfuscate `global-metadata.dat` on disk and decrypt it into process memory during `il2cpp_init`. `GlobalMetadataView` locates and parses that **live decrypted `global-metadata.dat`** in memory (sanity magic **`0xFAB11BAF`**, metadata versions **24 through 31**, covering Unity 2018 through Unity 6+) using non-signaling [Platform::SafeMem::ReadNoFault](../02%20-%20Platform%20&%20Core/SafeMem.md) probes.
 
 Once located (or wrapped around an in-memory buffer via `FromBuffer()`), `GlobalMetadataView` lets you:
 - Inspect the metadata version and inferred total buffer size (up to a 512 MiB sanity cap),
-- Enumerate and search decrypted IL2CPP **string literals** (correlating with [[Binary XRefEngine|XRefEngine::FindMethodsReferencingString]]),
+- Enumerate and search decrypted IL2CPP **string literals** (correlating with [XRefEngine::FindMethodsReferencingString](Binary%20XRefEngine.md)),
 - Read null-terminated metadata strings at arbitrary offsets (`GetMetadataStringAtOffset`), and
 - **Dump the complete live decrypted `global-metadata.dat` cleanly to disk** (`DumpToFile`) via portable `std::FILE*` for offline analysis with tools like Il2CppDumper or Ghidra.
 
-> [!info] Opt-In Toggle & 4-Platform Memory-Walk Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Memory-Walk Support**
 > - **Header:** `include/SxIL2CPP/Binary/GlobalMetadata.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_Binary` (`-DSX_ENABLE_BINARY_ANALYSIS=ON`)
 > - **Toggle:** `SX_ENABLE_BINARY_ANALYSIS` — defaults to **`0`** (`OFF`). When disabled, every method compiles to zero-overhead inline stubs returning empty / `false` / `0`.
@@ -131,18 +132,20 @@ void DumpLiveDecryptedMetadata() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Custom-Magic Protectors Require `FromBuffer()`
-> Some games patch the first 4 bytes (`0xFAB11BAF`) in memory after loading or use a custom XOR key on the header sanity word. `FindInMemory()` intentionally checks `kMagic == 0xFAB11BAF` to eliminate false positives across gigabytes of process heap; if a target zeroes or alters the magic word, locate the metadata pointer via IL2CPP's `s_GlobalMetadata` global (e.g., via [[Binary XRefEngine]]) and pass it to `FromBuffer()`.
+> [!WARNING]
+> **Custom-Magic Protectors Require `FromBuffer()`**
+> Some games patch the first 4 bytes (`0xFAB11BAF`) in memory after loading or use a custom XOR key on the header sanity word. `FindInMemory()` intentionally checks `kMagic == 0xFAB11BAF` to eliminate false positives across gigabytes of process heap; if a target zeroes or alters the magic word, locate the metadata pointer via IL2CPP's `s_GlobalMetadata` global (e.g., via [Binary XRefEngine](Binary%20XRefEngine.md)) and pass it to `FromBuffer()`.
 
-> [!warning] `GlobalMetadataView` Does Not Own the Underlying Memory
+> [!WARNING]
+> **`GlobalMetadataView` Does Not Own the Underlying Memory**
 > `GlobalMetadataView` is a lightweight non-owning view over live process memory. Wait until after `il2cpp_init` completes (e.g., after `Sx::Init()` succeeds) before calling `FindInMemory()` so the runtime has finished mapping and decrypting the metadata buffer.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **String XRef Integration:** [[Binary XRefEngine]] (`FindXRefsToString`, `FindMethodsReferencingString`)
-- **Runtime Metadata Alternatives:** [[Dumper Pipeline]] · [[MetadataIndex]]
-- **Platform Foundations:** [[SafeMem]] · [[Paths]] · [[Initializer]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Obfuscation & Pattern Matching]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **String XRef Integration:** [Binary XRefEngine](Binary%20XRefEngine.md) (`FindXRefsToString`, `FindMethodsReferencingString`)
+- **Runtime Metadata Alternatives:** [Dumper Pipeline](Dumper%20Pipeline.md) · [MetadataIndex](../03%20-%20API%20&%20Reflection/MetadataIndex.md)
+- **Platform Foundations:** [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [Initializer](../02%20-%20Platform%20&%20Core/Initializer.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

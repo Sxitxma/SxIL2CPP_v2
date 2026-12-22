@@ -33,7 +33,7 @@ Instead, `SxIL2CPP_v2` vendors **Titanox** (`third_party/titanox/`), which hooks
 
 ## 1. Zero-Slot-First Tier Cascade (`SmartRouter`)
 
-When you install hooks via **`Sx::Hook::SmartRouter::HookMethod`** (see [[SmartRouter & ICallHook]]), the router automatically chooses the **cheapest safe tier** for the target method instead of blindly burning a hardware breakpoint:
+When you install hooks via **`Sx::Hook::SmartRouter::HookMethod`** (see [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md)), the router automatically chooses the **cheapest safe tier** for the target method instead of blindly burning a hardware breakpoint:
 
 ```mermaid
 flowchart TD
@@ -57,13 +57,14 @@ flowchart TD
 
 | Mechanism | HW Slots Used | Best For | Reference |
 |---|---|---|---|
-| **1. `HookTier::ICall` (`ICallHook`)** | **0** | Unity engine `[MethodImpl(InternalCall)]` methods (`Transform`, `Physics`, `Camera`, `Time`) | [[SmartRouter & ICallHook]], [[ICall]] |
-| **2. `HookTier::VTable` (`VTableHook`)** | **0** | Any virtual or interface method (`MonoBehaviour`, `Damageable.TakeDamage`, `ToString`, `ExecuteTasks`) — propagates across subclasses & signs `arm64e` PAC pointers automatically! | [[VTableHook]], [[SmartRouter & ICallHook]] |
-| **3. `HookHub` Priority Chains** | **0 extra** | Multiple features hooking the **same** method — 32 static zero-JIT stubs per signature in `__TEXT`; subscribers #2..#N share the exact same underlying slot! | [[HookHub]] |
-| **4. `EngineHint::Page` (`HookTier::PageFault`)** | **0** | Cold or one-shot non-virtual functions (login, purchase, scene init, anti-cheat init) via Titanox NX page faults — avoid on 60 FPS hot paths! | [[Titanox Non-JB iOS]], [[Hook & ScopedHook]] |
-| **5. Zero-HW-Hook `Unity::Lifecycle`** | **0** | Per-frame callbacks (`OnFrame`), `Dispatcher::Tick()`, and scene events — uses `VTableHook` on `UnitySynchronizationContext.ExecuteTasks()`, lazy `PlayerLoop`, or `Application.onBeforeRender`! | [[Lifecycle]], [[UnityDispatcher]] |
+| **1. `HookTier::ICall` (`ICallHook`)** | **0** | Unity engine `[MethodImpl(InternalCall)]` methods (`Transform`, `Physics`, `Camera`, `Time`) | [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md), [ICall](../02%20-%20Platform%20&%20Core/ICall.md) |
+| **2. `HookTier::VTable` (`VTableHook`)** | **0** | Any virtual or interface method (`MonoBehaviour`, `Damageable.TakeDamage`, `ToString`, `ExecuteTasks`) — propagates across subclasses & signs `arm64e` PAC pointers automatically! | [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md), [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) |
+| **3. `HookHub` Priority Chains** | **0 extra** | Multiple features hooking the **same** method — 32 static zero-JIT stubs per signature in `__TEXT`; subscribers #2..#N share the exact same underlying slot! | [HookHub](../06%20-%20Hooking%20&%20Memory/HookHub.md) |
+| **4. `EngineHint::Page` (`HookTier::PageFault`)** | **0** | Cold or one-shot non-virtual functions (login, purchase, scene init, anti-cheat init) via Titanox NX page faults — avoid on 60 FPS hot paths! | [Titanox Non-JB iOS](../06%20-%20Hooking%20&%20Memory/Titanox%20Non-JB%20iOS.md), [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md) |
+| **5. Zero-HW-Hook `Unity::Lifecycle`** | **0** | Per-frame callbacks (`OnFrame`), `Dispatcher::Tick()`, and scene events — uses `VTableHook` on `UnitySynchronizationContext.ExecuteTasks()`, lazy `PlayerLoop`, or `Application.onBeforeRender`! | [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md), [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) |
 
-> [!tip] Keep Hardware Slots Strictly for Hot Non-Virtual Native Functions
+> [!TIP]
+> **Keep Hardware Slots Strictly for Hot Non-Virtual Native Functions**
 > Reserve your 6 Titanox hardware breakpoint slots exclusively for **hot, non-virtual, non-ICall C# or native C++ methods** (e.g., an obfuscated non-virtual `Weapon.Fire()` or `Recoil.Apply()` called every frame). Everything else belongs on **ICall**, **VTable**, **PageFault**, or **HookHub**.
 
 ---
@@ -108,24 +109,26 @@ Because Titanox intercepts execution at the original function's first instructio
 
 ## 5. Additional Zero-Slot Tools on Non-JB iOS
 
-- **Call Tracing (`Sx::Tracer`, `SX_ENABLE_TRACER=1`):** Swaps `MethodInfo::invoker_method` — **0 HW slots, 0 `.text` patches**! See [[Tracer & Perfetto]].
-- **Memory Reads (`Sx::Platform::SafeMem`):** `ReadNoFault` uses `mach_vm_read_overwrite`, which **never raises a Mach exception** and therefore never collides with Titanox's Mach exception port. See [[SafeMem]].
+- **Call Tracing (`Sx::Tracer`, `SX_ENABLE_TRACER=1`):** Swaps `MethodInfo::invoker_method` — **0 HW slots, 0 `.text` patches**! See [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md).
+- **Memory Reads (`Sx::Platform::SafeMem`):** `ReadNoFault` uses `mach_vm_read_overwrite`, which **never raises a Mach exception** and therefore never collides with Titanox's Mach exception port. See [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md).
 - **Jailbroken Switch:** When building for jailbroken devices (ElleKit / Dopamine / Palera1n), set `SX_IOS_JAILBROKEN 1` (and optionally `SX_IOS_USE_SUBSTRATE 1`) in `config.h` to unlock unlimited Dobby/Substrate inline hooks while keeping the exact same `SmartRouter` code!
 
 ---
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Use `EngineHint::Page` / `HookTier::PageFault` on Hot Per-Frame Functions
+> [!WARNING]
+> **Never Use `EngineHint::Page` / `HookTier::PageFault` on Hot Per-Frame Functions**
 > NX page-fault hooking unprotects/reprotects an entire 16 KB iOS memory page on every hit — including every **unrelated** function sharing that same 16 KB page! Use `HookFreq::Cold` / `HookTier::PageFault` strictly for infrequent functions (startup, shop purchases, matchmaking).
 
-> [!tip] Enforce Zero-Slot Hooks Explicitly Where Required
+> [!TIP]
+> **Enforce Zero-Slot Hooks Explicitly Where Required**
 > Pass `SmartHookOptions{ .tier = HookTier::ZeroSlotOnly }` if you want a hook to **fail cleanly** rather than ever consuming one of your 6 precious hardware breakpoint slots.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Hooking Stack:** [[SmartRouter & ICallHook]] · [[HookHub]] · [[VTableHook]] · [[Hook & ScopedHook]] · [[Titanox Non-JB iOS]] · [[Quiescence]]
-- **Zero-Slot Engine & Diagnostics:** [[Lifecycle]] · [[ICall]] · [[Tracer & Perfetto]] · [[SafeMem]]
-- **End-to-End Blueprint:** [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
+- **Hooking Stack:** [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) · [HookHub](../06%20-%20Hooking%20&%20Memory/HookHub.md) · [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md) · [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md) · [Titanox Non-JB iOS](../06%20-%20Hooking%20&%20Memory/Titanox%20Non-JB%20iOS.md) · [Quiescence](../06%20-%20Hooking%20&%20Memory/Quiescence.md)
+- **Zero-Slot Engine & Diagnostics:** [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [ICall](../02%20-%20Platform%20&%20Core/ICall.md) · [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md) · [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md)
+- **End-to-End Blueprint:** [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)

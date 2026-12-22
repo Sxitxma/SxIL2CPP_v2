@@ -37,14 +37,16 @@ platforms: [windows, linux, android, ios]
 
 # `ModernTypes` (`DateTime`, `TimeSpan`, `Guid`, `Decimal`, `ValueTuple`, `NativeArray`, `AsyncOperation`, `Task`)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `ModernTypes.hpp` implements modern .NET BCL value structs, Unity DOTS/Jobs `NativeArray<T>`, and managed async handles (`UnityEngine.AsyncOperation`, `System.Threading.Tasks.Task` / `Task<T>`). Every type has **compile-time `static_assert` ABI verification**, full **`TypeMapTraits<T>` specializations** (so they work seamlessly in `Array`, `List`, `Dictionary`, `ManagedArg<Sx::Object>` boxing, and `ManagedCallback` `Action`/`Func` delegates!), and — when `SX_ENABLE_COROUTINES == 1` — **native C++20 `co_await` support** with automatic GC rooting on `Task<T>` and `AsyncOperation`!
 
 All 8 primary types are aliased directly into `namespace Sx` by `include.h` (`Sx::TimeSpan`, `Sx::DateTime`, `Sx::Guid`, `Sx::Decimal`, `Sx::ValueTuple`, `Sx::NativeArray`, `Sx::AsyncOperation`, `Sx::Task`). `DateTimeKind` lives in `Sx::System::DateTimeKind`.
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **Value Struct ABI (`static_assert` verified, trivially copyable)**:
 >   - `TimeSpan`: **8 bytes** (`int64_t ticks`, 100 ns resolution).
 >   - `DateTime`: **8 bytes** (`uint64_t dateData`: low 62 bits = 100 ns ticks since `0001-01-01`, top 2 bits = `DateTimeKind`).
@@ -54,7 +56,7 @@ All 8 primary types are aliased directly into `namespace Sx` by `include.h` (`Sx
 >   - `NativeArray<T>`: **`sizeof(void*) + 8` bytes** (`{ void* buffer; int32_t length; int32_t allocator; }` matching Unity DOTS/Jobs release player layout).
 > - **Managed Async Handles (`static_assert` verified, `ManagedHandle`)**:
 >   - `AsyncOperation`, `Task<void>`, and `Task<T>`: pointer-sized (`sizeof == sizeof(void*)`), trivially copyable, satisfy `Sx::ManagedHandle`.
->   - Use lock-free 64-slot `AsyncOpMethodCache` and `TaskMethodCache` (cleared automatically on `Sx::Shutdown()` via [[CacheRegistry]]).
+>   - Use lock-free 64-slot `AsyncOpMethodCache` and `TaskMethodCache` (cleared automatically on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)).
 >   - **Non-blocking `Task<T>::TryGetResult`**: Explicitly checks `IsCompleted() && !IsFaulted() && !IsCanceled()` BEFORE calling `get_Result`, so it **never deadlocks** the Unity main thread on an incomplete task!
 >   - **GC-safe `co_await`** (`SX_ENABLE_COROUTINES == 1`): Both `AsyncOperation::Awaiter` and `Task<T>::Awaiter` pin the managed object inside an owned `Sx::GcRoot<Il2CppObject>` while the coroutine is suspended, and release the root in `await_resume()`.
 
@@ -226,19 +228,21 @@ auto onSceneDone = Sx::ManagedCallback::CreateAction<Sx::AsyncOperation>(
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **`NativeArray<T>` in Unity Editor / Development Builds**: In Unity Editor or builds compiled with `ENABLE_UNITY_COLLECTIONS_CHECKS`, `Unity.Collections.NativeArray<T>` appends an `AtomicSafetyHandle` field after `m_AllocatorLabel`. `Sx::NativeArray<T>` matches the **shipping Release player layout** (`{ buffer, length, allocator }`), which covers retail IL2CPP games on Windows, Linux, Android, and iOS.
 > - **Always check `Task::IsFaulted()` / `IsCanceled()`**: `Task<T>::Result()` returns default-constructed `T{}` if a task is incomplete, faulted, or canceled. Use `TryGetResult(out)` or check `IsCompletedSuccessfully()` / `GetException()` to distinguish failure from a real zero value.
-> - **`co_await` requires `SX_ENABLE_COROUTINES == 1`**: Define `SX_ENABLE_COROUTINES=1` (see [[Compile-Time & Opt-In Policy]] and [[Coroutines]]) to enable `AsyncOperation::operator co_await()` and `Task<T>::operator co_await()`.
+> - **`co_await` requires `SX_ENABLE_COROUTINES == 1`**: Define `SX_ENABLE_COROUTINES=1` (see [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) and [Coroutines](../05%20-%20Unity%20Engine/Coroutines.md)) to enable `AsyncOperation::operator co_await()` and `Task<T>::operator co_await()`.
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > `DateTime`, `TimeSpan`, `Guid`, `Decimal`, `ValueTuple`, and `NativeArray<T>` are all pure value types with zero IL2CPP method calls — ideal for tight loops, hook trampolines, and background threads!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[TypeMap]], [[ManagedArg]], [[Nullable & Span]], [[Math Suite]], [[String & SmallCStr]], [[Action Func & ManagedCallback]]
-- **Core & API**: [[GcHandle & WriteBarrier]], [[CacheRegistry]], [[Exception]], [[Field]], [[Method]], [[Object]], [[Class]]
-- **Unity & Concepts**: [[Coroutines]], [[Compile-Time & Opt-In Policy]], [[ManagedHandle & GC Safety]], [[Threading & Main-Thread Dispatch]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [TypeMap](TypeMap.md), [ManagedArg](ManagedArg.md), [Nullable & Span](Nullable%20&%20Span.md), [Math Suite](Math%20Suite.md), [String & SmallCStr](String%20&%20SmallCStr.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Core & API**: [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md), [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), [Exception](../03%20-%20API%20&%20Reflection/Exception.md), [Field](../03%20-%20API%20&%20Reflection/Field.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [Class](../03%20-%20API%20&%20Reflection/Class.md)
+- **Unity & Concepts**: [Coroutines](../05%20-%20Unity%20Engine/Coroutines.md), [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md), [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md), [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md)

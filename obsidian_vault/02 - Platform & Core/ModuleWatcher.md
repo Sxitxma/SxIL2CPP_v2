@@ -29,7 +29,8 @@ When a mod is injected early in process startup (`DllMain`, `JNI_OnLoad`, or an 
 
 `ModuleWatcher.hpp` delivers **event-driven, loader-lock-safe module load notifications** across all 4 platforms. Callbacks are **always** dispatched on an internal worker thread (or immediately on the caller thread if already loaded), strictly outside OS loader/dyld locks, and `CancelModuleWatch()` synchronizes cleanly so user context pointers can be freed immediately after cancel returns.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Platform/ModuleWatcher.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Platform`
@@ -38,7 +39,7 @@ When a mod is injected early in process startup (`DllMain`, `JNI_OnLoad`, or an 
 >   - **Windows:** Event-driven `ntdll!LdrRegisterDllNotification` (stack-allocated UTF-16→UTF-8 conversion inside loader notification; signals worker thread without heap allocations or loader-lock reentrancy). Matches both `"GameAssembly.dll"` and `"GameAssembly"`.
 >   - **iOS:** Event-driven `_dyld_register_func_for_add_image` (resolves path via `dladdr` before locking internal mutex to preserve strict lock DAG order).
 >   - **Linux & Android:** Adaptive exponential backoff polling (`5 ms` → `50 ms`) with immediate condition-variable wakeup on new watches, cancel, or shutdown.
-> - **Auto-Teardown:** Registers its internal shutdown hook with [[CacheRegistry]] on first `WatchModule` call.
+> - **Auto-Teardown:** Registers its internal shutdown hook with [CacheRegistry](CacheRegistry.md) on first `WatchModule` call.
 
 ---
 
@@ -115,16 +116,18 @@ void StopWatchingGraphics() {
 
 ## Pitfalls & Best Practices
 
-> [!tip] Prefer `Sx::InitAsync` When Waiting for the IL2CPP Runtime Itself
-> [[Initializer|Sx::InitAsync]] is built directly on top of `WatchModule` and additionally waits for `il2cpp_domain_get()` to become non-null after module load before probing `RuntimeLayout`. Use `WatchModule` directly when watching *other* native libraries (e.g., `dxgi.dll`, `libunity.so`, `Metal`).
+> [!TIP]
+> **Prefer `Sx::InitAsync` When Waiting for the IL2CPP Runtime Itself**
+> [Sx::InitAsync](Initializer.md) is built directly on top of `WatchModule` and additionally waits for `il2cpp_domain_get()` to become non-null after module load before probing `RuntimeLayout`. Use `WatchModule` directly when watching *other* native libraries (e.g., `dxgi.dll`, `libunity.so`, `Metal`).
 
-> [!warning] Watch Out for Synchronous Immediate Invocation on the Fast Path
+> [!WARNING]
+> **Watch Out for Synchronous Immediate Invocation on the Fast Path**
 > If the module is **already loaded** when you call `WatchModule(...)`, `cb(mod, userData)` executes **synchronously before `WatchModule` returns**. Do not assume the handle variable (`g_watch = WatchModule(...)`) has already been assigned inside `cb`, and avoid holding locks across `WatchModule` that `cb` also acquires!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[DynLib]] · [[CacheRegistry]] · [[Log]]
-- **Used Directly By:** [[Initializer]] (`Sx::InitAsync`)
-- **Concepts:** [[Threading & Main-Thread Dispatch]] · [[Cross-Platform Architecture]]
+- **Built On:** [DynLib](DynLib.md) · [CacheRegistry](CacheRegistry.md) · [Log](Log.md)
+- **Used Directly By:** [Initializer](Initializer.md) (`Sx::InitAsync`)
+- **Concepts:** [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)

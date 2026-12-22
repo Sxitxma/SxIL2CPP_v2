@@ -27,25 +27,27 @@ platforms:
 
 ## Plain-English Overview
 
-`Sx::DevBridge` embeds a **zero-external-dependency, single-thread non-blocking HTTP/1.1 + RFC 6455 WebSocket server** directly inside a running Unity IL2CPP game. Open `http://127.0.0.1:9229` in any desktop browser — or connect from the terminal via [[Offline CLI (sx_cli)|tools/sx_cli.py connect]] — to live-search classes, execute [[Query v2|Sx::ClassQuery]] builders with instant [[Mirror|Sx::Mirror]] C++20 codegen, inspect scenes and live objects, edit fields with GC write-barrier safety, watch live logs stream over WebSockets, inspect Titanox/hook telemetry, and download dumps directly over USB without touching device storage.
+`Sx::DevBridge` embeds a **zero-external-dependency, single-thread non-blocking HTTP/1.1 + RFC 6455 WebSocket server** directly inside a running Unity IL2CPP game. Open `http://127.0.0.1:9229` in any desktop browser — or connect from the terminal via [tools/sx_cli.py connect](Offline%20CLI%20%28sx_cli%29.md) — to live-search classes, execute [Sx::ClassQuery](../03%20-%20API%20&%20Reflection/Query%20v2.md) builders with instant [Sx::Mirror](../03%20-%20API%20&%20Reflection/Mirror.md) C++20 codegen, inspect scenes and live objects, edit fields with GC write-barrier safety, watch live logs stream over WebSockets, inspect Titanox/hook telemetry, and download dumps directly over USB without touching device storage.
 
 Security and GC safety are built into the protocol:
 - **Loopback by default:** Binds to `127.0.0.1:9229` (works effortlessly over `adb forward tcp:9229 tcp:9229` on Android and `iproxy 9229 9229` on iOS).
 - **Mandatory non-loopback authentication:** Binding to `"0.0.0.0"` or any non-loopback IP enforces constant-time `Authorization: Bearer <token>` / `?token=` authentication (auto-generating a 16-byte CSPRNG hex token and logging it if `authToken` is left empty).
 - **Zero raw pointer exposure:** Clients **never** send raw memory addresses over RPC. Every managed object exposed to clients is stored in a bounded, GC-safe weak `HandleTable` (`GcWeakRef<Il2CppObject>`, FIFO eviction capped at `maxHandles <= 2048`) and referenced exclusively via opaque IDs (`"h_1"`, `"h_2"`, ...).
-- **Unity main-thread marshaling:** Scene queries and live object reads/writes automatically route through [[UnityDispatcher|Dispatcher::RunSync]] when the Unity main thread is attached (with configurable `dispatchTimeoutMs`), falling back to [[ThreadGuard]] otherwise.
+- **Unity main-thread marshaling:** Scene queries and live object reads/writes automatically route through [Dispatcher::RunSync](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) when the Unity main thread is attached (with configurable `dispatchTimeoutMs`), falling back to [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md) otherwise.
 
-> [!info] Opt-In Toggle & 4-Platform Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/DevBridge/DevBridge.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_DevBridge` (enabled when `-DSX_ENABLE_DEVBRIDGE=ON`)
 > - **Toggle:** `SX_ENABLE_DEVBRIDGE` — defaults to **`0`** (`OFF`). When `0`, every API compiles to a zero-overhead inline no-op stub with zero socket headers (`<winsock2.h>` never leaks into public headers!).
-> - **Shutdown Safety:** `Start()` registers `DevBridge::Stop()` with [[CacheRegistry]], so `Sx::Shutdown()` cleanly closes sockets, joins the background poll thread, unregisters the log sink, and releases every weak GC handle.
+> - **Shutdown Safety:** `Start()` registers `DevBridge::Stop()` with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), so `Sx::Shutdown()` cleanly closes sockets, joins the background poll thread, unregisters the log sink, and releases every weak GC handle.
 > - **Windows (`x64`/`x86`):** Uses `WSAPoll()` + Winsock2 (`#pragma comment(lib, "ws2_32.lib")` auto-linked in `DevBridge.cpp` on MSVC); `BCryptGenRandom` dynamically loaded for token generation.
 > - **Linux (`x64`/`arm64`):** Uses POSIX `poll()`, `MSG_NOSIGNAL`, and `/dev/urandom`.
 > - **Android (Root & Non-Root):** Loopback `127.0.0.1:9229` + `adb forward tcp:9229 tcp:9229` works on non-root stock devices and emulators without opening LAN firewalls.
 > - **iOS (JB & Non-JB):** Loopback `127.0.0.1:9229` + `iproxy 9229 9229` uses `SO_NOSIGPIPE`, zero Objective-C, and streams dumps in 64 KiB chunks to stay Jetsam-safe.
 
-> [!danger] Development Tool Only — Never Ship in Release Builds
+> [!CAUTION]
+> **Development Tool Only — Never Ship in Release Builds**
 > Enabling `SX_ENABLE_DEVBRIDGE=1` in a Release (`NDEBUG`) build emits a compile-time `#pragma message` warning:
 > `SxIL2CPP WARNING: SX_ENABLE_DEVBRIDGE is enabled in a Release (NDEBUG) build! Do NOT ship DevBridge in production.`
 > Always keep `SX_ENABLE_DEVBRIDGE=0` in production/release configurations.
@@ -199,18 +201,20 @@ python tools/sx_cli.py connect 127.0.0.1:9229 --token local-dev-token
 
 ## Pitfalls & Best Practices
 
-> [!warning] Main-Thread Dispatch Requires `Lifecycle::Start()` or `Dispatcher::Tick()`
-> If `Dispatcher::HasMainThread()` is `true` (for example after `Dispatcher::AttachMainThread()`), `scenes.list`, `handles.list`, `object.inspect`, and `object.setField` block up to `dispatchTimeoutMs` waiting for the Unity main thread to drain the queue. Always pair `DevBridge` with [[Lifecycle|Unity::Lifecycle::Start()]] (which auto-pumps `Dispatcher::Tick()` every frame with 0 HW hook slots!).
+> [!WARNING]
+> **Main-Thread Dispatch Requires `Lifecycle::Start()` or `Dispatcher::Tick()`**
+> If `Dispatcher::HasMainThread()` is `true` (for example after `Dispatcher::AttachMainThread()`), `scenes.list`, `handles.list`, `object.inspect`, and `object.setField` block up to `dispatchTimeoutMs` waiting for the Unity main thread to drain the queue. Always pair `DevBridge` with [Unity::Lifecycle::Start()](../05%20-%20Unity%20Engine/Lifecycle.md) (which auto-pumps `Dispatcher::Tick()` every frame with 0 HW hook slots!).
 
-> [!tip] Use `allowWrites = false` When Inspecting Sensitive Live State
+> [!TIP]
+> **Use `allowWrites = false` When Inspecting Sensitive Live State**
 > Setting `opts.allowWrites = false` disables `object.setField` server-side and marks all fields `editable: false` in the Web UI while keeping full browsing, querying, and dumping enabled.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **CLI Client:** [[Offline CLI (sx_cli)]] (`connect` subcommand)
-- **Internal Dependencies:** [[ObjectInspector]] · [[Dumper Pipeline]] · [[UnityDispatcher]] · [[GcHandle & WriteBarrier]] · [[Log]] · [[Query v2]] · [[Mirror]] · [[Hook & ScopedHook]] · [[CacheRegistry]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Threading & Main-Thread Dispatch]] · [[ManagedHandle & GC Safety]]
-- **Recipes:** [[Recipe - Mobile Live Debugging with DevBridge & Watch]] · [[Recipe - Non-Root Android & BlueStacks Setup]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **CLI Client:** [Offline CLI (sx_cli)](Offline%20CLI%20%28sx_cli%29.md) (`connect` subcommand)
+- **Internal Dependencies:** [ObjectInspector](ObjectInspector.md) · [Dumper Pipeline](Dumper%20Pipeline.md) · [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [Log](../02%20-%20Platform%20&%20Core/Log.md) · [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md) · [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md) · [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md) · [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)
+- **Recipes:** [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md) · [Recipe - Non-Root Android & BlueStacks Setup](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-Root%20Android%20&%20BlueStacks%20Setup.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

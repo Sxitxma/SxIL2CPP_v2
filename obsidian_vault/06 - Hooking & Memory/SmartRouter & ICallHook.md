@@ -31,15 +31,17 @@ platforms:
 
 # `SmartRouter`, `ICallHook` & `CallMethodOriginal`
 
-> [!abstract] Plain-English Overview
-> `include/SxIL2CPP/Hooking/SmartRouter.hpp` is the **recommended high-level hooking entry point** in SxIL2CPP_v2. Given any `Sx::Method`, `MethodInfo*`, icall string (`"UnityEngine.Time::get_deltaTime"`), or raw function address, `SmartRouter` automatically inspects the method's IL2CPP metadata flags and routes through a **zero-slot-first waterfall** (`ICall` → `VTable` → Non-JB iOS `PageFault` → Non-JB iOS `Hardware` / Inline `MinHook`/`Dobby`/`Substrate`), integrates seamlessly with [[HookHub]] for priority chains & `OneShot` auto-unhooking across **all** tiers, and tracks real-time slot usage via `TierBudget` / `BudgetSummary()`.
+> [!NOTE]
+> **Plain-English Overview**
+> `include/SxIL2CPP/Hooking/SmartRouter.hpp` is the **recommended high-level hooking entry point** in SxIL2CPP_v2. Given any `Sx::Method`, `MethodInfo*`, icall string (`"UnityEngine.Time::get_deltaTime"`), or raw function address, `SmartRouter` automatically inspects the method's IL2CPP metadata flags and routes through a **zero-slot-first waterfall** (`ICall` → `VTable` → Non-JB iOS `PageFault` → Non-JB iOS `Hardware` / Inline `MinHook`/`Dobby`/`Substrate`), integrates seamlessly with [HookHub](HookHub.md) for priority chains & `OneShot` auto-unhooking across **all** tiers, and tracks real-time slot usage via `TierBudget` / `BudgetSummary()`.
 >
 > It also provides **`ICallHook`** (for zero-slot InternalCall interception) and **`CallMethodOriginal<Ret>(handle, args...)`** (an ABI-aware original-call invoker that automatically handles `ManagedHandle` unwrapping, IL2CPP's trailing `const MethodInfo*`, Unity `< 2021.2` static dummy `this`, and Non-JB iOS Titanox single-step arming!).
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Automatic Tier Waterfall (`HookTier::Auto`):**
 >   1. **Tier 1 (`HookTier::ICall` — 0 HW slots, 0 `.text` patch):** Selected automatically when `implFlags & kMethodImplInternalCall` (`0x1000`). Hooks via `MethodInfo::methodPointer` swap (or `il2cpp_add_internal_call` for name-based `InstallICall` under `ZeroSlotOnly`/`ICall`).
->   2. **Tier 2 (`HookTier::VTable` — 0 HW slots, 0 `.text` patch):** Selected automatically when `flags & MethodAttr::Virtual` or declaring class is an interface. Installs [[VTableHook]] with optional subclass propagation (`opts.propagateSubclasses = true`). **Never** silently routes arbitrary non-virtual AOT methods here (explicit `HookTier::VTable` IS permitted when you know Unity dispatches the method via `il2cpp_runtime_invoke`, such as `MonoBehaviour.Update`).
+>   2. **Tier 2 (`HookTier::VTable` — 0 HW slots, 0 `.text` patch):** Selected automatically when `flags & MethodAttr::Virtual` or declaring class is an interface. Installs [VTableHook](VTableHook.md) with optional subclass propagation (`opts.propagateSubclasses = true`). **Never** silently routes arbitrary non-virtual AOT methods here (explicit `HookTier::VTable` IS permitted when you know Unity dispatches the method via `il2cpp_runtime_invoke`, such as `MonoBehaviour.Update`).
 >   3. **Tier 3 (`HookTier::PageFault` — 0 HW slots, Non-JB iOS only):** Selected automatically on Non-JB iOS for non-virtual AOT methods when `opts.freq == HookFreq::Cold` or `HookFreq::OneShot` (or under `HookTier::ZeroSlotOnly`). Uses Titanox NX `EngineHint::Page`.
 >   4. **Tier 4 (`HookTier::Hardware` — 1 of 6 HW slots, Non-JB iOS only):** Selected on Non-JB iOS for `Hot`/`Normal` non-virtual AOT methods. Uses Titanox ARM64 `EngineHint::Hardware`.
 >   5. **Tier 5 (`HookTier::Inline` — Unlimited on Windows / Linux / Android / JB-iOS):** Uses MinHook (Windows) or Dobby/Substrate (Linux, Android Non-Root & BlueStacks, Jailbroken iOS).
@@ -150,7 +152,7 @@ Move-only RAII handle returned by all `SmartRouter` install methods. Releases it
 | Overload | Features |
 | --- | --- |
 | `HookMethod(const Sx::Method& method, void* detour, const SmartHookOptions& opts = {})` | Raw detour with automatic zero-slot-first routing (`ICall` / `VTable` / `PageFault` / `Hardware` / `Inline`). Also overloaded for `(const MethodInfo*, void*, opts)` and `(Il2CppClass*, const MethodInfo*, void*, opts)`. |
-| `template <typename Sig> HookMethod(const Sx::Method& method, CallbackFn<Sig> callback, void* userData = nullptr, const SmartHookOptions& opts = {})` | **Best choice:** Combines zero-slot-first tiering WITH [[HookHub]] priority chains, 0-extra-slot target sharing, `QuiescenceGuard`, and `HookFreq::OneShot` across **all tiers** (including `ICall` & `VTable`!). Also overloaded for `(const MethodInfo*, ...)` and `(Il2CppClass*, const MethodInfo*, ...)`. |
+| `template <typename Sig> HookMethod(const Sx::Method& method, CallbackFn<Sig> callback, void* userData = nullptr, const SmartHookOptions& opts = {})` | **Best choice:** Combines zero-slot-first tiering WITH [HookHub](HookHub.md) priority chains, 0-extra-slot target sharing, `QuiescenceGuard`, and `HookFreq::OneShot` across **all tiers** (including `ICall` & `VTable`!). Also overloaded for `(const MethodInfo*, ...)` and `(Il2CppClass*, const MethodInfo*, ...)`. |
 | `template <typename Sig> HookMethodDirect(const Sx::Method& method, FnPtr<Sig> detour, const SmartHookOptions& opts = {})` | Typed direct detour (`Ret(*)(Args...)`) adapted through `HookHub` for automatic same-target sharing, `OneShot` auto-unhook, and `Quiescence`. Also overloaded for `(const MethodInfo*, ...)`. |
 
 #### 3. ICall Hooking by Name
@@ -232,17 +234,19 @@ float CallOriginalHealth(Sx::Object playerObj) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] `il2cpp_add_internal_call` Only Affects *Future* `il2cpp_resolve_icall` Lookups!
+> [!WARNING]
+> **`il2cpp_add_internal_call` Only Affects *Future* `il2cpp_resolve_icall` Lookups!**
 > For name-based `InstallICall("Class::Method", ...)` with `HookTier::ZeroSlotOnly` / `HookTier::ICall`, `il2cpp_add_internal_call` updates IL2CPP's global icall hash map. If AOT code already cached the resolved pointer in a static local variable before your mod attached, the table swap won't intercept already-cached call sites. In that case, hook the managed `Sx::Method` via `SmartRouter::HookMethod()` (which patches `MethodInfo::methodPointer`) or allow `HookTier::Auto` (which uses `PageFault` / `Hardware` / `Inline` on the native icall target).
 
-> [!tip] Mark Cold / Initialization / Shop / Login Hooks with `HookFreq::Cold` or `HookFreq::OneShot`
+> [!TIP]
+> **Mark Cold / Initialization / Shop / Login Hooks with `HookFreq::Cold` or `HookFreq::OneShot`**
 > On Non-JB iOS, setting `.freq = HookFreq::Cold` automatically routes non-virtual AOT methods to Titanox's 0-HW-slot `PageFault` engine, and `.freq = HookFreq::OneShot` auto-detaches immediately after the first call—saving all 6 ARM64 hardware breakpoints for hot per-frame gameplay loops!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Hooking & Memory MOC]] (includes the full `SmartRouter` Mermaid waterfall diagram!)
-- **Underlying Engines:** [[HookHub]] · [[VTableHook]] · [[Hook & ScopedHook]] · [[Quiescence]] · [[Titanox Non-JB iOS]]
-- **Core & Reflection:** [[ICall]] · [[Method]] · [[RuntimeLayout]] · [[ManagedHandle & GC Safety]] · [[Exports]]
-- **Strategy & Recipes:** [[Non-JB iOS 6-Hook Budget Strategy]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
+- **Layer MOC:** [_Hooking & Memory MOC](_Hooking%20&%20Memory%20MOC.md) (includes the full `SmartRouter` Mermaid waterfall diagram!)
+- **Underlying Engines:** [HookHub](HookHub.md) · [VTableHook](VTableHook.md) · [Hook & ScopedHook](Hook%20&%20ScopedHook.md) · [Quiescence](Quiescence.md) · [Titanox Non-JB iOS](Titanox%20Non-JB%20iOS.md)
+- **Core & Reflection:** [ICall](../02%20-%20Platform%20&%20Core/ICall.md) · [Method](../03%20-%20API%20&%20Reflection/Method.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md)
+- **Strategy & Recipes:** [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)

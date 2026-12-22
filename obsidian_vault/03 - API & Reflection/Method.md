@@ -28,9 +28,9 @@ platforms:
 
 It provides **two distinct invocation modes** so you can pick the exact speed/safety trade-off needed at every call site:
 1. **`Invoke<R>(args...)`** — **Direct zero-boxing native function-pointer call** through `MethodInfo::methodPointer`. Automatically appends the hidden trailing `const MethodInfo*` parameter required by IL2CPP's calling convention, automatically prepends a dummy `nullptr` `this` pointer for static methods on Unity `< 2021.2` (`Layout().staticMethodHasDummyThis`), marshals C++ strings into call-scoped GC-rooted `Il2CppString*` temporaries (`Detail::MarshalScope`), and unwraps `ManagedHandle` / `std::string` return values.
-2. **`TryRuntimeInvoke<R>(instance, args...)` / `RuntimeInvoke<R>(instance, args...)`** — **Managed invocation through `il2cpp_runtime_invoke`**. Handles virtual dispatch, boxing/unboxing, and catches managed C# exceptions cleanly into `Sx::InvokeResult<R>` (see [[Exception]]) instead of aborting the process.
+2. **`TryRuntimeInvoke<R>(instance, args...)` / `RuntimeInvoke<R>(instance, args...)`** — **Managed invocation through `il2cpp_runtime_invoke`**. Handles virtual dispatch, boxing/unboxing, and catches managed C# exceptions cleanly into `Sx::InvokeResult<R>` (see [Exception](Exception.md)) instead of aborting the process.
 
-For hooking and binary analysis, `Method::MethodPointer()`, `Method::VA()` (automatically PAC-stripped via `SX_STRIP_PAC` on ARM64e/iOS!), and `Method::RVA()` give exact native targets for [[Hook & ScopedHook]], [[VTableHook]], and [[Binary ImageView & FunctionIndex]].
+For hooking and binary analysis, `Method::MethodPointer()`, `Method::VA()` (automatically PAC-stripped via `SX_STRIP_PAC` on ARM64e/iOS!), and `Method::RVA()` give exact native targets for [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md), [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md), and [Binary ImageView & FunctionIndex](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ImageView%20&%20FunctionIndex.md).
 
 ---
 
@@ -48,7 +48,7 @@ For hooking and binary analysis, `Method::MethodPointer()`, `Method::VA()` (auto
 | **Wrapped Pointer** | `const MethodInfo*` |
 | **Layout** | `sizeof(Sx::Method) == sizeof(void*)`, trivially copyable, `constexpr`-constructible |
 | **Inherits `ManagedHandleTag`?** | **No** — wraps an immortal IL2CPP VM `const MethodInfo*` |
-| **Caching & Teardown** | `Method::Inflate` caches closed generic methods in a `std::shared_mutex` map (`g_methodInflateCache`), cleared automatically on `Sx::Shutdown()` via [[CacheRegistry]]. |
+| **Caching & Teardown** | `Method::Inflate` caches closed generic methods in a `std::shared_mutex` map (`g_methodInflateCache`), cleared automatically on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md). |
 
 ---
 
@@ -70,13 +70,13 @@ For hooking and binary analysis, `Method::MethodPointer()`, `Method::VA()` (auto
 | Signature | Description |
 | --- | --- |
 | `[[nodiscard]] std::string_view Name() const noexcept` | Method name (`il2cpp_method_get_name`), e.g. `"Update"`, `".ctor"`, `"get_Health"`. Zero-copy view. |
-| `[[nodiscard]] Sx::Class DeclaringClass() const noexcept` | Declaring [[Class]] (`il2cpp_method_get_declaring_type`, fallback to `GetClass()`). |
+| `[[nodiscard]] Sx::Class DeclaringClass() const noexcept` | Declaring [Class](Class.md) (`il2cpp_method_get_declaring_type`, fallback to `GetClass()`). |
 | `[[nodiscard]] Sx::Class GetClass() const noexcept` | Class owning this `MethodInfo*` (`il2cpp_method_get_class`, fallback to `il2cpp_method_get_declaring_type`). |
-| `[[nodiscard]] Sx::Type ReturnType() const noexcept` | Return [[Type]] (`il2cpp_method_get_return_type`). |
+| `[[nodiscard]] Sx::Type ReturnType() const noexcept` | Return [Type](Type.md) (`il2cpp_method_get_return_type`). |
 | `[[nodiscard]] uint32_t ParamCount() const noexcept` | Number of explicit C# parameters (excludes hidden `this` and trailing `MethodInfo*`). |
-| `[[nodiscard]] Sx::Type ParamType(uint32_t index) const noexcept` | Bounds-checked parameter [[Type]] (`il2cpp_method_get_param`). |
+| `[[nodiscard]] Sx::Type ParamType(uint32_t index) const noexcept` | Bounds-checked parameter [Type](Type.md) (`il2cpp_method_get_param`). |
 | `[[nodiscard]] std::string_view ParamName(uint32_t index) const noexcept` | Bounds-checked parameter name (`il2cpp_method_get_param_name`). Note: IL2CPP may strip parameter names in release builds, returning empty views. |
-| `[[nodiscard]] uint32_t Flags() const noexcept` | ECMA-335 `MethodAttributes` bitmask (`Sx::MethodAttr::*` in [[Types & Handles]]). |
+| `[[nodiscard]] uint32_t Flags() const noexcept` | ECMA-335 `MethodAttributes` bitmask (`Sx::MethodAttr::*` in [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)). |
 | `[[nodiscard]] uint32_t ImplFlags() const noexcept` | ECMA-335 `MethodImplAttributes` bitmask (second out-param of `il2cpp_method_get_flags`). |
 | `[[nodiscard]] bool IsStatic() const noexcept` | `!il2cpp_method_is_instance(raw_)` (fallback to `(Flags() & MethodAttr::Static) != 0`). |
 | `[[nodiscard]] bool IsVirtual() const noexcept` | `(Flags() & MethodAttr::Virtual) != 0`. |
@@ -99,7 +99,7 @@ For hooking and binary analysis, `Method::MethodPointer()`, `Method::VA()` (auto
 
 | Signature | Description |
 | --- | --- |
-| `[[nodiscard]] Sx::Object ReflectionObject() const noexcept` | Converts `MethodInfo*` into a managed `System.Reflection.MethodInfo` (`Il2CppReflectionMethod*` wrapped as [[Object]]) via `il2cpp_method_get_object`. |
+| `[[nodiscard]] Sx::Object ReflectionObject() const noexcept` | Converts `MethodInfo*` into a managed `System.Reflection.MethodInfo` (`Il2CppReflectionMethod*` wrapped as [Object](Object.md)) via `il2cpp_method_get_object`. |
 | `[[nodiscard]] static Method FromReflection(Il2CppReflectionMethod* reflectionMethod) noexcept` | Recovers a `Method` handle from a managed `Il2CppReflectionMethod*` via `il2cpp_method_get_from_reflection`. |
 
 ### Invocation (`Invoke`, `TryRuntimeInvoke`, `RuntimeInvoke`)
@@ -107,7 +107,7 @@ For hooking and binary analysis, `Method::MethodPointer()`, `Method::VA()` (auto
 | Signature | Behavior, Marshaling & Calling Convention |
 | --- | --- |
 | `template <typename R, typename... Args> R Invoke(Args&&... args) const` | **Direct native call** via `MethodPointer()`.<br>• For **instance methods**, pass `instance` (`Sx::Object`, `ManagedHandle`, `GcRoot`, or raw `Il2CppObject*`) as the **first** argument in `args...`.<br>• For **static methods**, pass only the C# arguments — if `IsStatic() && Layout().staticMethodHasDummyThis && sizeof...(Args) == ParamCount()`, `Invoke` automatically prepends `nullptr` as the dummy `this` argument!<br>• Always appends `raw_` (`const MethodInfo*`) as the final argument.<br>• Automatically roots temporary `std::string` / `const char*` arguments in `Detail::MarshalScope<kStrCount>`.<br>• Returns `R{}` (or void) if `MethodPointer() == nullptr`. **Does NOT catch C# exceptions or perform virtual override dispatch!** |
-| `template <typename R, typename Obj, typename... Args> [[nodiscard]] InvokeResult<R> TryRuntimeInvoke(const Obj& instance, Args&&... args) const` | **Safe managed call** via `il2cpp_runtime_invoke`. Pass `nullptr` for `instance` on static methods.<br>• Marshals all args (`ManagedHandle`, `GcRoot`, C/C++ strings via `MarshalScope`, value types via `&arg`).<br>• Captures any thrown managed exception in `InvokeResult<R>::Exception()` ([[Exception]]).<br>• Unwraps `ManagedHandle`, `std::string`, raw pointers, or unboxes value types via `il2cpp_object_unbox` + `std::memcpy`. |
+| `template <typename R, typename Obj, typename... Args> [[nodiscard]] InvokeResult<R> TryRuntimeInvoke(const Obj& instance, Args&&... args) const` | **Safe managed call** via `il2cpp_runtime_invoke`. Pass `nullptr` for `instance` on static methods.<br>• Marshals all args (`ManagedHandle`, `GcRoot`, C/C++ strings via `MarshalScope`, value types via `&arg`).<br>• Captures any thrown managed exception in `InvokeResult<R>::Exception()` ([Exception](Exception.md)).<br>• Unwraps `ManagedHandle`, `std::string`, raw pointers, or unboxes value types via `il2cpp_object_unbox` + `std::memcpy`. |
 | `template <typename R, typename Obj, typename... Args> R RuntimeInvoke(const Obj& instance, Args&&... args) const` | Convenience wrapper over `TryRuntimeInvoke<R>`: returns `res.Value()` on success or `R{}` on failure/exception. |
 
 ### Generic Method Inflation
@@ -193,26 +193,30 @@ void LogAndHookTarget(Sx::Class playerCls) {
 
 ## Gotchas & Best Practices
 
-> [!caution] `Method::Invoke` Does NOT Perform Virtual Override Dispatch!
+> [!CAUTION]
+> **`Method::Invoke` Does NOT Perform Virtual Override Dispatch!**
 > Calling `baseMethod.Invoke<R>(derivedObj, ...)` jumps straight to `baseMethod`'s `methodPointer` — bypassing any override in `derivedObj`'s concrete subclass! For virtual methods, either:
 > - Use `Method::TryRuntimeInvoke` / `RuntimeInvoke`, **or**
-> - Use [[Mirror|MirrorMethod<Sig>::CallDirect]], which automatically checks `kFlagVirtual` and resolves the override via `il2cpp_object_get_virtual_method` before calling natively with zero boxing!
+> - Use [`MirrorMethod<Sig>::CallDirect`](Mirror.md), which automatically checks `kFlagVirtual` and resolves the override via `il2cpp_object_get_virtual_method` before calling natively with zero boxing!
 
-> [!warning] Never Call `Method::Invoke` on a Unattached Background Thread
-> Calling any managed code (`Invoke` or `TryRuntimeInvoke`) from a native thread not attached to IL2CPP will crash inside GC/thread-local VM state. Attach worker threads with [[ThreadGuard|Sx::ThreadGuard]], and dispatch UnityEngine calls to the main thread with [[UnityDispatcher]].
+> [!WARNING]
+> **Never Call `Method::Invoke` on a Unattached Background Thread**
+> Calling any managed code (`Invoke` or `TryRuntimeInvoke`) from a native thread not attached to IL2CPP will crash inside GC/thread-local VM state. Attach worker threads with [Sx::ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md), and dispatch UnityEngine calls to the main thread with [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md).
 
-> [!warning] Value-Type (`struct`) `this` Pointer in `Method::Invoke`
-> When directly invoking an instance method on a C# `struct` (like `Vector3.Normalize()`), IL2CPP expects a pointer to the unboxed struct (`&vec3`), whereas `il2cpp_runtime_invoke` handles unboxed value-type pointers directly as well. Double-check ABI expectations with [[DebugChecks|SX_DEBUG_CHECKS]] enabled in Debug builds!
+> [!WARNING]
+> **Value-Type (`struct`) `this` Pointer in `Method::Invoke`**
+> When directly invoking an instance method on a C# `struct` (like `Vector3.Normalize()`), IL2CPP expects a pointer to the unboxed struct (`&vec3`), whereas `il2cpp_runtime_invoke` handles unboxed value-type pointers directly as well. Double-check ABI expectations with [SX_DEBUG_CHECKS](../02%20-%20Platform%20&%20Core/DebugChecks.md) enabled in Debug builds!
 
-> [!tip] Prefer `TryRuntimeInvoke` for Unfamiliar / Third-Party Game Methods
+> [!TIP]
+> **Prefer `TryRuntimeInvoke` for Unfamiliar / Third-Party Game Methods**
 > If an arbitrary game method throws a C# exception during direct `Method::Invoke`, IL2CPP unwinds via C++ exception / longjmp straight through your hook frame. Use `TryRuntimeInvoke` whenever the callee might throw!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Direct Neighbors**: [[Class]] · [[Type]] · [[Exception]] · [[Property]] · [[Event]] · [[Object]]
-- **Declarative Caching**: [[Mirror]] · [[Bindings & BindingSet]] · [[Query v2]]
-- **Core Dependencies**: [[RuntimeLayout]] · [[Marshal]] · [[GcHandle & WriteBarrier]] · [[CacheRegistry]] · [[Exports]] · [[ThreadGuard]] · [[UnityDispatcher]] · [[DebugChecks]]
-- **Hooking & Analysis**: [[Hook & ScopedHook]] · [[VTableHook]] · [[SmartRouter & ICallHook]] · [[Tracer & Perfetto]] · [[Binary ImageView & FunctionIndex]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Direct Neighbors**: [Class](Class.md) · [Type](Type.md) · [Exception](Exception.md) · [Property](Property.md) · [Event](Event.md) · [Object](Object.md)
+- **Declarative Caching**: [Mirror](Mirror.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md) · [Query v2](Query%20v2.md)
+- **Core Dependencies**: [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md) · [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) · [DebugChecks](../02%20-%20Platform%20&%20Core/DebugChecks.md)
+- **Hooking & Analysis**: [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md) · [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md) · [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) · [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md) · [Binary ImageView & FunctionIndex](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ImageView%20&%20FunctionIndex.md)

@@ -29,13 +29,14 @@ platforms:
 
 Reverse-engineering a live Unity game on an Android phone or iPhone usually involves blind rebuild-redeploy-crash loops. This recipe turns your mobile device into an **interactive desktop-connected RE workstation over a single USB cable** using:
 
-- [[DevBridge]] (`127.0.0.1:9229` over `adb forward` or `iproxy`) + embedded browser UI & [[Offline CLI (sx_cli)|sx_cli.py connect]],
-- [[Watch & FieldWatcher]] (Tier 1 `FieldWatcher` diffs to pinpoint obfuscated offsets + Tier 2 `InstallDataWatch` to trap the exact writer PC),
-- [[Binary ImageView & FunctionIndex]] (`FunctionIndex::FindMethodContaining` to resolve raw writer PCs straight to live `Sx::Method` names!),
-- [[Tracer & Perfetto]] (zero-HW-slot Perfetto timeline profiling), and
-- [[CrashGuard]] (`sx_last_crash.txt` forensics if anything faults).
+- [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) (`127.0.0.1:9229` over `adb forward` or `iproxy`) + embedded browser UI & [sx_cli.py connect](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md),
+- [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md) (Tier 1 `FieldWatcher` diffs to pinpoint obfuscated offsets + Tier 2 `InstallDataWatch` to trap the exact writer PC),
+- [Binary ImageView & FunctionIndex](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ImageView%20&%20FunctionIndex.md) (`FunctionIndex::FindMethodContaining` to resolve raw writer PCs straight to live `Sx::Method` names!),
+- [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md) (zero-HW-slot Perfetto timeline profiling), and
+- [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) (`sx_last_crash.txt` forensics if anything faults).
 
-> [!danger] Debug / Development Builds ONLY
+> [!CAUTION]
+> **Debug / Development Builds ONLY**
 > Keep `SX_ENABLE_DEVBRIDGE=0` in Release (`NDEBUG`) builds! Enabling `DevBridge` in Release triggers a compile-time warning and exposes a live HTTP/RPC inspection server.
 
 ```mermaid
@@ -245,22 +246,25 @@ void StopAndSavePerfetto() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Call `DevBridge::BroadcastEvent` Inside a Tier 2 Signal/Mach Trap Handler
+> [!WARNING]
+> **Never Call `DevBridge::BroadcastEvent` Inside a Tier 2 Signal/Mach Trap Handler**
 > On Linux/Android (`SIGSEGV` page trap) and iOS (Mach exception thread), `InstallDataWatch` callbacks run in an async-signal or foreign Mach thread context where taking mutexes or allocating `std::string` may deadlock. For strict production trap hygiene, store `WriteHit` into a small lock-free ring buffer inside the callback and resolve `g_fnIndex.FindMethodContaining()` + call `DevBridge::BroadcastEvent()` on the next `Lifecycle::OnFrame` tick!
 
-> [!warning] Never Bind `0.0.0.0` on Public Wi-Fi
+> [!WARNING]
+> **Never Bind `0.0.0.0` on Public Wi-Fi**
 > Prefer `127.0.0.1` + USB forwarding (`adb forward` / `iproxy`). If you must inspect over a trusted dev LAN (`bindAddress = "0.0.0.0"`), `DevBridge` enforces mandatory constant-time Bearer token auth and logs an auto-generated random hex token if `authToken` is empty.
 
-> [!tip] Clean Teardown Is Automatic
-> `DevBridge`, `CrashGuard`, `Tracer`, `Watch`, and `Lifecycle` all register shutdown hooks in [[CacheRegistry]]. A single `Sx::Shutdown()` call closes sockets, joins threads, removes hardware watchpoints and crash handlers, restores `invoker_method` slots, and frees every weak GC handle in clean LIFO order.
+> [!TIP]
+> **Clean Teardown Is Automatic**
+> `DevBridge`, `CrashGuard`, `Tracer`, `Watch`, and `Lifecycle` all register shutdown hooks in [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md). A single `Sx::Shutdown()` call closes sockets, joins threads, removes hardware watchpoints and crash handlers, restores `invoker_method` slots, and frees every weak GC handle in clean LIFO order.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Tooling Stack:** [[DevBridge]] · [[Offline CLI (sx_cli)]] · [[Watch & FieldWatcher]] · [[Tracer & Perfetto]] · [[CrashGuard]] · [[ObjectInspector]] · [[ObjectScanner]]
-- **Binary Attribution:** [[Binary ImageView & FunctionIndex]] · [[Binary XRefEngine]]
-- **Core Runtime Wiring:** [[Lifecycle]] · [[UnityDispatcher]] · [[CacheRegistry]] · [[Paths]] · [[Log]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Threading & Main-Thread Dispatch]] · [[ManagedHandle & GC Safety]]
-- **Sibling Recipes:** [[Recipe - Non-Root Android & BlueStacks Setup]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
-- **Layer MOC:** [[_Recipes MOC]]
+- **Tooling Stack:** [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) · [Offline CLI (sx_cli)](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md) · [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md) · [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md) · [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) · [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md) · [ObjectScanner](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectScanner.md)
+- **Binary Attribution:** [Binary ImageView & FunctionIndex](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ImageView%20&%20FunctionIndex.md) · [Binary XRefEngine](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20XRefEngine.md)
+- **Core Runtime Wiring:** [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [Log](../02%20-%20Platform%20&%20Core/Log.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md) · [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)
+- **Sibling Recipes:** [Recipe - Non-Root Android & BlueStacks Setup](Recipe%20-%20Non-Root%20Android%20&%20BlueStacks%20Setup.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)
+- **Layer MOC:** [_Recipes MOC](_Recipes%20MOC.md)

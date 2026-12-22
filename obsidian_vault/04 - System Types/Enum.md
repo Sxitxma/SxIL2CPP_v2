@@ -14,12 +14,14 @@ platforms: [windows, linux, android, ios]
 
 # `Enum` — Managed Enum Reflection & Conversion
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::System::Enum` is a static reflection utility for inspecting, formatting, and parsing any managed C# `enum` class at runtime. It translates raw integer enum values into symbolic names (`NameOf`), parses symbolic names back to integer values (`Parse`), and enumerates all defined `(name, value)` pairs (`Values`) directly from IL2CPP static literal field metadata — with **zero managed boxing**, **zero `il2cpp_runtime_invoke` overhead**, and full support for every C# underlying integral type (`sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`).
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **Zero GC allocations & zero boxing**: Reads enum literal values directly via `il2cpp_field_static_get_value()` on static `FieldAttr::Literal` fields (automatically skipping the instance backing field `value__`). Never allocates managed objects or strings on the GC heap!
 > - **Underlying-type sign/width correctness**: Queries `il2cpp_class_enum_basetype()` to determine the exact `TypeEnum`:
 >   - Signed (`I1`/`sbyte`, `I2`/`short`, `I4`/`int`, `I8`/`long`) values are properly **sign-extended** to `int64_t`.
@@ -87,20 +89,22 @@ void LogAllStatesAndSubscribe(Sx::Class stateEnumCls, Sx::Event onStateChanged, 
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **`[Flags]` bitmask combinations**: `NameOf` matches a single exact constant value — if a `[Flags]` enum holds a bitwise OR like `CanMove | CanJump` (`3`) with no combined constant named `3`, `NameOf` returns `""`. For flags enums, iterate `Enum::Values(cls)` and test `(rawValue & val) == val`.
 > - **Case sensitivity**: `Enum::Parse` performs an exact case-sensitive match against IL2CPP field names (`fieldName == name`).
 > - **Alias constants**: If two enum constants share the same numeric value, `NameOf` returns the first one encountered in `enumClass.Fields()`.
 > - **Underlying field width when reading via `Field::Get<T>`**: Check `enumClass`'s base type (`TypeEnum::U1` vs `I4` vs `I8`) before calling `field.Get<int32_t>()` so you don't over-read a `byte`-backed enum!
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > `Enum::NameOf` and `Enum::Parse` scan `enumClass.Fields()` on each call. If you format an enum thousands of times per frame (e.g., ESP weapon type labels), call `Enum::Values(cls)` **once** at startup and store the mapping in a local `std::unordered_map<int64_t, std::string>` or flat array.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[TypeMap]], [[Action Func & ManagedCallback]], [[String & SmallCStr]]
-- **API & Core**: [[Class]], [[Field]], [[Type]], [[Types & Handles]], [[Exports]], [[Event]]
-- **Tooling**: [[Dumper Pipeline]], [[ObjectInspector]], [[Watch & FieldWatcher]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [TypeMap](TypeMap.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md), [String & SmallCStr](String%20&%20SmallCStr.md)
+- **API & Core**: [Class](../03%20-%20API%20&%20Reflection/Class.md), [Field](../03%20-%20API%20&%20Reflection/Field.md), [Type](../03%20-%20API%20&%20Reflection/Type.md), [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md), [Exports](../02%20-%20Platform%20&%20Core/Exports.md), [Event](../03%20-%20API%20&%20Reflection/Event.md)
+- **Tooling**: [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md), [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md), [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md)

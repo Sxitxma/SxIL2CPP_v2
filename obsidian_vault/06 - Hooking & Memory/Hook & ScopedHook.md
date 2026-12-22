@@ -29,17 +29,19 @@ platforms:
 
 # `Sx::Hook` & `ScopedHook<Ret(Args...)>`
 
-> [!abstract] Plain-English Overview
-> `include/SxIL2CPP/Hooking/Hook.hpp` is the foundational native hooking facade of SxIL2CPP_v2. It abstracts four platform-native backends (**MinHook**, **Dobby**, **Titanox**, and **ElleKit/Substrate**) behind one uniform, thread-safe registry (`Install`, `Enable`, `Disable`, `Remove`, `RemoveAll`, `GetTelemetry`), integrated with [[Quiescence]] for crash-free unhooking and DLL unloading.
+> [!NOTE]
+> **Plain-English Overview**
+> `include/SxIL2CPP/Hooking/Hook.hpp` is the foundational native hooking facade of SxIL2CPP_v2. It abstracts four platform-native backends (**MinHook**, **Dobby**, **Titanox**, and **ElleKit/Substrate**) behind one uniform, thread-safe registry (`Install`, `Enable`, `Disable`, `Remove`, `RemoveAll`, `GetTelemetry`), integrated with [Quiescence](Quiescence.md) for crash-free unhooking and DLL unloading.
 >
 > For C++ callers, `ScopedHook<Ret(Args...)>` provides a move-only, type-safe RAII wrapper backed by a shared atomic trampoline pointer (`OriginalSlot`) and a per-hook `QuiescenceSlot`—ensuring `Original(args...)` never dereferences a freed trampoline across `Disable()` → `Enable()` cycles and automatically arms Titanox single-stepping right before the indirect call on Non-JB iOS.
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Windows (`Backend::MinHook`):** Uses vendored MinHook (`MH_CreateHook` / `MH_EnableHook` / `MH_DisableHook` / `MH_RemoveHook`). On `Remove()`, `RemoveAll()`, and `Shutdown()`, executes a safe **3-phase drain**: disable hook first (so new callers stop entering the detour while the trampoline stays alive) → `WaitForQuiescence` unlocked → remove trampoline & `MH_Uninitialize`.
 > - **Linux & Android Non-Root / BlueStacks (`Backend::Dobby`):** Uses Dobby (`DobbyHook` / `DobbyDestroy`) across ARM64, ARM32, x86, and x86_64—works seamlessly in non-root Android apps and BlueStacks emulators with zero root required. On `Disable()`, clears the shared atomic `originalSlot` immediately so no `ScopedHook` can dereference a freed Dobby trampoline.
-> - **iOS Non-Jailbroken (`SX_IOS_JAILBROKEN == 0`, `Backend::Titanox`):** Uses [[Titanox Non-JB iOS|Titanox]] with `EngineHint::Hardware` (strict 6-slot ARM64 BVR/BCR comparator limit; returns `Status::LimitReached` if full) or `EngineHint::Page` (NX page-fault engine, 0 HW slots). `ScopedHook::Original(args...)` evaluates all call arguments *before* calling `Detail::ArmOriginalCall(target_)`, preserving ARM64 ABI registers and avoiding nested-argument arm clobbering.
+> - **iOS Non-Jailbroken (`SX_IOS_JAILBROKEN == 0`, `Backend::Titanox`):** Uses [Titanox](Titanox%20Non-JB%20iOS.md) with `EngineHint::Hardware` (strict 6-slot ARM64 BVR/BCR comparator limit; returns `Status::LimitReached` if full) or `EngineHint::Page` (NX page-fault engine, 0 HW slots). `ScopedHook::Original(args...)` evaluates all call arguments *before* calling `Detail::ArmOriginalCall(target_)`, preserving ARM64 ABI registers and avoiding nested-argument arm clobbering.
 > - **iOS Jailbroken (`SX_IOS_JAILBROKEN == 1`):** Uses **Dobby** (`Backend::Dobby`) by default, or dynamically resolves `MSHookFunction` via `dlsym(RTLD_DEFAULT, ...)` for **ElleKit / Cydia Substrate** (`Backend::Substrate`) when `SX_IOS_USE_SUBSTRATE == 1` (note: Substrate/ElleKit cannot disable or unhook at runtime, so `Disable()` returns `Status::Unsupported`).
-> - **Unity 2018 – Unity 6 (6000+):** Pure native address hooking—independent of Unity version (for IL2CPP `MethodInfo*` ABI bridging, prefer [[SmartRouter & ICallHook|SmartRouter]]).
+> - **Unity 2018 – Unity 6 (6000+):** Pure native address hooking—independent of Unity version (for IL2CPP `MethodInfo*` ABI bridging, prefer [SmartRouter](SmartRouter%20&%20ICallHook.md)).
 > - **Compile-Time Toggle:** Controlled by `SX_ENABLE_HOOKS` (default `1`). When `0`, `ActiveBackend()` returns `Backend::None`, `MaxHooks()` returns `0`, and mutating calls return `Status::Unsupported`.
 
 ---
@@ -104,7 +106,7 @@ struct Telemetry {
 | `size_t MaxHooks() noexcept` | Returns hardware comparator limit on Non-JB iOS (typically `6`, queried via `titanox::MaxHooks()`), `0` if hooks disabled, or `SIZE_MAX` on unlimited inline backends. |
 | `size_t ActiveHookCount() noexcept` | Count of currently enabled, non-removing hooks tracked in the registry. |
 | `Telemetry GetTelemetry() noexcept` | Returns active hook counts plus live Titanox Mach exception diagnostics on Non-JB iOS (`exceptionsHandled`, `strayBreakpoints`, `foreignBreakpoints`, `handlerBusyMs`). |
-| `Status Init()` | Initializes the hooking backend (e.g., `MH_Initialize`) and registers `Sx::Hook::Shutdown` with [[CacheRegistry]]. Also called automatically on first `Install()`. |
+| `Status Init()` | Initializes the hooking backend (e.g., `MH_Initialize`) and registers `Sx::Hook::Shutdown` with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md). Also called automatically on first `Install()`. |
 | `void Shutdown()` | Drains quiescence across all per-hook slots + `GlobalQuiescenceSlot()`, removes all hooks, and uninitializes the backend. |
 | `Status Install(std::string_view name, void* target, void* detour, void** originalOut = nullptr, EngineHint engine = EngineHint::Auto)` | Installs and enables a named hook on `target`. Rejects duplicate names OR duplicate target addresses with `Status::AlreadyHooked`. |
 | `Status Install(std::string_view name, void* target, void* detour, EngineHint engine)` | Convenience overload when `originalOut` is not needed. |
@@ -142,7 +144,7 @@ Move-only RAII typed hook wrapper.
 | `Status GetStatus() const noexcept` | Returns last `InstallHook` status. |
 | `std::string_view Name() const noexcept` / `void* Target() const noexcept` | Hook metadata. |
 | `void* OriginalPtr() const noexcept` / `FnPtr OriginalFn() const noexcept` | Atomic load of raw or typed trampoline pointer. |
-| `QuiescenceGuard EnterQuiescence() const noexcept` | Creates an RAII [[Quiescence\|QuiescenceGuard]] for this hook's `QuiescenceSlot` (place at top of your detour!). |
+| `QuiescenceGuard EnterQuiescence() const noexcept` | Creates an RAII [QuiescenceGuard](Quiescence.md) for this hook's `QuiescenceSlot` (place at top of your detour!). |
 | `QuiescenceSlot* GetQuiescenceSlot() const noexcept` | Raw pointer to the hook's `QuiescenceSlot`. |
 
 ---
@@ -194,20 +196,23 @@ void LogHookDiagnostics() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Call `OriginalFn()` Directly on Non-JB iOS!
+> [!WARNING]
+> **Never Call `OriginalFn()` Directly on Non-JB iOS!**
 > On Non-JB iOS (Titanox), `OriginalFn()` points directly to `target` without a trampoline. Calling `g_hook.OriginalFn()(args...)` bypasses `Detail::ArmOriginalCall(target_)` and causes **infinite recursion** back into your detour! Always call `g_hook.Original(args...)` instead.
 
-> [!caution] Always Place `auto q = g_hook.EnterQuiescence();` at the Top of Manual `ScopedHook` Detours
-> `Hook::Remove()` and `Hook::Shutdown()` can only wait for detours that enter their `QuiescenceSlot`. If you use [[HookHub]] or [[SmartRouter & ICallHook|SmartRouter]] typed callbacks, `QuiescenceGuard` is entered automatically for you; when writing raw `ScopedHook` detours, always add `auto q = g_hook.EnterQuiescence();` as the first line.
+> [!CAUTION]
+> **Always Place `auto q = g_hook.EnterQuiescence();` at the Top of Manual `ScopedHook` Detours**
+> `Hook::Remove()` and `Hook::Shutdown()` can only wait for detours that enter their `QuiescenceSlot`. If you use [HookHub](HookHub.md) or [SmartRouter](SmartRouter%20&%20ICallHook.md) typed callbacks, `QuiescenceGuard` is entered automatically for you; when writing raw `ScopedHook` detours, always add `auto q = g_hook.EnterQuiescence();` as the first line.
 
-> [!tip] Prefer `SmartRouter` or `HookHub` Over Raw `ScopedHook` for Managed IL2CPP Methods
-> `Sx::Hook::Install` rejects hooking the same `target` twice (`Status::AlreadyHooked`) and does not automatically check for 0-slot `ICall`/`VTable` tiers. Use [[SmartRouter & ICallHook|SmartRouter]] for managed methods and [[HookHub]] whenever multiple features need to share one hook target.
+> [!TIP]
+> **Prefer `SmartRouter` or `HookHub` Over Raw `ScopedHook` for Managed IL2CPP Methods**
+> `Sx::Hook::Install` rejects hooking the same `target` twice (`Status::AlreadyHooked`) and does not automatically check for 0-slot `ICall`/`VTable` tiers. Use [SmartRouter](SmartRouter%20&%20ICallHook.md) for managed methods and [HookHub](HookHub.md) whenever multiple features need to share one hook target.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Hooking & Memory MOC]]
-- **Higher-Level Abstractions:** [[SmartRouter & ICallHook]] · [[HookHub]] · [[VTableHook]]
-- **Safety & Internals:** [[Quiescence]] · [[Titanox Non-JB iOS]] · [[CacheRegistry]] · [[Platform & ABI]]
-- **Strategy & Recipes:** [[Non-JB iOS 6-Hook Budget Strategy]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
+- **Layer MOC:** [_Hooking & Memory MOC](_Hooking%20&%20Memory%20MOC.md)
+- **Higher-Level Abstractions:** [SmartRouter & ICallHook](SmartRouter%20&%20ICallHook.md) · [HookHub](HookHub.md) · [VTableHook](VTableHook.md)
+- **Safety & Internals:** [Quiescence](Quiescence.md) · [Titanox Non-JB iOS](Titanox%20Non-JB%20iOS.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md)
+- **Strategy & Recipes:** [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)

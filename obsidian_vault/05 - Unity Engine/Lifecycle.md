@@ -26,15 +26,17 @@ platforms:
 
 # `Sx::Unity::Lifecycle` (Zero-HW-Slot Frame & Scene Engine)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::Unity::Lifecycle` attaches your C++20 mod cleanly to Unity's main-thread frame loop, physics step (`FixedUpdate`), post-animation step (`LateUpdate`), pre-render event (`BeforeRender`), and scene load/unload notifications—**without spending a single hardware breakpoint or inline code patch**. Every tick automatically records the Unity main thread via `Sx::Dispatcher::AttachMainThread()`, drains queued cross-thread tasks via `Sx::Dispatcher::Tick(dispatchBudgetPerFrame)`, and invokes your registered callbacks safely.
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
-> - **Zero Hardware Breakpoint Slots on Non-JB iOS (Titanox):** `Start()` uses a **3-tier zero-HW-slot attach cascade** powered by [[VTableHook]] and [[Action Func & ManagedCallback|ManagedCallback]]. It burns **0 of your 6 ARM64 hardware breakpoints** on sideloaded/jailed iOS and works even when `SX_ENABLE_HOOKS=0` (because `VTableHook.cpp` lives inside `SxIL2CPP_Core`!).
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
+> - **Zero Hardware Breakpoint Slots on Non-JB iOS (Titanox):** `Start()` uses a **3-tier zero-HW-slot attach cascade** powered by [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md) and [ManagedCallback](../04%20-%20System%20Types/Action%20Func%20&%20ManagedCallback.md). It burns **0 of your 6 ARM64 hardware breakpoints** on sideloaded/jailed iOS and works even when `SX_ENABLE_HOOKS=0` (because `VTableHook.cpp` lives inside `SxIL2CPP_Core`!).
 > - **Unity 2018 – Unity 6 (6000+):**
 >   - Automatically detects pre-2021.2 IL2CPP static-method dummy `this` ABI (`Sx::Layout().staticMethodHasDummyThis`) and selects the matching detour signature (`DetourExecuteTasksDummyThis` vs. `DetourExecuteTasksModern`, and likewise for `SceneManager.Internal_SceneLoaded` / `Internal_SceneUnloaded`).
 >   - `Scene` value-type parameter size is verified via `il2cpp_class_value_size` before attaching scene hooks.
->   - Lazy Tier 1B `PlayerLoop` probes `UnityEngine.LowLevel.PlayerLoop` (Unity 2019.3–6000+) and automatically falls back to `UnityEngine.Experimental.LowLevel.PlayerLoop` (Unity 2018–2019.2), using dynamic field offsets and [[GcHandle & WriteBarrier|Sx::GcWriteField]] write barriers when resizing `subSystemList`.
+>   - Lazy Tier 1B `PlayerLoop` probes `UnityEngine.LowLevel.PlayerLoop` (Unity 2019.3–6000+) and automatically falls back to `UnityEngine.Experimental.LowLevel.PlayerLoop` (Unity 2018–2019.2), using dynamic field offsets and [Sx::GcWriteField](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) write barriers when resizing `subSystemList`.
 > - **Android Non-Root & BlueStacks:** Pure writable-heap `MethodInfo` / managed delegate hooks—zero `.text` code patching, zero SELinux `execmem` friction, zero root required.
 > - **Zero `<functional>` Header Bloat:** Lambda overloads (`OnFrame([](float dt){...})`, `OnSceneLoaded([](std::string_view name){...})`) use custom type-erased thunks without pulling in `<functional>`.
 
@@ -56,7 +58,8 @@ flowchart TD
     SUB["User calls OnFixedUpdate() or OnLateUpdate()"] --> T1B["Lazy Tier 1B: Mutate UnityEngine.LowLevel.PlayerLoop (FixedUpdate / PreLateUpdate)"]
 ```
 
-> [!important] Why Tier 1B (`PlayerLoop`) Is Strictly Lazy
+> [!IMPORTANT]
+> **Why Tier 1B (`PlayerLoop`) Is Strictly Lazy**
 > `Start()` **never** touches `UnityEngine.LowLevel.PlayerLoop` on its own. Some games or anti-cheats inspect `PlayerLoop` during boot, or override it once during scene initialization. `Lifecycle` only injects into `PlayerLoop` if you explicitly subscribe to `OnFixedUpdate` or `OnLateUpdate` (and removes its injected `PlayerLoopSystem` entry cleanly on `Stop()`, tombstoning the `ManagedCallback` *after* removal).
 
 ---
@@ -108,7 +111,7 @@ Move-only RAII subscription handle. Destroying or calling `Reset()` unsubscribes
 
 | Signature | Description |
 | --- | --- |
-| `AttachMode Start(const LifecycleOptions& opts = {})` | Attaches via Tier 1A → Tier 1C → `Manual` cascade, registers `Stop()` with [[CacheRegistry]], optionally hooks `SceneManager.Internal_SceneLoaded`/`Internal_SceneUnloaded`, and runs lazy attachments for any pre-registered `FixedUpdate`/`LateUpdate`/`BeforeRender` subscribers. Idempotent if already running. |
+| `AttachMode Start(const LifecycleOptions& opts = {})` | Attaches via Tier 1A → Tier 1C → `Manual` cascade, registers `Stop()` with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), optionally hooks `SceneManager.Internal_SceneLoaded`/`Internal_SceneUnloaded`, and runs lazy attachments for any pre-registered `FixedUpdate`/`LateUpdate`/`BeforeRender` subscribers. Idempotent if already running. |
 | `void Stop() noexcept` | Marks stopped, restores all `VTableHook`s, removes any lazy `PlayerLoop` entries, unsubscribes `Application.onBeforeRender`, and clears cached `MethodInfo*` pointers. |
 | `bool IsRunning() noexcept` | Returns whether lifecycle dispatching is currently active. |
 | `AttachMode ActiveMode() noexcept` | Returns the active `AttachMode`. |
@@ -181,21 +184,24 @@ struct ModRuntime {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Always Store the Returned `LifecycleToken`!
+> [!WARNING]
+> **Always Store the Returned `LifecycleToken`!**
 > `LifecycleToken` is `[[nodiscard]]` and **unsubscribes in its destructor**. Writing `Lifecycle::OnFrame([]{ ... });` without storing the token subscribes and immediately unsubscribes on the semicolon!
 
-> [!tip] Capture Camera Matrices in `OnLateUpdate` (or `OnBeforeRender`) for Zero ESP Jitter
+> [!TIP]
+> **Capture Camera Matrices in `OnLateUpdate` (or `OnBeforeRender`) for Zero ESP Jitter**
 > `OnFrame` fires inside `UnitySynchronizationContext.ExecuteTasks()`, which runs before `MonoBehaviour.LateUpdate` camera follow scripts finish moving the camera. If your ESP boxes lag 1 frame behind fast camera rotation, capture `Camera::CaptureProjection()` inside `OnLateUpdate` or `OnBeforeRender`.
 
-> [!note] Safe Self-Unsubscription & Exception Isolation
+> [!NOTE]
+> **Safe Self-Unsubscription & Exception Isolation**
 > Destroying a `LifecycleToken` from inside its own callback is explicitly supported and deadlock-free (`subMutex` is never held while callbacks run). Any C++ exception thrown by a subscriber is caught and logged so one faulty listener never crashes the game's frame loop.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Core Threading & Dispatch:** [[UnityDispatcher]] · [[Threading & Main-Thread Dispatch]] · [[CacheRegistry]] · [[RuntimeLayout]] · [[GcHandle & WriteBarrier]]
-- **Zero-Slot Mechanisms Used Internally:** [[VTableHook]] · [[Action Func & ManagedCallback]] · [[Event]] · [[Non-JB iOS 6-Hook Budget Strategy]]
-- **Consumers Built on Lifecycle:** [[Coroutines]] · [[TripleSnapshot & ObjectCache]] · [[Screen & CameraProjection]] · [[Watch & FieldWatcher]]
-- **Recipes:** [[Recipe - ESP & Aimbot Snapshot Pipeline]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Core Threading & Dispatch:** [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) · [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md)
+- **Zero-Slot Mechanisms Used Internally:** [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md) · [Action Func & ManagedCallback](../04%20-%20System%20Types/Action%20Func%20&%20ManagedCallback.md) · [Event](../03%20-%20API%20&%20Reflection/Event.md) · [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md)
+- **Consumers Built on Lifecycle:** [Coroutines](Coroutines.md) · [TripleSnapshot & ObjectCache](TripleSnapshot%20&%20ObjectCache.md) · [Screen & CameraProjection](Screen%20&%20CameraProjection.md) · [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md)
+- **Recipes:** [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)

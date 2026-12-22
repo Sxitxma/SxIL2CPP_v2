@@ -30,7 +30,7 @@ Understanding the boundary between **non-owning handles** and **GC-tracked roots
 
 ## 1. The `Sx::ManagedHandle` Invariant
 
-Defined in `include/SxIL2CPP/Core/Types.hpp` (see [[Types & Handles]]):
+Defined in `include/SxIL2CPP/Core/Types.hpp` (see [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)):
 
 ```cpp
 struct ManagedHandleTag {
@@ -72,14 +72,15 @@ flowchart LR
 
 | Scenario | Recommended Type | Prevents GC? | Prevents Move? | Reference |
 |---|---|---|---|---|
-| Local variable during one frame / hook | `ManagedHandle` (`Sx::Object`, `Sx::String`, `Sx::Mirror`) | Stack-scanned only | No | [[Types & Handles]] |
-| Long-lived non-Unity managed object (`List`, `String`, `Delegate`) | `Sx::GcRoot<T>` | **Yes** (strong root) | No | [[GcHandle & WriteBarrier]] |
-| Passing buffer pointer to native API / long-lived raw element span | `Sx::GcPinned<T>` | **Yes** | **Yes** | [[GcHandle & WriteBarrier]] |
-| Caching non-Unity objects without extending lifetime | `Sx::GcWeakRef<T>` | No (promotes via `Lock()`) | No | [[GcHandle & WriteBarrier]] |
-| Caching `UnityEngine.Object` (`GameObject`, `Component`, `Player`) | `Sx::Unity::UnityObjectPtr<T>` or `UnityObjectCache<T>` | No (checks GC **and** `m_CachedPtr`) | No | [[UnityObject & UnityObjectPtr]], [[TripleSnapshot & ObjectCache]] |
+| Local variable during one frame / hook | `ManagedHandle` (`Sx::Object`, `Sx::String`, `Sx::Mirror`) | Stack-scanned only | No | [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md) |
+| Long-lived non-Unity managed object (`List`, `String`, `Delegate`) | `Sx::GcRoot<T>` | **Yes** (strong root) | No | [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) |
+| Passing buffer pointer to native API / long-lived raw element span | `Sx::GcPinned<T>` | **Yes** | **Yes** | [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) |
+| Caching non-Unity objects without extending lifetime | `Sx::GcWeakRef<T>` | No (promotes via `Lock()`) | No | [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) |
+| Caching `UnityEngine.Object` (`GameObject`, `Component`, `Player`) | `Sx::Unity::UnityObjectPtr<T>` or `UnityObjectCache<T>` | No (checks GC **and** `m_CachedPtr`) | No | [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md), [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) |
 
-> [!warning] Never Store Strong `GcRoot` Handles to Scene `UnityEngine.Object`s
-> Unity destroys native C++ engine objects on scene transitions by zeroing `m_CachedPtr` while leaving the managed shell alive until GC runs. Holding a strong `GcRoot` on a destroyed `Component` leaks the managed wrapper and tricks naive null checks. Always use [[UnityObject & UnityObjectPtr|UnityObjectPtr<T>]] or [[TripleSnapshot & ObjectCache|UnityObjectCache<T>]] for Unity objects!
+> [!WARNING]
+> **Never Store Strong `GcRoot` Handles to Scene `UnityEngine.Object`s**
+> Unity destroys native C++ engine objects on scene transitions by zeroing `m_CachedPtr` while leaving the managed shell alive until GC runs. Holding a strong `GcRoot` on a destroyed `Component` leaks the managed wrapper and tricks naive null checks. Always use [`UnityObjectPtr<T>`](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md) or [`UnityObjectCache<T>`](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) for Unity objects!
 
 ---
 
@@ -91,7 +92,7 @@ If a method takes **two or more** string arguments:
 1. Allocating the second `Il2CppString*` can trigger an incremental GC cycle.
 2. Without rooting, the first temporary `Il2CppString*` could be collected before the target method even starts!
 
-`Sx::Detail::MarshalScope<N>` (see [[Marshal]]) solves this automatically:
+`Sx::Detail::MarshalScope<N>` (see [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md)) solves this automatically:
 - At compile time, `BoundMethod` counts string-like parameters via a fold expression (`kStrCount`).
 - When `kStrCount == 0`, `MarshalScope<0>` is a **zero-overhead empty struct**.
 - When `kStrCount > 0`, `MarshalScope<kStrCount>` stores a fixed stack `std::array<GcRoot<Il2CppString>, kStrCount>`, keeping every temporary string rooted for the exact duration of the call and releasing all handles automatically on return.
@@ -105,12 +106,12 @@ Unity's **Incremental Garbage Collector** tracks pointers from already-marked (b
 If you overwrite a reference-type field inside a managed object using raw pointer assignment (`*(void**)(obj + offset) = newString;`), the incremental GC can miss the new edge, collect `newString` while `obj` still points to it, and crash several seconds later with heap corruption.
 
 Always route reference-field writes through:
-- **`Sx::GcWriteField(obj, fieldSlot, value)`** (see [[GcHandle & WriteBarrier]]), which invokes `il2cpp_gc_wbarrier_set_field` whenever exported (and safely falls back to `*fieldSlot = value`).
+- **`Sx::GcWriteField(obj, fieldSlot, value)`** (see [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md)), which invokes `il2cpp_gc_wbarrier_set_field` whenever exported (and safely falls back to `*fieldSlot = value`).
 - Or higher-level APIs that automatically call `GcWriteField` for every reference / pointer / `ManagedHandle` / string write:
-  - `Sx::BoundField<T>::Set(...)` ([[Bindings & BindingSet]])
-  - `Sx::Field::Set(...)` ([[Field]])
-  - `SX_MIRROR_FIELD` setters ([[Mirror]])
-  - `Sx::Array<T>::Set(...)` & `Sx::List<T>` mutations ([[Array & ByteArray]], [[List]])
+  - `Sx::BoundField<T>::Set(...)` ([Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md))
+  - `Sx::Field::Set(...)` ([Field](../03%20-%20API%20&%20Reflection/Field.md))
+  - `SX_MIRROR_FIELD` setters ([Mirror](../03%20-%20API%20&%20Reflection/Mirror.md))
+  - `Sx::Array<T>::Set(...)` & `Sx::List<T>` mutations ([Array & ByteArray](../04%20-%20System%20Types/Array%20&%20ByteArray.md), [List](../04%20-%20System%20Types/List.md))
 
 ```cpp
 // Safe reference field write:
@@ -134,21 +135,22 @@ When iterating a `Sx::List<T>` or `Sx::Array<T>` in a tight loop, a concurrent G
 
 ## 6. Shutdown Ordering & Avoiding Dangling `GcHandleFree`
 
-During `Sx::Shutdown()` (see [[Initializer]] and [[CacheRegistry]]):
+During `Sx::Shutdown()` (see [Initializer](../02%20-%20Platform%20&%20Core/Initializer.md) and [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)):
 1. `Sx::Dispatcher::Shutdown()` unblocks pending `RunSync` callers.
 2. `Sx::RunShutdownHooks()` runs all registered teardown hooks in **LIFO order** **while `Sx::IsInitialized()` is still `true`**.
 3. Only *after* shutdown hooks finish does `Shutdown()` clear `g_initialized`, `RuntimeLayout`, and `Exports`.
 
 This guarantees that subsystems and user caches storing `GcRoot<T>`, `GcPinned<T>`, or `GcWeakRef<T>` can release their GC handles cleanly via `il2cpp_gchandle_free` before the runtime export table is wiped.
 
-> [!tip] Best Practice for Global `GcRoot` / `GcWeakRef` Objects
-> Register a cleanup callback with `Sx::RegisterShutdownHook` ([[CacheRegistry]]) to call `.Reset()` on any global or static `GcRoot`/`GcPinned`/`GcWeakRef` containers so they release cleanly on `Sx::Shutdown()` rather than waiting for DLL unload after IL2CPP has already torn down.
+> [!TIP]
+> **Best Practice for Global `GcRoot` / `GcWeakRef` Objects**
+> Register a cleanup callback with `Sx::RegisterShutdownHook` ([CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)) to call `.Reset()` on any global or static `GcRoot`/`GcPinned`/`GcWeakRef` containers so they release cleanly on `Sx::Shutdown()` rather than waiting for DLL unload after IL2CPP has already torn down.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Core Types & Lifetimes:** [[Types & Handles]] · [[GcHandle & WriteBarrier]] · [[Marshal]] · [[CacheRegistry]] · [[Initializer]]
-- **Managed Wrappers:** [[Object]] · [[String & SmallCStr]] · [[Array & ByteArray]] · [[List]] · [[Mirror]]
-- **Unity Object Lifetimes:** [[UnityObject & UnityObjectPtr]] · [[TripleSnapshot & ObjectCache]]
-- **Related Concepts:** [[C-Sharp Style Ergonomics]] · [[Threading & Main-Thread Dispatch]]
+- **Core Types & Lifetimes:** [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Initializer](../02%20-%20Platform%20&%20Core/Initializer.md)
+- **Managed Wrappers:** [Object](../03%20-%20API%20&%20Reflection/Object.md) · [String & SmallCStr](../04%20-%20System%20Types/String%20&%20SmallCStr.md) · [Array & ByteArray](../04%20-%20System%20Types/Array%20&%20ByteArray.md) · [List](../04%20-%20System%20Types/List.md) · [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md)
+- **Unity Object Lifetimes:** [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md) · [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md)
+- **Related Concepts:** [C-Sharp Style Ergonomics](C-Sharp%20Style%20Ergonomics.md) · [Threading & Main-Thread Dispatch](Threading%20&%20Main-Thread%20Dispatch.md)

@@ -29,7 +29,8 @@ IL2CPP requires every OS thread that calls into its VM APIs (`il2cpp_class_*`, `
 
 `Sx::ThreadGuard` is a non-copyable, non-movable **RAII scope guard** that attaches the current thread *only* if `il2cpp_thread_current()` returns `nullptr`, and detaches it on destruction *only* if this guard performed the attach **and** `Sx::IsInitialized()` is still `true`.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/ThreadGuard.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
@@ -74,7 +75,7 @@ public:
 ```
 
 - Returns `true` if `Sx::IsInitialized()` is `true` and `il2cpp_thread_current() != nullptr`.
-- Used directly by `SX_CHECK_THREAD_ATTACHED()` in [[DebugChecks]].
+- Used directly by `SX_CHECK_THREAD_ATTACHED()` in [DebugChecks](DebugChecks.md).
 
 ---
 
@@ -109,16 +110,18 @@ void SpawnAsyncMetadataWorker() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Attach the Graphics/Render Thread Repeatedly Inside `Present`
-> Attaching and detaching a thread every frame inside DX11/Vulkan/Metal `Present` acquires BDWGC global locks and causes micro-stutters or Stop-The-World deadlocks. Keep the render thread **100% IL2CPP-free** by reading snapshots from [[TripleSnapshot & ObjectCache|TripleSnapshot<T>]] instead!
+> [!WARNING]
+> **Never Attach the Graphics/Render Thread Repeatedly Inside `Present`**
+> Attaching and detaching a thread every frame inside DX11/Vulkan/Metal `Present` acquires BDWGC global locks and causes micro-stutters or Stop-The-World deadlocks. Keep the render thread **100% IL2CPP-free** by reading snapshots from [`TripleSnapshot<T>`](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) instead!
 
-> [!warning] `ThreadGuard` Does NOT Make Unity Main-Thread APIs Safe on Background Threads
-> Attaching a thread makes **IL2CPP** calls safe, **not** Unity native-engine calls (`Camera::Main`, `Transform::Position`, `GameObject::Find`). Always dispatch Unity engine calls to the main thread via [[UnityDispatcher|Sx::Dispatcher::Post / RunSync]].
+> [!WARNING]
+> **`ThreadGuard` Does NOT Make Unity Main-Thread APIs Safe on Background Threads**
+> Attaching a thread makes **IL2CPP** calls safe, **not** Unity native-engine calls (`Camera::Main`, `Transform::Position`, `GameObject::Find`). Always dispatch Unity engine calls to the main thread via [Sx::Dispatcher::Post / RunSync](UnityDispatcher.md).
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Types & Handles]] · [[Exports]] · [[Initializer]]
-- **Used With:** [[DebugChecks]] (`SX_CHECK_THREAD_ATTACHED`) · [[UnityDispatcher]] · [[Lifecycle]] · [[DevBridge]]
-- **Concepts:** [[Threading & Main-Thread Dispatch]] · [[ManagedHandle & GC Safety]]
+- **Built On:** [Types & Handles](Types%20&%20Handles.md) · [Exports](Exports.md) · [Initializer](Initializer.md)
+- **Used With:** [DebugChecks](DebugChecks.md) (`SX_CHECK_THREAD_ATTACHED`) · [UnityDispatcher](UnityDispatcher.md) · [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md)
+- **Concepts:** [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md) · [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)

@@ -17,15 +17,17 @@ platforms: [windows, linux, android, ios]
 
 # TypeMap (`ToIl2CppClass<T>` & `TypeMapTraits<T>`)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `TypeMap.hpp` is the compile-time-to-runtime type bridge of `SxIL2CPP_v2`. Given any C++ primitive, raw pointer, managed BCL handle, generic collection (`Array<T>`, `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`), Unity object handle, Unity math struct, modern .NET value type (`DateTime`, `Guid`, `Decimal`, `ValueTuple`, `NativeArray`, `Task`, `AsyncOperation`), or user-defined type, `Sx::ToIl2CppClass<T>()` resolves its exact runtime `Sx::Class` (`Il2CppClass*`).
 >
 > It powers automatic generic inflation (`List<T>::New`, `Dictionary<K,V>::New`, `HashSet<T>::New`), `Array<T>::New`, `ManagedArg<Sx::Object>` automatic boxing (`Sx::Object::Box`), and `ManagedCallback::CreateAction<Args...>` / `CreateFunc<Ret, Args...>` / `CreateUnityAction<Args...>` delegate class inflation!
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
-> - **Zero allocations on built-in primitive/well-known mappings**: Primitives and core BCL types resolve directly through `Sx::Class::WellKnown::*()` (cached inside [[Class]]).
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
+> - **Zero allocations on built-in primitive/well-known mappings**: Primitives and core BCL types resolve directly through `Sx::Class::WellKnown::*()` (cached inside [Class](../03%20-%20API%20&%20Reflection/Class.md)).
 > - **Pointer-preservation rule**: Raw pointers (`void*`, `int32_t*`, `MyStruct*`) map to **`System.IntPtr`**, NOT to their stripped pointee type (`Void`/`Int32`). Only the 4 well-known VM pointer types (`Il2CppString*`, `Il2CppObject*`, `Il2CppArray*`, `Il2CppException*`) map directly to their managed class.
 > - **Platform-width aware**: `char` checks `std::is_signed_v<char>` (`SByte` vs `Byte`); `long` / `unsigned long` checks `sizeof(long) == 8` (`Int64`/`UInt64` on LP64 Linux/macOS/Android64/iOS vs `Int32`/`UInt32` on LLP64 Windows).
 > - **Recursive generic inflation**: Nested generic types like `Dictionary<String, List<Array<uint8_t>>>` recursively resolve inner element classes and invoke `Class::Inflate()` / `il2cpp_array_class_get`.
@@ -113,8 +115,8 @@ When `Clean` does not match the hard-coded branches above, `ToIl2CppClass<T>()` 
 
 | Header | Specialized Types |
 |---|---|
-| [[HashSet Queue Stack\|Collections.hpp]] | `HashSet<T>`, `Queue<T>`, `Stack<T>` (searches `mscorlib`, `System.Core.dll`, `System.dll`, `System.Collections.dll`, `netstandard.dll`, then all images) |
-| [[ModernTypes\|ModernTypes.hpp]] | `DateTime`, `TimeSpan`, `Guid`, `Decimal`, `ValueTuple<>`, `ValueTuple<Ts...>` (1..7 + recursive ``ValueTuple`8``), `NativeArray<T>`, `AsyncOperation`, `Task<void>`, `Task<T>` |
+| [Collections.hpp](HashSet%20Queue%20Stack.md) | `HashSet<T>`, `Queue<T>`, `Stack<T>` (searches `mscorlib`, `System.Core.dll`, `System.dll`, `System.Collections.dll`, `netstandard.dll`, then all images) |
+| [ModernTypes.hpp](ModernTypes.md) | `DateTime`, `TimeSpan`, `Guid`, `Decimal`, `ValueTuple<>`, `ValueTuple<Ts...>` (1..7 + recursive ``ValueTuple`8``), `NativeArray<T>`, `AsyncOperation`, `Task<void>`, `Task<T>` |
 
 ---
 
@@ -194,18 +196,20 @@ Sx::Class vecArrCls = Sx::ToIl2CppClass<Sx::Array<Sx::System::Vector3>>();
 
 ---
 
-> [!warning] Pitfalls & IL2CPP AOT Generic Stripping
+> [!WARNING]
+> **Pitfalls & IL2CPP AOT Generic Stripping**
 > - **AOT generic inflation limits**: IL2CPP compiles generic instantiations Ahead-Of-Time. `ToIl2CppClass<List<MyStruct>>()` calls `Class::Inflate()`, which succeeds only if the target value-type instantiation exists in the game binary (or shares reference-type codegen — **reference-type generics** like `List<Il2CppObject*>`, `Dictionary<String, ByteArray>`, or `Action<String>` almost always inflate cleanly because IL2CPP shares `__Il2CppFullySharedGenericType` / reference codegen). Always check `.Valid()` on returned classes and handles!
 > - **Avoid resolving before `Sx::Init()`**: `ToIl2CppClass<T>()` relies on `Sx::GetExports()` and `Sx::Image::Corlib()` / `UnityCore()`. Calling it before `Sx::Init()` returns an invalid `Sx::Class{}`.
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > `Sx::Class::WellKnown::*()` caches core classes after first lookup, whereas `Class::Inflate()` and `Sx::Image::GetClass()` perform runtime queries. Cache frequently reused `Sx::Class` results (or use `ListMethodCache` / `DictMethodCache`, which already cache resolved `MethodInfo*` pointers lock-free per `Il2CppClass*`).
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Direct Consumers in System Layer**: [[ManagedArg]], [[Array & ByteArray]], [[List]], [[Dictionary]], [[HashSet Queue Stack]], [[Action Func & ManagedCallback]], [[ModernTypes]], [[Math Suite]]
-- **Core & API Foundations**: [[Class]], [[Image]], [[Object]], [[Exports]], [[Types & Handles]], [[UnityObject & UnityObjectPtr]]
-- **Concepts**: [[C-Sharp Style Ergonomics]], [[ManagedHandle & GC Safety]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Direct Consumers in System Layer**: [ManagedArg](ManagedArg.md), [Array & ByteArray](Array%20&%20ByteArray.md), [List](List.md), [Dictionary](Dictionary.md), [HashSet Queue Stack](HashSet%20Queue%20Stack.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md), [ModernTypes](ModernTypes.md), [Math Suite](Math%20Suite.md)
+- **Core & API Foundations**: [Class](../03%20-%20API%20&%20Reflection/Class.md), [Image](../03%20-%20API%20&%20Reflection/Image.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [Exports](../02%20-%20Platform%20&%20Core/Exports.md), [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md), [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md)
+- **Concepts**: [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md), [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)

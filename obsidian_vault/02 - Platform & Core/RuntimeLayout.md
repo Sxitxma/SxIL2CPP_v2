@@ -34,7 +34,8 @@ IL2CPP binary layouts change substantially across Unity 2018–2020 (Mono BCL, d
 - **Tier 2 (`LayoutSource::Structural`)**: Pure **type-signature & declaration-order probing** (survives 100%-obfuscated corlib field names!).
 - **Tier 3 (`LayoutSource::Fallback`)**: Architecture-verified (`32-bit`/`64-bit`) safe defaults.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/RuntimeLayout.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
@@ -137,16 +138,18 @@ void PrintRuntimeDiagnostics() {
 
 ## Pitfalls & Best Practices
 
-> [!tip] Never Hardcode `0x10`, `0x18`, or `m_CachedPtr` Offsets
+> [!TIP]
+> **Never Hardcode `0x10`, `0x18`, or `m_CachedPtr` Offsets**
 > Offsets differ between 32-bit ARM (`armeabi-v7a`) and 64-bit (`arm64-v8a`/`x64`), and between Unity 2019, 2022, and Unity 6. Always read `Sx::Layout().objectHeaderSize`, `Sx::Layout().unityObject.cachedPtr`, `Sx::Layout().list.items`, etc.
 
-> [!note] Static Method Direct Calls Are Automatically Adapted
-> [[Bindings & BindingSet|BoundMethod::CallDirectStatic]] and [[Method|Method::Invoke]] consult `Sx::Layout().staticMethodHasDummyThis` automatically so your code stays identical across Unity 2018 through Unity 6.
+> [!NOTE]
+> **Static Method Direct Calls Are Automatically Adapted**
+> [BoundMethod::CallDirectStatic](Bindings%20&%20BindingSet.md) and [Method::Invoke](../03%20-%20API%20&%20Reflection/Method.md) consult `Sx::Layout().staticMethodHasDummyThis` automatically so your code stays identical across Unity 2018 through Unity 6.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Exports]] · [[SafeMem]] · [[Types & Handles]] · [[Log]]
-- **Consumers:** [[Initializer]] · [[Bindings & BindingSet]] · [[List]] · [[Dictionary]] · [[Delegate & MulticastDelegate]] · [[Nullable & Span]] · [[UnityObject & UnityObjectPtr]] · [[Engine Facades]] · [[VTableHook]]
-- **Concepts:** [[Obfuscation & Pattern Matching]] · [[Cross-Platform Architecture]]
+- **Built On:** [Exports](Exports.md) · [SafeMem](SafeMem.md) · [Types & Handles](Types%20&%20Handles.md) · [Log](Log.md)
+- **Consumers:** [Initializer](Initializer.md) · [Bindings & BindingSet](Bindings%20&%20BindingSet.md) · [List](../04%20-%20System%20Types/List.md) · [Dictionary](../04%20-%20System%20Types/Dictionary.md) · [Delegate & MulticastDelegate](../04%20-%20System%20Types/Delegate%20&%20MulticastDelegate.md) · [Nullable & Span](../04%20-%20System%20Types/Nullable%20&%20Span.md) · [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md) · [Engine Facades](../05%20-%20Unity%20Engine/Engine%20Facades.md) · [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md)
+- **Concepts:** [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)

@@ -16,7 +16,8 @@ platforms: [windows, linux, android, ios]
 
 # `ManagedArg<T>` — C#-Style Literal & Boxing Adapter
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `ManagedArg<T>` (`Sx::System::ManagedArg<T>`, aliased as `Sx::ManagedArg<T>` in `include.h`) is the silent engine behind `SxIL2CPP_v2`'s C#-style container initializers and heterogeneous `Sx::Object` writes. Whenever you write:
 >
 > ```cpp
@@ -28,7 +29,8 @@ platforms: [windows, linux, android, ios]
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **100% GC-collectible allocations**: String literals use `String::NewTemp(...)`, `u8"..."` literals use `ByteArray::FromUtf8(...)`, nested collections call `Array/List/Dictionary/HashSet/Queue/Stack::New(...)`, and value types call `Sx::Object::Box(ToIl2CppClass<T>(), value)`. **Nothing leaks permanent `GcRoot` handles.**
 > - **Overflow-checked capacities**: Out-of-line `initializer_list` constructors for `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>`, and `Stack<T>` validate `values.size() <= INT32_MAX` via `Detail::CheckedManagedCapacity()` before allocating.
 > - **Safe write barriers**: Populating `Array<T>` uses `Array::Set()` (which routes managed references through `Sx::GcWriteField`), while `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>`, and `Stack<T>` invoke their real managed `Add`/`set_Item`/`Enqueue`/`Push` methods.
@@ -91,7 +93,7 @@ Defines `using Item = ManagedArg<T>;`.
 
 ### 5. `ManagedArg<HashSet<T>>`, `ManagedArg<Queue<T>>`, `ManagedArg<Stack<T>>` (in `Collections.hpp`)
 
-Defined in [[HashSet Queue Stack|`Collections.hpp`]] so sets, queues, and stacks nest seamlessly inside `Dictionary`, `List`, and `Array` literals!
+Defined in [`Collections.hpp`](HashSet%20Queue%20Stack.md) so sets, queues, and stacks nest seamlessly inside `Dictionary`, `List`, and `Array` literals!
 
 | Specialization | `Item` Alias | Constructors | Accessors |
 |---|---|---|---|
@@ -115,7 +117,7 @@ This specialization is the Swiss Army knife for any `System.Object` slot (`List<
 | `std::span<const uint8_t>` | `ByteArray::FromBytes(bytes).AsObject()` (`System.Byte[]`) |
 | `std::initializer_list<std::pair<ManagedArg<String>, ManagedArg<Sx::Object>>>` | Recursively builds `Dictionary<String, Sx::Object>` and upcasts `.AsObject()` |
 | Another `ManagedArg<U>` | Unwraps `other.Get()` and recursively converts to `Sx::Object` |
-| Any value type / struct `T` (primitives, `Vector3`, `DateTime`, `Guid`, `Decimal`, or custom [[TypeMap\|TypeMapTraits]] structs) | Boxes via `Sx::Object::Box(ToIl2CppClass<T>(), value)` |
+| Any value type / struct `T` (primitives, `Vector3`, `DateTime`, `Guid`, `Decimal`, or custom [TypeMapTraits](TypeMap.md) structs) | Boxes via `Sx::Object::Box(ToIl2CppClass<T>(), value)` |
 
 ---
 
@@ -181,20 +183,22 @@ sendWithCallbackMethod.Invoke<void>(netClient, headers, onAck.GetDelegate());
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **`"text"` vs `u8"text"` in `Sx::Object` contexts**: `"text"` (`const char*`) allocates a managed `System.String`, whereas `u8"text"` (`const char8_t*`) allocates a managed `System.Byte[]` (`ByteArray`). Use `u8"..."` whenever a managed API expects `byte[]` inside an `Object` slot!
 > - **Don't forget to include `ManagedArg.hpp` (or `system.h` / `include.h`)**: If you include only `Array.hpp` or `List.hpp` directly without `ManagedArg.hpp`, the `std::initializer_list<ManagedArg<T>>` constructors are declared but defined in `ManagedArg.hpp`. Always include `system.h` or `include.h`.
 > - **Unregistered custom value types**: Passing a custom C++ struct into `ManagedArg<Sx::Object>` calls `ToIl2CppClass<T>()`. If you haven't specialized `TypeMapTraits<T>`, `ToIl2CppClass<T>()` returns an invalid `Sx::Class` and `Object::Box()` yields a null `Sx::Object{}`.
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > Every literal conversion inside `{ ... }` allocates a managed object on the IL2CPP GC heap. For hot per-frame loops (such as ESP rendering or `Update` hooks), prefer reusing a `Sx::String::Intern(...)` handle or caching a `GcRoot`-pinned collection instead of rebuilding `{ ... }` literals every frame.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Powered Containers**: [[String & SmallCStr]], [[Array & ByteArray]], [[List]], [[Dictionary]], [[HashSet Queue Stack]]
-- **Type Resolution & Boxing**: [[TypeMap]], [[Object]], [[Class]]
-- **Delegates & Method Invocation**: [[Action Func & ManagedCallback]], [[Delegate & MulticastDelegate]], [[Marshal]], [[Method]]
-- **Concepts**: [[C-Sharp Style Ergonomics]], [[ManagedHandle & GC Safety]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Powered Containers**: [String & SmallCStr](String%20&%20SmallCStr.md), [Array & ByteArray](Array%20&%20ByteArray.md), [List](List.md), [Dictionary](Dictionary.md), [HashSet Queue Stack](HashSet%20Queue%20Stack.md)
+- **Type Resolution & Boxing**: [TypeMap](TypeMap.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [Class](../03%20-%20API%20&%20Reflection/Class.md)
+- **Delegates & Method Invocation**: [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md), [Delegate & MulticastDelegate](Delegate%20&%20MulticastDelegate.md), [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md), [Method](../03%20-%20API%20&%20Reflection/Method.md)
+- **Concepts**: [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md), [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)

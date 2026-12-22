@@ -29,7 +29,8 @@ Unity's C# scripts communicate with Unity's native C++ engine (`UnityPlayer.dll`
 
 `Core/ICall.hpp` provides thin, zero-overhead wrappers over `il2cpp_resolve_icall`: raw resolution (`ResolveICallRaw`), typed resolution (`ResolveICall<FnPtr>`), and **`Sx::CachedICall<Ret(Args...)>`** — a lock-free, lazily cached callable functor whose hot path is a single atomic pointer load.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/ICall.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
@@ -111,17 +112,19 @@ void ToggleSlowMotion(bool enable) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Watch Out for Unity 6 Marshalled ICall Signatures (`IntPtr _unity_self`)
+> [!WARNING]
+> **Watch Out for Unity 6 Marshalled ICall Signatures (`IntPtr _unity_self`)**
 > In Unity 6 / 6000+, many `*_Injected` instance ICalls changed their first parameter from `Il2CppObject*` (the managed wrapper) to `void*` (the raw native `m_CachedPtr` / `IntPtr _unity_self`)!
-> Check **`Sx::Layout().unity6MarshalledICalls`** ([[RuntimeLayout]]) before calling raw instance `*_Injected` ICalls manually — or prefer the pre-built Unity 2018–6000+ facades in [[Engine Facades]], [[Physics]], [[Rendering & Shaders]], and [[Unity Services]] which handle both ABIs automatically.
+> Check **`Sx::Layout().unity6MarshalledICalls`** ([RuntimeLayout](RuntimeLayout.md)) before calling raw instance `*_Injected` ICalls manually — or prefer the pre-built Unity 2018–6000+ facades in [Engine Facades](../05%20-%20Unity%20Engine/Engine%20Facades.md), [Physics](../05%20-%20Unity%20Engine/Physics.md), [Rendering & Shaders](../05%20-%20Unity%20Engine/Rendering%20&%20Shaders.md), and [Unity Services](../05%20-%20Unity%20Engine/Unity%20Services.md) which handle both ABIs automatically.
 
-> [!tip] Hooking ICalls Costs 0 Hardware Slots on Non-JB iOS!
-> If you want to intercept an Internal Call (rather than just invoke it), use [[SmartRouter & ICallHook|Sx::Hook::ICallHook]] or `SmartRouter::HookMethod` — it patches `MethodInfo::methodPointer` or the icall table with **zero `.text` patches and zero Titanox HW slots**.
+> [!TIP]
+> **Hooking ICalls Costs 0 Hardware Slots on Non-JB iOS!**
+> If you want to intercept an Internal Call (rather than just invoke it), use [Sx::Hook::ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) or `SmartRouter::HookMethod` — it patches `MethodInfo::methodPointer` or the icall table with **zero `.text` patches and zero Titanox HW slots**.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Exports]] · [[Types & Handles]]
-- **Paired With:** [[RuntimeLayout]] (`unity6MarshalledICalls`) · [[SmartRouter & ICallHook]] · [[Engine Facades]] · [[Physics]] · [[Rendering & Shaders]] · [[Unity Services]]
-- **Concepts:** [[Non-JB iOS 6-Hook Budget Strategy]]
+- **Built On:** [Exports](Exports.md) · [Types & Handles](Types%20&%20Handles.md)
+- **Paired With:** [RuntimeLayout](RuntimeLayout.md) (`unity6MarshalledICalls`) · [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) · [Engine Facades](../05%20-%20Unity%20Engine/Engine%20Facades.md) · [Physics](../05%20-%20Unity%20Engine/Physics.md) · [Rendering & Shaders](../05%20-%20Unity%20Engine/Rendering%20&%20Shaders.md) · [Unity Services](../05%20-%20Unity%20Engine/Unity%20Services.md)
+- **Concepts:** [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md)

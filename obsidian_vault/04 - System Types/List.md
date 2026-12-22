@@ -20,18 +20,20 @@ platforms: [windows, linux, android, ios]
 
 # `List<T>` & `PinnedListView<T>`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::System::List<T>` (aliased as `Sx::List<T>` in `include.h`) is a pointer-sized, trivially copyable `ManagedHandle` wrapping ``System.Collections.Generic.List`1<T>``. It combines **fast direct reads** through dynamically probed `RuntimeLayout::list` offsets (`_items`, `_size`, `_version`), **non-torn snapshot iteration** (`AsSpan()`, `begin()`/`end()`), **RAII GC-pinned snapshots** via `Pin()` → `PinnedListView<T>`, C#-style `{...}` initialization, and **lock-free per-class cached managed mutators** (`Add`, `push_back`, `Clear`, `RemoveAt`, `Contains`).
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **ABI**: `static_assert` verified: `sizeof(List<T>) == sizeof(void*)`, `std::is_trivially_copyable_v<List<T>>`, satisfies `Sx::ManagedHandle`.
-> - **Zero hardcoded offsets**: Reads `_items`, `_size`, and `_version` using 3-tier probed `Layout().list` (survives BeeByte/obfuscated corlib field names — see [[RuntimeLayout]]).
+> - **Zero hardcoded offsets**: Reads `_items`, `_size`, and `_version` using 3-tier probed `Layout().list` (survives BeeByte/obfuscated corlib field names — see [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md)).
 > - **Non-torn range-for**: `begin()` captures a single consistent `std::span<T>` (`min(Count(), Items().Length())`) and `end()` returns an `EndSentinel`, so iterating `for (auto& x : list)` never dereferences mismatched `_items`/`_size` pairs if another thread resizes the list.
 > - **RAII GC Pinning (`Pin()`)**: `List<T>::Pin()` allocates a `Sx::GcPinned<Il2CppArray>` handle on the backing `_items` array and returns a move-only `PinnedListView<T>`, keeping the buffer pinned and immune to GC collection/relocation across heavy native work.
 > - **Write Barrier & `_version` Bump**: `Set(index, value)` delegates to `Array<T>::Set()` (routing pointers and `ManagedHandle`s through `Sx::GcWriteField`) AND increments `_version` so managed enumerators observe the mutation cleanly.
-> - **Lock-Free Method Cache**: `Detail::ListMethodCache` (128-slot seqlock-protected open-addressed table keyed by `Il2CppClass*`) caches `Add`, `Clear`, `RemoveAt`, `Contains`, `.ctor()`, and `.ctor(Int32)`, and clears automatically on `Sx::Shutdown()` via `RegisterShutdownHook` (see [[CacheRegistry]]).
+> - **Lock-Free Method Cache**: `Detail::ListMethodCache` (128-slot seqlock-protected open-addressed table keyed by `Il2CppClass*`) caches `Add`, `Clear`, `RemoveAt`, `Contains`, `.ctor()`, and `.ctor(Int32)`, and clears automatically on `Sx::Shutdown()` via `RegisterShutdownHook` (see [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)).
 
 ---
 
@@ -72,7 +74,7 @@ Move-only RAII view holding a `Sx::GcPinned<Il2CppArray>` + `std::span<T>`. Copy
 | Default / Null | `constexpr List() noexcept = default`<br>`constexpr List(std::nullptr_t) noexcept` | Null handle |
 | Raw VM pointer | `constexpr explicit List(Il2CppObject* raw) noexcept` | Non-owning wrap of managed `List<T>` instance |
 | From `Sx::Object` | `constexpr explicit List(Sx::Object obj) noexcept` | Wraps `obj.Raw()` |
-| C#-style braced list | `List(std::initializer_list<ManagedArg<T>> values)` | Defined in [[ManagedArg\|ManagedArg.hpp]]; allocates with exact capacity and invokes `Add()` for each element |
+| C#-style braced list | `List(std::initializer_list<ManagedArg<T>> values)` | Defined in [ManagedArg.hpp](ManagedArg.md); allocates with exact capacity and invokes `Add()` for each element |
 
 #### Handle Access, Storage Inspection & Pinning
 
@@ -160,20 +162,22 @@ auto onTagsUpdated = Sx::ManagedCallback::CreateAction<Sx::List<Sx::String>>(
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **`Pin()` pins the backing array, not future resizes**: If managed code calls `Add()` and triggers a capacity resize while you hold `PinnedListView<T>`, your pinned view safely continues iterating the **pre-resize** array snapshot without UAF, while the `List<T>` moves to a new backing array.
 > - **Don't hold `PinnedListView<T>` indefinitely**: Pinning blocks GC relocation of the backing buffer. Release it (or let it go out of scope) as soon as the scan completes.
 > - **Never assign managed handles via `list[i] = str`**: Use `list.Set(i, str)` so the GC write barrier (`Sx::GcWriteField`) and `_version` bump both execute.
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > `Count()`, `Capacity()`, `Items()`, `AsSpan()`, `At()`, and `begin()`/`end()` read directly from `RuntimeLayout::list` offsets without invoking IL2CPP methods — ideal for high-frequency loops. Only mutators (`Add`, `RemoveAt`, `Clear`) and `Contains` cross into `il2cpp_runtime_invoke`, and their `MethodInfo*` pointers are cached lock-free per `Il2CppClass*`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[Array & ByteArray]], [[Dictionary]], [[HashSet Queue Stack]], [[TypeMap]], [[ManagedArg]], [[Action Func & ManagedCallback]]
-- **Core & GC**: [[GcHandle & WriteBarrier]], [[RuntimeLayout]], [[CacheRegistry]], [[Types & Handles]], [[Marshal]]
-- **API & Unity**: [[Class]], [[Method]], [[Object]], [[TripleSnapshot & ObjectCache]]
-- **Concepts & Recipes**: [[ManagedHandle & GC Safety]], [[C-Sharp Style Ergonomics]], [[Recipe - ESP & Aimbot Snapshot Pipeline]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [Array & ByteArray](Array%20&%20ByteArray.md), [Dictionary](Dictionary.md), [HashSet Queue Stack](HashSet%20Queue%20Stack.md), [TypeMap](TypeMap.md), [ManagedArg](ManagedArg.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Core & GC**: [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md), [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md), [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md), [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md)
+- **API & Unity**: [Class](../03%20-%20API%20&%20Reflection/Class.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md)
+- **Concepts & Recipes**: [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md), [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md), [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md)

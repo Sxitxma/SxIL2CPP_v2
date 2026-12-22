@@ -22,7 +22,7 @@ platforms:
 
 ## Plain-English Overview
 
-`Sx::Assembly` is a minimal, zero-overhead value handle wrapping IL2CPP's `const Il2CppAssembly*`. In the .NET/IL2CPP metadata model, an **Assembly** is the logical deployment unit loaded into a [[Domain]] (such as `Assembly-CSharp`, `mscorlib`, or `UnityEngine.CoreModule`), while its associated [[Image]] holds the actual type definitions table (`Il2CppClass*` array).
+`Sx::Assembly` is a minimal, zero-overhead value handle wrapping IL2CPP's `const Il2CppAssembly*`. In the .NET/IL2CPP metadata model, an **Assembly** is the logical deployment unit loaded into a [Domain](Domain.md) (such as `Assembly-CSharp`, `mscorlib`, or `UnityEngine.CoreModule`), while its associated [Image](Image.md) holds the actual type definitions table (`Il2CppClass*` array).
 
 `Assembly` serves as the lightweight bridge between `Domain::Assemblies()` / `Domain::OpenAssembly(...)` and `Image`: call `GetImage()` to enter the class table or `Name()` to inspect the assembly's name.
 
@@ -42,7 +42,7 @@ platforms:
 | **Wrapped Pointer** | `const Il2CppAssembly*` |
 | **Layout** | `sizeof(Sx::Assembly) == sizeof(void*)`, trivially copyable, `constexpr`-constructible |
 | **Inherits `ManagedHandleTag`?** | **No** — wraps an immortal VM metadata pointer, not a GC heap object |
-| **Thread Safety** | Completely stateless and thread-safe once [[Initializer\|Sx::Init()]] has populated [[Exports]] |
+| **Thread Safety** | Completely stateless and thread-safe once [Sx::Init()](../02%20-%20Platform%20&%20Core/Initializer.md) has populated [Exports](../02%20-%20Platform%20&%20Core/Exports.md) |
 
 ---
 
@@ -63,7 +63,7 @@ platforms:
 
 | Signature | Description |
 | --- | --- |
-| `[[nodiscard]] Image GetImage() const noexcept` | Calls `il2cpp_assembly_get_image(raw_)` via [[Exports]] and returns the owning [[Image]] handle (or an invalid `Image` if `raw_` is null or the export is missing). |
+| `[[nodiscard]] Image GetImage() const noexcept` | Calls `il2cpp_assembly_get_image(raw_)` via [Exports](../02%20-%20Platform%20&%20Core/Exports.md) and returns the owning [Image](Image.md) handle (or an invalid `Image` if `raw_` is null or the export is missing). |
 | `[[nodiscard]] std::string_view Name() const noexcept` | Delegates to `GetImage().Name()`. Returns a non-owning view into IL2CPP's immortal metadata string table (e.g., `"Assembly-CSharp.dll"`), or an empty `std::string_view` if invalid. |
 
 ---
@@ -107,17 +107,19 @@ void InspectOwningAssembly(Sx::Class cls) {
 
 ## Gotchas & Best Practices
 
-> [!note] `Assembly::Name()` Includes `.dll` on Most Unity Versions
+> [!NOTE]
+> **`Assembly::Name()` Includes `.dll` on Most Unity Versions**
 > Because `Assembly::Name()` returns `GetImage().Name()` (backed by `il2cpp_image_get_name`), the returned string usually includes the `.dll` suffix (for example `"Assembly-CSharp.dll"`). When matching by name, prefer `Image::Find("Assembly-CSharp")` which normalizes `.dll` suffixes and performs case-insensitive fallback automatically.
 
-> [!tip] Zero-Allocation `std::string_view` Lifetime
+> [!TIP]
+> **Zero-Allocation `std::string_view` Lifetime**
 > The `std::string_view` returned by `Name()` points directly into IL2CPP's static metadata string memory — no heap copy is performed, and the view stays valid for the lifetime of the IL2CPP runtime session.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Direct Hierarchy**: [[Domain]] · [[Image]] · [[Class]]
-- **Core Dependencies**: [[Exports]] · [[Types & Handles]] · [[Initializer]]
-- **Related Tools**: [[Dumper Pipeline]] · [[DevBridge]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Direct Hierarchy**: [Domain](Domain.md) · [Image](Image.md) · [Class](Class.md)
+- **Core Dependencies**: [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md) · [Initializer](../02%20-%20Platform%20&%20Core/Initializer.md)
+- **Related Tools**: [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md)

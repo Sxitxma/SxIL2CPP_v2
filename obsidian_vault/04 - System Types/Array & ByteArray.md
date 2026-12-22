@@ -20,15 +20,17 @@ platforms: [windows, linux, android, ios]
 
 # `Array<T>` & `ByteArray`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::System::Array<T>` (aliased as `Sx::Array<T>` in `include.h`) is a pointer-sized, trivially copyable `ManagedHandle` wrapping 1-D managed arrays (`Il2CppArray*`, i.e., C# `T[]`). `Sx::System::ByteArray` (aliased as `Sx::ByteArray`, identical to `Sx::Array<Sx::byte>` / `Array<uint8_t>`) adds UTF-8 byte literal and `std::string` conversion helpers so binary payloads and network buffers feel like native C# `byte[]`.
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
 > - **ABI**: `static_assert` verified: `sizeof(Array<T>) == sizeof(void*)`, `std::is_trivially_copyable_v<Array<T>>`, satisfies `Sx::ManagedHandle`.
-> - **Zero hardcoded offsets**: Reads length at `Layout().arrayLengthOffset` (`Il2CppArraySize`) and element buffer at `Layout().arrayHeaderSize` — immune to 32-bit vs 64-bit and Unity 2018–6000+ header variations (see [[RuntimeLayout]]).
-> - **Automatic GC write barrier**: Whenever `T` is a raw pointer or satisfies `Sx::ManagedHandle`, `Set(index, value)`, `Clone()`, and `New(span)` automatically write every slot through `Sx::GcWriteField(raw_, slot, ptr)` (see [[GcHandle & WriteBarrier]]). Value-type arrays (`int32_t`, `float`, `Vector3`, `uint8_t`) use fast `std::memcpy`.
+> - **Zero hardcoded offsets**: Reads length at `Layout().arrayLengthOffset` (`Il2CppArraySize`) and element buffer at `Layout().arrayHeaderSize` — immune to 32-bit vs 64-bit and Unity 2018–6000+ header variations (see [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md)).
+> - **Automatic GC write barrier**: Whenever `T` is a raw pointer or satisfies `Sx::ManagedHandle`, `Set(index, value)`, `Clone()`, and `New(span)` automatically write every slot through `Sx::GcWriteField(raw_, slot, ptr)` (see [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md)). Value-type arrays (`int32_t`, `float`, `Vector3`, `uint8_t`) use fast `std::memcpy`.
 > - **Non-owning handle**: Newly constructed arrays (`New`, `{...}`, `FromUtf8`, `Clone`) are normal **GC-collectible** managed heap allocations. Root `.Raw()` in `Sx::GcRoot<Il2CppArray>` or `Sx::GcPinned<Il2CppArray>` if you keep the array across frames or heavy native work.
 
 ---
@@ -51,7 +53,7 @@ platforms: [windows, linux, android, ios]
 | Raw VM pointer | `constexpr explicit Array(Il2CppArray* raw) noexcept` | Non-owning wrap of `Il2CppArray*` |
 | From `Sx::Object` | `explicit Array(Sx::Object obj) noexcept` | Reinterprets `obj.Raw()` as `Il2CppArray*` |
 | From `std::span` | `Array(std::span<const T> items)` | Allocates managed `T[]` via `New(items)` |
-| C#-style braced list | `Array(std::initializer_list<ManagedArg<T>> values)` | Defined in [[ManagedArg\|ManagedArg.hpp]]; supports nested literals |
+| C#-style braced list | `Array(std::initializer_list<ManagedArg<T>> values)` | Defined in [ManagedArg.hpp](ManagedArg.md); supports nested literals |
 | UTF-8 byte literal (`T == uint8_t`) | `Array(const char8_t* utf8)`<br>`Array(std::u8string_view utf8)`<br>`Array(const std::u8string& utf8)` | Constrained by `requires std::is_same_v<T, uint8_t>`; allocates `byte[]` via `FromUtf8` |
 
 ### Handle Access, Extraction & Comparison
@@ -139,20 +141,22 @@ auto onPacket = Sx::ManagedCallback::CreateAction<Sx::ByteArray>([](Sx::ByteArra
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **Never write managed pointers via `arr[i] = handle;`**: `operator[]` returns a raw `T&` and bypasses the incremental GC write barrier! Always use `arr.Set(i, handle)` when `T` is a pointer or `Sx::ManagedHandle` (`String`, `Object`, `Unity::GameObject`, etc.).
 > - **Multi-dimensional arrays (`T[,]`)**: `Array<T>` is designed for 1-D SZArrays (`T[]`). `ToIl2CppClass<Array<T>>()` calls `il2cpp_array_class_get(elem, 1)`.
 > - **Pinning before long native loops**: `AsSpan()` and `Data()` return raw pointers into the GC heap. If your loop triggers managed allocations or crosses frames, wrap `arr.Raw()` in `Sx::GcPinned<Il2CppArray>` first.
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > For value-type arrays (`Array<Vector3>`, `Array<float>`, `ByteArray`), `AsSpan()` and `range-for` compile down to a single offset load plus direct contiguous memory traversal — zero managed calls and zero per-element overhead.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[TypeMap]], [[ManagedArg]], [[String & SmallCStr]], [[List]], [[Dictionary]], [[Nullable & Span]], [[ModernTypes]], [[Action Func & ManagedCallback]]
-- **Core & GC**: [[GcHandle & WriteBarrier]], [[RuntimeLayout]], [[Types & Handles]], [[Marshal]], [[Exports]]
-- **API & Unity Consumers**: [[Class]], [[Object]], [[Field]], [[Method]], [[Physics]], [[Engine Facades]]
-- **Concepts**: [[ManagedHandle & GC Safety]], [[C-Sharp Style Ergonomics]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [TypeMap](TypeMap.md), [ManagedArg](ManagedArg.md), [String & SmallCStr](String%20&%20SmallCStr.md), [List](List.md), [Dictionary](Dictionary.md), [Nullable & Span](Nullable%20&%20Span.md), [ModernTypes](ModernTypes.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Core & GC**: [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md), [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md), [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md), [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md), [Exports](../02%20-%20Platform%20&%20Core/Exports.md)
+- **API & Unity Consumers**: [Class](../03%20-%20API%20&%20Reflection/Class.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [Field](../03%20-%20API%20&%20Reflection/Field.md), [Method](../03%20-%20API%20&%20Reflection/Method.md), [Physics](../05%20-%20Unity%20Engine/Physics.md), [Engine Facades](../05%20-%20Unity%20Engine/Engine%20Facades.md)
+- **Concepts**: [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md), [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md)

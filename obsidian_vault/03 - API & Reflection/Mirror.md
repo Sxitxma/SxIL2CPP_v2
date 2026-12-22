@@ -31,7 +31,7 @@ platforms:
 
 ## Plain-English Overview
 
-`Sx::Mirror` (`include/SxIL2CPP/API/Mirror.hpp`) is SxIL2CPP_v2's flagship ergonomic feature: it lets you define **strongly-typed, pointer-sized C++20 mirror classes** for game classes (unobfuscated OR obfuscated via [[Query v2]]) so interacting with IL2CPP objects feels like writing native C# — with **zero runtime overhead on hot paths** and **zero boilerplate**!
+`Sx::Mirror` (`include/SxIL2CPP/API/Mirror.hpp`) is SxIL2CPP_v2's flagship ergonomic feature: it lets you define **strongly-typed, pointer-sized C++20 mirror classes** for game classes (unobfuscated OR obfuscated via [Query v2](Query%20v2.md)) so interacting with IL2CPP objects feels like writing native C# — with **zero runtime overhead on hot paths** and **zero boilerplate**!
 
 ```cpp
 class Player : public Sx::Mirror<Player, Sx::Unity::Behaviour> {
@@ -121,7 +121,7 @@ struct TypeMapTraits<T> {
 }
 ```
 
-Any `Mirror` subclass with `StaticClass()` automatically plugs into [[TypeMap]] (`ToIl2CppClass<Player>()`, `Sx::List<Player>::New()`, `Sx::Array<Player>::New(n)`, `Sx::Dictionary<Sx::String, Player>::New()`).
+Any `Mirror` subclass with `StaticClass()` automatically plugs into [TypeMap](../04%20-%20System%20Types/TypeMap.md) (`ToIl2CppClass<Player>()`, `Sx::List<Player>::New()`, `Sx::Array<Player>::New(n)`, `Sx::Dictionary<Sx::String, Player>::New()`).
 
 ### 3. Macro-Free Atomic Cache Descriptors
 
@@ -132,7 +132,7 @@ Every macro is a thin convenience wrapper around these five first-class C++20 ty
 | Constructors & Methods | Description |
 | --- | --- |
 | `MirrorClassBase(const char* / string_view imageName, const char* / string_view fullClassName)` | Binds by image (pass `""` to search all images) + full class name. |
-| `MirrorClassBase(const char* / string_view imageName, ClassQuery query)`<br>`explicit MirrorClassBase(ClassQuery query)` | Binds via [[Query v2\|ClassQuery]] (in `imageName` or across all images). |
+| `MirrorClassBase(const char* / string_view imageName, ClassQuery query)`<br>`explicit MirrorClassBase(ClassQuery query)` | Binds via [ClassQuery](Query%20v2.md) (in `imageName` or across all images). |
 | `explicit MirrorClassBase(CustomResolverFn resolver) noexcept` | Binds via custom `Class (*)()` function pointer (e.g. `&Sx::Class::WellKnown::Exception`). |
 | `Get()`, `Raw()`, `Valid()`, `operator bool()`, `Reset()` | Lock-free atomic lookup (`state_ == kMirrorResolved` fast path); failed lookups cache `kMirrorFailed` until `Reset()` or `Sx::Shutdown()`. `MirrorClass<Derived>::Get()` enforces pointer-size & `ManagedHandle<Derived>` `static_assert`s. |
 
@@ -162,7 +162,7 @@ Every macro is a thin convenience wrapper around these five first-class C++20 ty
 | `RawMethod()`, `Valid()`, `operator bool()`, `Reset()` | Lock-free cached `const MethodInfo*`, `Il2CppMethodPointer`, and `kFlagStatic` / `kFlagVirtual` bits. |
 | `template <typename Obj> Ret CallDirect(const Obj& instance, Args... args) const` | **Zero-boxing native instance call!** Automatically resolves virtual overrides via `il2cpp_object_get_virtual_method` if virtual; preserves C++ `ByRef` (`T&`) pointer indirection via `MarshalMirrorDirectArg`; roots temporary string args in `MarshalScope`; falls back to `RuntimeInvoke` if `methodPointer == nullptr`! |
 | `Ret CallDirectStatic(Args... args) const` | **Zero-boxing native static call!** Automatically prepends dummy `nullptr` `this` on Unity `< 2021.2` (`Layout().staticMethodHasDummyThis`); falls back to `RuntimeInvoke` if `methodPointer == nullptr`. |
-| `template <typename Obj> InvokeResult<Ret> TryInvoke(const Obj& instance, Args... args) const`<br>`InvokeResult<Ret> TryInvokeStatic(Args... args) const` | Exception-safe managed invocation via `il2cpp_runtime_invoke` returning `Sx::InvokeResult<Ret>` ([[Exception]]). |
+| `template <typename Obj> InvokeResult<Ret> TryInvoke(const Obj& instance, Args... args) const`<br>`InvokeResult<Ret> TryInvokeStatic(Args... args) const` | Exception-safe managed invocation via `il2cpp_runtime_invoke` returning `Sx::InvokeResult<Ret>` ([Exception](Exception.md)). |
 | `Call(instance, args...)`, `CallStatic(args...)` | Ergonomic defaults forwarding to `CallDirect` / `CallDirectStatic`. |
 
 #### `Sx::MirrorProperty<T>`
@@ -275,29 +275,33 @@ void SetupWeaponHook() {
 
 ## Gotchas & Best Practices
 
-> [!caution] NEVER Add Non-Static Data Members to a `Sx::Mirror` Subclass
-> Adding even a single `int` member breaks `sizeof(Derived) == sizeof(void*)`, which fails the `static_assert` inside `MirrorClass<Derived>::Get()` and breaks `ManagedHandle<Derived>` / `List<Derived>` / `Field::Get<Derived>` interop! Mirrors are zero-cost pointer views — store auxiliary C++ state in your own manager or [[TripleSnapshot & ObjectCache]].
+> [!CAUTION]
+> **NEVER Add Non-Static Data Members to a `Sx::Mirror` Subclass**
+> Adding even a single `int` member breaks `sizeof(Derived) == sizeof(void*)`, which fails the `static_assert` inside `MirrorClass<Derived>::Get()` and breaks `ManagedHandle<Derived>` / `List<Derived>` / `Field::Get<Derived>` interop! Mirrors are zero-cost pointer views — store auxiliary C++ state in your own manager or [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md).
 
-> [!warning] Failed Resolutions Are Cached Until `Reset()` or `Sx::Shutdown()`
+> [!WARNING]
+> **Failed Resolutions Are Cached Until `Reset()` or `Sx::Shutdown()`**
 > Once a `MirrorClass`, `MirrorField`, `MirrorMethod`, or `MirrorProperty` runs `ResolveSlow()` after the runtime is ready (`GetExports().il2cpp_domain_get != nullptr`) and fails to find its target, it caches `kMirrorFailed` so it won't stall hot paths re-scanning every frame. If a target assembly loads dynamically *later* (e.g. Addressables/DLC), call `MyMirror::ClassBinding().Reset()` (and `.Reset()` on its member bindings) after the module loads!
 
-> [!warning] Beware Comma-Containing Template Types Inside Macro Arguments
+> [!WARNING]
+> **Beware Comma-Containing Template Types Inside Macro Arguments**
 > The C preprocessor splits macro arguments on unparenthesized commas: writing `SX_MIRROR_FIELD(Sx::Dictionary<Sx::String, Player>, Map, "_map")` will fail to compile unless you alias the type first:
 > ```cpp
 > using PlayerMap = Sx::Dictionary<Sx::String, Player>;
 > SX_MIRROR_FIELD(PlayerMap, Map, "_map");
 > ```
 
-> [!tip] Use `Try_<Name>(...)` Whenever the Target Method Might Throw
+> [!TIP]
+> **Use `Try_<Name>(...)` Whenever the Target Method Might Throw**
 > `<Name>(...)` generated by `SX_MIRROR_METHOD` calls `CallDirect` (zero-boxing native call) for maximum speed. If the game method can throw a C# exception, call `obj.Try_<Name>(...)` instead, which invokes `il2cpp_runtime_invoke` and returns `Sx::InvokeResult<Ret>` cleanly!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Core Concepts**: [[C-Sharp Style Ergonomics]] · [[ManagedHandle & GC Safety]] · [[Obfuscation & Pattern Matching]]
-- **Underlying Reflection Primitives**: [[Class]] · [[Field]] · [[Method]] · [[Property]] · [[Object]] · [[Exception]] · [[Query v2]]
-- **Core Plumbing**: [[CacheRegistry]] · [[DebugChecks]] · [[GcHandle & WriteBarrier]] · [[Marshal]] · [[RuntimeLayout]] · [[Bindings & BindingSet]]
-- **Automatic Container Interop**: [[TypeMap]] · [[List]] · [[Array & ByteArray]] · [[Dictionary]] · [[String & SmallCStr]] · [[UnityObject & UnityObjectPtr]]
-- **Recipes**: [[Recipe - ESP & Aimbot Snapshot Pipeline]] · [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Core Concepts**: [C-Sharp Style Ergonomics](../01%20-%20Concepts/C-Sharp%20Style%20Ergonomics.md) · [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md) · [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)
+- **Underlying Reflection Primitives**: [Class](Class.md) · [Field](Field.md) · [Method](Method.md) · [Property](Property.md) · [Object](Object.md) · [Exception](Exception.md) · [Query v2](Query%20v2.md)
+- **Core Plumbing**: [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [DebugChecks](../02%20-%20Platform%20&%20Core/DebugChecks.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md)
+- **Automatic Container Interop**: [TypeMap](../04%20-%20System%20Types/TypeMap.md) · [List](../04%20-%20System%20Types/List.md) · [Array & ByteArray](../04%20-%20System%20Types/Array%20&%20ByteArray.md) · [Dictionary](../04%20-%20System%20Types/Dictionary.md) · [String & SmallCStr](../04%20-%20System%20Types/String%20&%20SmallCStr.md) · [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md)
+- **Recipes**: [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md) · [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)

@@ -29,12 +29,13 @@ platforms:
 `Core/Exports.hpp` owns the master `SX_IL2CPP_EXPORTS(REQ, OPT)` X-macro table of **115+ IL2CPP C API functions** (split into **required** `REQ` and **optional** `OPT` exports) and implements `SxIL2CPP_v2`'s **two-pass export resolution engine**:
 
 1. **Pass 1 (Zero Table Scan Fast Path):** Calls the user's optional `CustomExportResolver` and `Sx::Platform::GetSymbol` directly for each export. On clean builds, initialization finishes with zero export-table scanning.
-2. **Pass 2 (Single-Pass `O(S)` Obfuscated Affix Recovery):** Triggered *only* when any `REQ` export is missing. Walks the module's export table **once** via [[DynLib|EnumerateExports]]:
+2. **Pass 2 (Single-Pass `O(S)` Obfuscated Affix Recovery):** Triggered *only* when any `REQ` export is missing. Walks the module's export table **once** via [EnumerateExports](DynLib.md):
    - Matches exact canonical names in `O(1)` using a 512-bucket FNV-1a table.
    - If `allowObfuscatedFallback` is `true`, detects obfuscated prefix/suffix affixes (e.g., `game_il2cpp_domain_get_wasting_your_life`) by voting across 11 longest-first canonical anchor exports (`il2cpp_property_get_get_method`, `il2cpp_method_get_return_type`, `il2cpp_domain_get_assemblies`, `il2cpp_image_get_class_count`, `il2cpp_gchandle_get_target`, `il2cpp_assembly_get_image`, `il2cpp_field_get_offset`, `il2cpp_class_from_name`, `il2cpp_thread_attach`, `il2cpp_get_corlib`, `il2cpp_domain_get`).
    - Once ≥2 votes agree (with at least one unique anchor), locks the affix, replays buffered pre-anchor candidates, and resolves all remaining exports in `O(1)`.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Exports.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
@@ -135,17 +136,19 @@ void LogManagedHeapStats() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Always Null-Check `OPT` Exports Before Calling
+> [!WARNING]
+> **Always Null-Check `OPT` Exports Before Calling**
 > Required exports (`REQ`) are guaranteed non-null while `Sx::IsInitialized()` is `true`, whereas optional exports (`OPT`) — such as `il2cpp_gc_wbarrier_set_field`, `il2cpp_class_for_each`, or `il2cpp_add_internal_call` — may be `nullptr` on older Unity versions or stripped builds. Always check `if (ex.il2cpp_...)` first!
 
-> [!tip] Free Strings Allocated by `il2cpp_type_get_name` via `il2cpp_free`
-> `il2cpp_type_get_name` and `il2cpp_type_get_assembly_qualified_name` return heap buffers allocated by IL2CPP's internal allocator. Prefer higher-level wrappers like [[Type|Sx::Type::Name()]] which free them automatically via `ex.il2cpp_free`.
+> [!TIP]
+> **Free Strings Allocated by `il2cpp_type_get_name` via `il2cpp_free`**
+> `il2cpp_type_get_name` and `il2cpp_type_get_assembly_qualified_name` return heap buffers allocated by IL2CPP's internal allocator. Prefer higher-level wrappers like [Sx::Type::Name()](../03%20-%20API%20&%20Reflection/Type.md) which free them automatically via `ex.il2cpp_free`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Types & Handles]] · [[DynLib]] · [[Log]]
-- **Consumers:** [[Initializer]] · [[RuntimeLayout]] · [[GcHandle & WriteBarrier]] · [[Marshal]] · [[ICall]] · [[Bindings & BindingSet]] · [[ThreadGuard]]
-- **Binary Recovery Companion:** [[Binary ExportRecovery]]
-- **Concepts:** [[Obfuscation & Pattern Matching]]
+- **Built On:** [Types & Handles](Types%20&%20Handles.md) · [DynLib](DynLib.md) · [Log](Log.md)
+- **Consumers:** [Initializer](Initializer.md) · [RuntimeLayout](RuntimeLayout.md) · [GcHandle & WriteBarrier](GcHandle%20&%20WriteBarrier.md) · [Marshal](Marshal.md) · [ICall](ICall.md) · [Bindings & BindingSet](Bindings%20&%20BindingSet.md) · [ThreadGuard](ThreadGuard.md)
+- **Binary Recovery Companion:** [Binary ExportRecovery](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ExportRecovery.md)
+- **Concepts:** [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)

@@ -27,14 +27,15 @@ platforms:
 
 ## Plain-English Overview
 
-`Sx::Binary::XRefEngine` is a **zero-Capstone**, lightweight cross-reference decoder and `O(log N)` query engine for **x86_64**, **x86**, and **ARM64** binaries. In a single linear pass over an [[Binary ImageView & FunctionIndex|ImageView]]'s executable segments, it decodes direct calls, tail jumps, and PC-relative data references into sorted indices so you can answer reverse-engineering queries live inside the running game:
+`Sx::Binary::XRefEngine` is a **zero-Capstone**, lightweight cross-reference decoder and `O(log N)` query engine for **x86_64**, **x86**, and **ARM64** binaries. In a single linear pass over an [ImageView](Binary%20ImageView%20&%20FunctionIndex.md)'s executable segments, it decodes direct calls, tail jumps, and PC-relative data references into sorted indices so you can answer reverse-engineering queries live inside the running game:
 
 - **Who calls this function?** (`FindCallersOf`)
 - **What functions does this method call?** (`FindCalleesOf`)
 - **Which functions reference a global variable or C-string?** (`FindDataRefsTo`, `FindXRefsToString`)
-- **Which obfuscated C# `Sx::Method` references the string literal `"Not enough gold"`?** (`FindMethodsReferencingString` — checks **both** native `.rdata`/`.rodata` C-strings **and** live [[Binary GlobalMetadata|GlobalMetadataView]] string literals!)
+- **Which obfuscated C# `Sx::Method` references the string literal `"Not enough gold"`?** (`FindMethodsReferencingString` — checks **both** native `.rdata`/`.rodata` C-strings **and** live [GlobalMetadataView](Binary%20GlobalMetadata.md) string literals!)
 
-> [!info] Opt-In Toggle & 4-Platform Architecture Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Architecture Support**
 > - **Header:** `include/SxIL2CPP/Binary/XRefEngine.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_Binary` (`-DSX_ENABLE_BINARY_ANALYSIS=ON`)
 > - **Toggle:** `SX_ENABLE_BINARY_ANALYSIS` — defaults to **`0`** (`OFF`). When disabled, compiles to zero-overhead inline stubs returning empty vectors.
@@ -131,23 +132,26 @@ void LocateObfuscatedShopMethods() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Build `XRefEngine` Once and Cache It — Never Per Frame
+> [!WARNING]
+> **Build `XRefEngine` Once and Cache It — Never Per Frame**
 > Decoding an entire 60–150 MiB `GameAssembly.dll` / `libil2cpp.so` takes a few hundred milliseconds and allocates sorted XRef vectors. Build `ImageView`, `FunctionIndex`, and `XRefEngine` once on a worker thread (or on demand during RE), then reuse the `O(log N)` query methods freely.
 
-> [!warning] Pass `&fnIdx` to `XRefEngine::Build()` for `FindMethodsReferencingString()`
+> [!WARNING]
+> **Pass `&fnIdx` to `XRefEngine::Build()` for `FindMethodsReferencingString()`**
 > If `fnIdx` is `nullptr`, `XRef::fromFuncVa` stays `0` and `FindMethodsReferencingString()` cannot map raw code addresses back to `Sx::Method`. Always pass a populated `FunctionIndex` whose lifetime outlives the `XRefEngine`!
 
-> [!tip] Combine `XRefEngine` with `ExportRecovery` for Stripped Binaries
-> [[Binary ExportRecovery]] automatically uses `XRefEngine` internally during Stage 2 (`UnityPlayer` table code-XRef scan) and Stage 3 (`StringAnchorRule` recovery) to recover stripped `il2cpp_*` exports.
+> [!TIP]
+> **Combine `XRefEngine` with `ExportRecovery` for Stripped Binaries**
+> [Binary ExportRecovery](Binary%20ExportRecovery.md) automatically uses `XRefEngine` internally during Stage 2 (`UnityPlayer` table code-XRef scan) and Stage 3 (`StringAnchorRule` recovery) to recover stripped `il2cpp_*` exports.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Required Foundation:** [[Binary ImageView & FunctionIndex]] (`ImageView`, `FunctionIndex`, `FunctionRange`)
-- **String Literal Companion:** [[Binary GlobalMetadata]] (`GlobalMetadataView`)
-- **Consumers:** [[Binary ExportRecovery]] · [[Binary Pattern & Arm64Pattern]]
-- **Managed Reflection:** [[Method]] · [[Query v2]] · [[Obfuscation & Pattern Matching]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]]
-- **Recipes:** [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Required Foundation:** [Binary ImageView & FunctionIndex](Binary%20ImageView%20&%20FunctionIndex.md) (`ImageView`, `FunctionIndex`, `FunctionRange`)
+- **String Literal Companion:** [Binary GlobalMetadata](Binary%20GlobalMetadata.md) (`GlobalMetadataView`)
+- **Consumers:** [Binary ExportRecovery](Binary%20ExportRecovery.md) · [Binary Pattern & Arm64Pattern](Binary%20Pattern%20&%20Arm64Pattern.md)
+- **Managed Reflection:** [Method](../03%20-%20API%20&%20Reflection/Method.md) · [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md) · [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md)
+- **Recipes:** [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

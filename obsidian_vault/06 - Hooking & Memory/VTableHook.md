@@ -24,7 +24,8 @@ platforms:
 
 # `Sx::Hook::VTableHook` (Zero-`.text`-Patch Metadata & VTable Hooker)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Sx::Hook::VTableHook` hooks managed IL2CPP methods **without ever modifying executable `.text` code pages** and **without needing MinHook, Dobby, Substrate, or Titanox**. Instead, it atomically swaps writable function pointer slots inside IL2CPP's heap metadata:
 > 1. `MethodInfo::methodPointer` (slot `[0]`),
 > 2. Unity 2021.2+ `MethodInfo::virtualMethodPointer` (slot `[1]`, auto-probed), and
@@ -32,14 +33,15 @@ platforms:
 >
 > On destruction or `Restore()`, every single patched pointer slot is atomically restored via `std::atomic_ref<void*>::store(..., std::memory_order_release)`.
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Unity 2018 – Unity 6 (6000+) Zero-Hardcoded-Offsets Probing:**
->   - **`MethodInfo` Layout Detection:** Inspects the first 5 pointer words via [[SafeMem|SafeMem::ReadNoFault]] and cross-checks `il2cpp_method_get_name` and `il2cpp_method_get_declaring_type` against slots `[2]/[3]` (Unity `< 2021.2` / IL2CPP `<= v27`) vs. slots `[3]/[4]` (Unity `>= 2021.2` / IL2CPP `v29+`, where slot `[1]` is `virtualMethodPointer`). Both slots are patched and restored cleanly on Unity 2021.2–6000+!
->   - **Bounded `Il2CppClass::vtable` & `vtable_count` Probing:** Probes `System.Object`'s virtual methods (`Equals`, `GetHashCode`, `ToString`, `Finalize`) within tight arch-aware bounds (`[4*ptr, 48*ptr]`) and cross-validates `uint16_t vtable_count` against `System.Object` + larger corlib classes (`System.String`, `Exception`, `Type`) so it **never reads past an `Il2CppClass` allocation**. Registered with [[CacheRegistry]] to reset cleanly on `Sx::Shutdown()`.
+>   - **`MethodInfo` Layout Detection:** Inspects the first 5 pointer words via [SafeMem::ReadNoFault](../02%20-%20Platform%20&%20Core/SafeMem.md) and cross-checks `il2cpp_method_get_name` and `il2cpp_method_get_declaring_type` against slots `[2]/[3]` (Unity `< 2021.2` / IL2CPP `<= v27`) vs. slots `[3]/[4]` (Unity `>= 2021.2` / IL2CPP `v29+`, where slot `[1]` is `virtualMethodPointer`). Both slots are patched and restored cleanly on Unity 2021.2–6000+!
+>   - **Bounded `Il2CppClass::vtable` & `vtable_count` Probing:** Probes `System.Object`'s virtual methods (`Equals`, `GetHashCode`, `ToString`, `Finalize`) within tight arch-aware bounds (`[4*ptr, 48*ptr]`) and cross-validates `uint16_t vtable_count` against `System.Object` + larger corlib classes (`System.String`, `Exception`, `Type`) so it **never reads past an `Il2CppClass` allocation**. Registered with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) to reset cleanly on `Sx::Shutdown()`.
 >   - **Zero Lazy-Init Side Effects:** Subclass propagation walks `il2cpp_class_get_parent` (up to depth 64) for classes and `il2cpp_class_is_assignable_from` for interfaces without triggering uninitialized class `.cctor`s.
-> - **Non-JB iOS (Titanox 6-Hook Budget) & `arm64e` PAC:** Consumes **0 hardware breakpoint slots**, touches **0 executable pages**, and strips/signs function pointers using `SX_STRIP_PAC` / `SX_SIGN_PAC_FN` (see [[Platform & ABI]]).
+> - **Non-JB iOS (Titanox 6-Hook Budget) & `arm64e` PAC:** Consumes **0 hardware breakpoint slots**, touches **0 executable pages**, and strips/signs function pointers using `SX_STRIP_PAC` / `SX_SIGN_PAC_FN` (see [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md)).
 > - **Android Non-Root & BlueStacks:** Zero `mprotect` on `.text`, zero SELinux `execmem` violations, zero root needed. Works on ARM64, ARM32, x86, and x86_64.
-> - **Always-On Core Availability:** Compiled into `SxIL2CPP_Core` even when `SX_ENABLE_HOOKS=0` (used internally by [[Lifecycle]]!).
+> - **Always-On Core Availability:** Compiled into `SxIL2CPP_Core` even when `SX_ENABLE_HOOKS=0` (used internally by [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md)!).
 
 ---
 
@@ -116,24 +118,27 @@ void HookSpecificController(Il2CppObject* liveInstance, const MethodInfo* baseVi
 
 ## Pitfalls & Best Practices
 
-> [!warning] When Does `VTableHook` Intercept a Call vs. Miss It?
+> [!WARNING]
+> **When Does `VTableHook` Intercept a Call vs. Miss It?**
 > - **Always intercepted:**
 >   1. Virtual & interface calls (`callvirt` / `Il2CppClass::vtable[]` dispatch).
 >   2. Engine-to-managed callbacks invoked through `il2cpp_runtime_invoke` (`MonoBehaviour.Update`, `FixedUpdate`, `LateUpdate`, `Start`, `Awake`, `UnitySynchronizationContext.ExecuteTasks`, `SceneManager.Internal_SceneLoaded`).
 >   3. Delegate invocations and `MethodInfo::methodPointer` lookups (`InternalCall`s).
-> - **NOT intercepted:** Direct C#-to-C# calls to **non-virtual** AOT methods (IL2CPP compiles those into direct `CALL`/`BL` machine instructions). For general managed methods, use [[SmartRouter & ICallHook|SmartRouter::HookMethod]], which inspects `MethodAttr::Virtual` / `kMethodImplInternalCall` and only auto-routes safe targets to `VTableHook`.
+> - **NOT intercepted:** Direct C#-to-C# calls to **non-virtual** AOT methods (IL2CPP compiles those into direct `CALL`/`BL` machine instructions). For general managed methods, use [SmartRouter::HookMethod](SmartRouter%20&%20ICallHook.md), which inspects `MethodAttr::Virtual` / `kMethodImplInternalCall` and only auto-routes safe targets to `VTableHook`.
 
-> [!caution] Static-Method Pre-2021.2 Dummy `this` ABI
-> When hooking a **static** `MethodInfo` directly via `VTableHook::Install(method, detour)`, remember that Unity `< 2021.2` passes an extra hidden `void* dummyThis` first parameter (`Sx::Layout().staticMethodHasDummyThis`). If you want automatic cross-version ABI handling plus HookHub multiplexing, route through [[SmartRouter & ICallHook|SmartRouter]] + `CallMethodOriginal<Ret>()`.
+> [!CAUTION]
+> **Static-Method Pre-2021.2 Dummy `this` ABI**
+> When hooking a **static** `MethodInfo` directly via `VTableHook::Install(method, detour)`, remember that Unity `< 2021.2` passes an extra hidden `void* dummyThis` first parameter (`Sx::Layout().staticMethodHasDummyThis`). If you want automatic cross-version ABI handling plus HookHub multiplexing, route through [SmartRouter](SmartRouter%20&%20ICallHook.md) + `CallMethodOriginal<Ret>()`.
 
-> [!tip] Store Original Pointer in an Atomic Before Calling `Install()` If Calling Immediately on Another Thread
-> On multi-threaded calls, a thread can enter your detour immediately after `AtomicStorePtr` runs inside `Install()`—before `Install()` returns! Capture `method->methodPointer` into an atomic beforehand (just like [[Lifecycle]] does) or use [[HookHub]] / [[SmartRouter & ICallHook|SmartRouter]] which pre-publish `OriginalSlot`.
+> [!TIP]
+> **Store Original Pointer in an Atomic Before Calling `Install()` If Calling Immediately on Another Thread**
+> On multi-threaded calls, a thread can enter your detour immediately after `AtomicStorePtr` runs inside `Install()`—before `Install()` returns! Capture `method->methodPointer` into an atomic beforehand (just like [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) does) or use [HookHub](HookHub.md) / [SmartRouter](SmartRouter%20&%20ICallHook.md) which pre-publish `OriginalSlot`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Hooking & Memory MOC]]
-- **Built Directly On `VTableHook`:** [[SmartRouter & ICallHook]] · [[Lifecycle]] · [[Tracer & Perfetto]]
-- **Core Dependencies:** [[SafeMem]] · [[Exports]] · [[Platform & ABI]] · [[CacheRegistry]] · [[Class]] · [[Method]]
-- **Strategy & Recipes:** [[Non-JB iOS 6-Hook Budget Strategy]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
+- **Layer MOC:** [_Hooking & Memory MOC](_Hooking%20&%20Memory%20MOC.md)
+- **Built Directly On `VTableHook`:** [SmartRouter & ICallHook](SmartRouter%20&%20ICallHook.md) · [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md)
+- **Core Dependencies:** [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md) · [Method](../03%20-%20API%20&%20Reflection/Method.md)
+- **Strategy & Recipes:** [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)

@@ -31,10 +31,10 @@ BeeByte, Obfuz, and Unity build updates regularly scramble every C# class, field
 
 This recipe combines **five layers of SxIL2CPP_v2 resilience** so your mod survives game patches with **zero hardcoded offsets** and **zero rebuild hotfixes**:
 
-1. **Bootstrap:** Handle obfuscated/stripped `il2cpp_*` exports (`allowObfuscatedExports = true` + [[Binary ExportRecovery]] fallback).
-2. **Structural Resolution:** Resolve obfuscated classes/fields/methods with [[Query v2]], [[Mirror]], and [[Bindings & BindingSet|ResolveChain]] + `BindingSet`.
-3. **Cold-Start Caching & Hotfix Overrides:** Speed up repeat launches and patch sudden breakages via [[Profile|Sx::Profile]] (`LoadCache`/`SaveCache` + metadata-validated `LoadOverrides`).
-4. **Offline Patch-Day Diff:** Run [[Offline CLI (sx_cli)|tools/sx_cli.py diff]] to get confidence-scored rename maps & Broken Binding Reports.
+1. **Bootstrap:** Handle obfuscated/stripped `il2cpp_*` exports (`allowObfuscatedExports = true` + [Binary ExportRecovery](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ExportRecovery.md) fallback).
+2. **Structural Resolution:** Resolve obfuscated classes/fields/methods with [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md), [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md), and [ResolveChain](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md) + `BindingSet`.
+3. **Cold-Start Caching & Hotfix Overrides:** Speed up repeat launches and patch sudden breakages via [Sx::Profile](../02%20-%20Platform%20&%20Core/Profile.md) (`LoadCache`/`SaveCache` + metadata-validated `LoadOverrides`).
+4. **Offline Patch-Day Diff:** Run [tools/sx_cli.py diff](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md) to get confidence-scored rename maps & Broken Binding Reports.
 5. **Cross-Platform `--matrix` Codegen:** Regenerate headers proven unique across Win64 + Android + iOS via `tools/sx_cli.py sdkgen --matrix`.
 
 ```mermaid
@@ -52,7 +52,7 @@ flowchart TD
 
 ## Step 1 — Survive Obfuscated or Stripped `il2cpp_*` Exports
 
-`Sx::Init()` automatically detects obfuscated export affixes (e.g., `game_il2cpp_domain_get_xyz`) when `InitOptions::allowObfuscatedExports == true` (the default). If the binary strips exports completely, fall back to [[Binary ExportRecovery]]:
+`Sx::Init()` automatically detects obfuscated export affixes (e.g., `game_il2cpp_domain_get_xyz`) when `InitOptions::allowObfuscatedExports == true` (the default). If the binary strips exports completely, fall back to [Binary ExportRecovery](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ExportRecovery.md):
 
 ```cpp
 #include "./SxIL2CPP_v2/include.h"
@@ -233,24 +233,26 @@ python tools/sx_cli.py sdkgen dumps/win64_v2.1.json \
     --namespace GameSDK
 ```
 
-If an obfuscated class couldn't be resolved via reflection metadata alone, fall back to [[Binary XRefEngine|XRefEngine::FindMethodsReferencingString]] with a unique UI/log string literal (plus [[Binary GlobalMetadata]] if literals are decrypted in RAM).
+If an obfuscated class couldn't be resolved via reflection metadata alone, fall back to [XRefEngine::FindMethodsReferencingString](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20XRefEngine.md) with a unique UI/log string literal (plus [Binary GlobalMetadata](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20GlobalMetadata.md) if literals are decrypted in RAM).
 
 ---
 
 ## Pitfalls & Best Practices
 
-> [!warning] Check Pattern Collisions Before Trusting `.Pattern(...)`
+> [!WARNING]
+> **Check Pattern Collisions Before Trusting `.Pattern(...)`**
 > Always run `Sx::Dumper::Advanced` or `Json` with `LintPatterns = true`. Any line tagged `// [COLLISION xN]` (or `"unique": false` in JSON) shares its canonical pattern with sibling fields/methods in the same class — disambiguate it with `FieldQuery::Between()`, `FieldQuery::Nth()`, or `MethodQuery::Params()`.
 
-> [!tip] Never Hardcode `Sx::Profile` Hotfix Offsets Without Validation
+> [!TIP]
+> **Never Hardcode `Sx::Profile` Hotfix Offsets Without Validation**
 > `Profile::LoadOverrides` / `ApplyOverridesJson` strictly validates `TypeEnum`, `sizeof`, static flags, and method parameter counts against live IL2CPP metadata before mutating any binding — so a typo in a remote hotfix JSON can never cause type-confusion crashes.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Structural Querying:** [[Query v2]] · [[MetadataIndex]] · [[NameClassifier]] · [[Mirror]] · [[Bindings & BindingSet]]
-- **Caching & Tooling:** [[Profile]] · [[Dumper Pipeline]] · [[Offline CLI (sx_cli)]] · [[Env]]
-- **Stripped Binary Fallbacks:** [[Binary ExportRecovery]] · [[Binary XRefEngine]] · [[Binary GlobalMetadata]]
-- **Concepts:** [[Obfuscation & Pattern Matching]] · [[Cross-Platform Architecture]]
-- **Layer MOC:** [[_Recipes MOC]]
+- **Structural Querying:** [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md) · [MetadataIndex](../03%20-%20API%20&%20Reflection/MetadataIndex.md) · [NameClassifier](../03%20-%20API%20&%20Reflection/NameClassifier.md) · [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md)
+- **Caching & Tooling:** [Profile](../02%20-%20Platform%20&%20Core/Profile.md) · [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [Offline CLI (sx_cli)](../07%20-%20Dumpers%20Binary%20&%20Tooling/Offline%20CLI%20%28sx_cli%29.md) · [Env](../02%20-%20Platform%20&%20Core/Env.md)
+- **Stripped Binary Fallbacks:** [Binary ExportRecovery](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20ExportRecovery.md) · [Binary XRefEngine](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20XRefEngine.md) · [Binary GlobalMetadata](../07%20-%20Dumpers%20Binary%20&%20Tooling/Binary%20GlobalMetadata.md)
+- **Concepts:** [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)
+- **Layer MOC:** [_Recipes MOC](_Recipes%20MOC.md)

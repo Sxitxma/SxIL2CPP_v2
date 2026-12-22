@@ -31,14 +31,16 @@ platforms:
 
 # Rendering, Shaders, Skeletons & Texture Readback (`Rendering.hpp`)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `include/SxIL2CPP/Unity/Rendering.hpp` wraps Unity's rendering, material, skeletal animation, and texture subsystems: `HumanBodyBones`, `Shader`, `Material`, `Renderer`, `SkinnedMeshRenderer`, `Animator`, and `Texture2D`. It powers four classic game-modding and RE workflows out of the box:
 > 1. **Chams & Material Highlighting** (`Shader::Find`, `Renderer::SetMaterial` / `SetSharedMaterial`, URP/HDRP + Built-in `Material::SetColorAny()`).
 > 2. **Skeleton & Bone ESP** (`Animator::GetBoneTransform(HumanBodyBones::Head)` and `SkinnedMeshRenderer::Bones()`).
 > 3. **Tight 3D Bounding Boxes & Frustum Visibility** (`Renderer::Bounds()` and `Renderer::IsVisible()`).
 > 4. **GPU-Safe Texture / Icon / Minimap Extraction** (`Texture2D::ReadBackPNG()`, which works even on non-readable GPU-compressed textures by blitting through a temporary `RenderTexture` and automatically restoring `RenderTexture.active`!).
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Built-in RP, URP, and HDRP (Unity 2018 – Unity 6 / 6000+):**
 >   - `Material::SetColorAny()` writes **both** `"_BaseColor"` (URP/HDRP Lit/Unlit) and `"_Color"` (Built-in Standard/Legacy), falling back to `Material.set_color` if `SetColor(string, Color)` is stripped.
 >   - `Material::SetInt` / `GetInt` auto-fallback to Unity 2021+ `SetInteger` / `GetInteger` when `SetInt`/`GetInt` are absent.
@@ -229,17 +231,19 @@ void DumpTextureToDisk(Sx::Unity::Texture2D tex, const char* outPath) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] `Renderer::Material()` Allocates a Material Instance; `SharedMaterial()` Mutates Globally
+> [!WARNING]
+> **`Renderer::Material()` Allocates a Material Instance; `SharedMaterial()` Mutates Globally**
 > Calling `rend.Material()` causes Unity to instantiate a new copy of the material (leaking memory if you never destroy it when creating custom replacements, though fine for per-character chams). Conversely, mutating `rend.SharedMaterial()` changes the color/shader of **every** mesh sharing that material asset (including walls or teammates).
 
-> [!tip] `Texture2D::ReadBackPNG()` Must Run on the Unity Main Thread
-> `RenderTexture.GetTemporary`, `Graphics.Blit`, and `ReadPixels` execute GPU commands through Unity's main-thread graphics API. Dispatch texture dumps onto the main thread via [[UnityDispatcher]] (or run inside `Lifecycle::OnFrame`), and copy the resulting `ByteArray` bytes to C++ before writing files asynchronously on a background thread.
+> [!TIP]
+> **`Texture2D::ReadBackPNG()` Must Run on the Unity Main Thread**
+> `RenderTexture.GetTemporary`, `Graphics.Blit`, and `ReadPixels` execute GPU commands through Unity's main-thread graphics API. Dispatch texture dumps onto the main thread via [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) (or run inside `Lifecycle::OnFrame`), and copy the resulting `ByteArray` bytes to C++ before writing files asynchronously on a background thread.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Base Handles & Types:** [[UnityObject & UnityObjectPtr]] · [[Engine Facades]] · [[Array & ByteArray]] · [[Math Suite]] · [[TypeMap]] · [[GcHandle & WriteBarrier]]
-- **ESP Pipeline:** [[Screen & CameraProjection]] · [[TripleSnapshot & ObjectCache]] · [[Recipe - ESP & Aimbot Snapshot Pipeline]]
-- **Tooling & Live Inspection:** [[ObjectInspector]] · [[DevBridge]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Base Handles & Types:** [UnityObject & UnityObjectPtr](UnityObject%20&%20UnityObjectPtr.md) · [Engine Facades](Engine%20Facades.md) · [Array & ByteArray](../04%20-%20System%20Types/Array%20&%20ByteArray.md) · [Math Suite](../04%20-%20System%20Types/Math%20Suite.md) · [TypeMap](../04%20-%20System%20Types/TypeMap.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md)
+- **ESP Pipeline:** [Screen & CameraProjection](Screen%20&%20CameraProjection.md) · [TripleSnapshot & ObjectCache](TripleSnapshot%20&%20ObjectCache.md) · [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md)
+- **Tooling & Live Inspection:** [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md)

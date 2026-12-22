@@ -25,7 +25,7 @@ platforms:
 
 `Sx::Field` wraps IL2CPP's `FieldInfo*` metadata handle, giving you both full field metadata inspection (`Name`, `GetType`, `Parent`, `Offset`, `Flags`, `AccessName`, `Pattern`, `Dump`) and typed memory read/write access for both **instance fields** (`Ptr`, `Ref`, `Get`, `Set`) and **static / const literal fields** (`GetStatic`, `SetStatic`).
 
-Its most important safety guarantee: **every reference-type write through `Field::Set` automatically routes through `Sx::GcWriteField`** (`il2cpp_gc_wbarrier_set_field`), preventing incremental/generational GC corruption! In addition, reading/writing `std::string`, `std::string_view`, or `const char*` transparently converts UTF-8 $\leftrightarrow$ managed UTF-16 `Il2CppString*`, and reading/writing any `ManagedHandle` (`Sx::Object`, `Sx::String`, `Sx::List<T>`, [[Mirror]] handles, `Unity::Transform`, etc.) works directly without raw casts.
+Its most important safety guarantee: **every reference-type write through `Field::Set` automatically routes through `Sx::GcWriteField`** (`il2cpp_gc_wbarrier_set_field`), preventing incremental/generational GC corruption! In addition, reading/writing `std::string`, `std::string_view`, or `const char*` transparently converts UTF-8 $\leftrightarrow$ managed UTF-16 `Il2CppString*`, and reading/writing any `ManagedHandle` (`Sx::Object`, `Sx::String`, `Sx::List<T>`, [Mirror](Mirror.md) handles, `Unity::Transform`, etc.) works directly without raw casts.
 
 ---
 
@@ -65,11 +65,11 @@ Its most important safety guarantee: **every reference-type write through `Field
 | Signature | Description |
 | --- | --- |
 | `[[nodiscard]] std::string_view Name() const noexcept` | Field name (`il2cpp_field_get_name`), zero-copy view. |
-| `[[nodiscard]] Sx::Type GetType() const noexcept` | Field [[Type]] (`il2cpp_field_get_type`). |
+| `[[nodiscard]] Sx::Type GetType() const noexcept` | Field [Type](Type.md) (`il2cpp_field_get_type`). |
 | `[[nodiscard]] Sx::Type Type() const noexcept` | Alias for `GetType()`. |
-| `[[nodiscard]] Sx::Class Parent() const noexcept` | Declaring [[Class]] (`il2cpp_field_get_parent`). |
+| `[[nodiscard]] Sx::Class Parent() const noexcept` | Declaring [Class](Class.md) (`il2cpp_field_get_parent`). |
 | `[[nodiscard]] size_t Offset() const noexcept` | Byte offset (`il2cpp_field_get_offset`). For instance fields: offset from the `Il2CppObject*` header. For static fields: offset inside `Parent().StaticFieldData()`. |
-| `[[nodiscard]] uint32_t Flags() const noexcept` | ECMA-335 `FieldAttributes` bitmask (`Sx::FieldAttr::*` in [[Types & Handles]]). |
+| `[[nodiscard]] uint32_t Flags() const noexcept` | ECMA-335 `FieldAttributes` bitmask (`Sx::FieldAttr::*` in [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)). |
 | `[[nodiscard]] bool IsStatic() const noexcept` | `(Flags() & FieldAttr::Static) != 0`. (Note: `const` literal fields in C# also have the `Static` bit set!) |
 | `[[nodiscard]] bool IsLiteral() const noexcept` | `true` for C# `const` / enum constant fields (`il2cpp_field_is_literal` or `FieldAttr::Literal`). |
 | `[[nodiscard]] bool IsConst() const noexcept` | Inline alias for `IsLiteral()`. |
@@ -82,7 +82,7 @@ Its most important safety guarantee: **every reference-type write through `Field
 
 ### Instance Field Access
 
-All instance accessors accept any `Obj` supported by `Detail::UnwrapObject` ([[Marshal]]): `Sx::Object`, any `ManagedHandle` ([[Mirror]], `Unity::*`, `System::*`), `GcRoot<T>`, `GcPinned<T>`, or raw `Il2CppObject*` / `void*`.
+All instance accessors accept any `Obj` supported by `Detail::UnwrapObject` ([Marshal](../02%20-%20Platform%20&%20Core/Marshal.md)): `Sx::Object`, any `ManagedHandle` ([Mirror](Mirror.md), `Unity::*`, `System::*`), `GcRoot<T>`, `GcPinned<T>`, or raw `Il2CppObject*` / `void*`.
 
 | Signature | Behavior & Safety |
 | --- | --- |
@@ -152,24 +152,28 @@ Sx::Field FindObfuscatedAmmoField(Sx::Class weaponCls) {
 
 ## Gotchas & Best Practices
 
-> [!caution] Never Write Managed Object Pointers Through `Field::Ref<Il2CppObject*>()` or `Field::Ptr<void*>()`
-> `Ref<T>()` and `Ptr<T>()` return raw memory references that **bypass the GC write barrier**. Use them only for primitive/POD value types (`float`, `int32_t`, `Vector3`). For ANY reference type (`Il2CppObject*`, `Sx::String`, `Sx::Object`, [[Mirror]] handles), ALWAYS use `Field::Set(...)` so `Sx::GcWriteField` notifies the incremental garbage collector! See [[GcHandle & WriteBarrier]].
+> [!CAUTION]
+> **Never Write Managed Object Pointers Through `Field::Ref<Il2CppObject*>()` or `Field::Ptr<void*>()`**
+> `Ref<T>()` and `Ptr<T>()` return raw memory references that **bypass the GC write barrier**. Use them only for primitive/POD value types (`float`, `int32_t`, `Vector3`). For ANY reference type (`Il2CppObject*`, `Sx::String`, `Sx::Object`, [Mirror](Mirror.md) handles), ALWAYS use `Field::Set(...)` so `Sx::GcWriteField` notifies the incremental garbage collector! See [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md).
 
-> [!warning] Value-Type (`struct`) Fields Are Unboxed Inline — Do NOT Pass `T*` to `Set`
+> [!WARNING]
+> **Value-Type (`struct`) Fields Are Unboxed Inline — Do NOT Pass `T*` to `Set`**
 > If a C# class has a `UnityEngine.Vector3` field (a `struct`), pass a `Vector3` by value (`field.Set(obj, vec3)`), NOT `&vec3`. Passing a raw pointer `T*` triggers the pointer branch of `Field::Set`, which invokes `GcWriteField` and overwrites 8 bytes with the stack pointer address!
 
-> [!warning] `Ptr()` / `Get()` / `Set()` Return Null / No-Op on Static Fields
+> [!WARNING]
+> **`Ptr()` / `Get()` / `Set()` Return Null / No-Op on Static Fields**
 > `Ptr`, `Ref`, `Get`, and `Set` explicitly check `if (IsStatic()) return ...`. Always use `GetStatic<T>()` and `SetStatic(val)` for static fields (and call `cls.EnsureStaticInit()` if the class might not have been touched by game code yet).
 
-> [!tip] Cache Hot Fields with [[Mirror|MirrorField<T>]]
-> Every call to `Field::Offset()` invokes `il2cpp_field_get_offset`. In per-frame loops (ESP/Aimbot), use [[Mirror|MirrorField<T>]] or [[Bindings & BindingSet]] to cache the byte offset in a lock-free `std::atomic<size_t>` once!
+> [!TIP]
+> **Cache Hot Fields with [`MirrorField<T>`](Mirror.md)**
+> Every call to `Field::Offset()` invokes `il2cpp_field_get_offset`. In per-frame loops (ESP/Aimbot), use [`MirrorField<T>`](Mirror.md) or [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md) to cache the byte offset in a lock-free `std::atomic<size_t>` once!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Direct Neighbors**: [[Class]] · [[Type]] · [[Object]] · [[Property]]
-- **Caching & Queries**: [[Mirror]] · [[Query v2]] · [[Bindings & BindingSet]]
-- **Core Dependencies**: [[GcHandle & WriteBarrier]] · [[Marshal]] · [[Exports]] · [[Types & Handles]]
-- **System & Diagnostics**: [[String & SmallCStr]] · [[Math Suite]] · [[Watch & FieldWatcher]] · [[ObjectInspector]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Direct Neighbors**: [Class](Class.md) · [Type](Type.md) · [Object](Object.md) · [Property](Property.md)
+- **Caching & Queries**: [Mirror](Mirror.md) · [Query v2](Query%20v2.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md)
+- **Core Dependencies**: [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [Marshal](../02%20-%20Platform%20&%20Core/Marshal.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)
+- **System & Diagnostics**: [String & SmallCStr](../04%20-%20System%20Types/String%20&%20SmallCStr.md) · [Math Suite](../04%20-%20System%20Types/Math%20Suite.md) · [Watch & FieldWatcher](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md) · [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md)

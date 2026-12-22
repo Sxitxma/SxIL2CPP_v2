@@ -30,9 +30,10 @@ Walking a live garbage-collected heap is notoriously fragile because BoehmGC all
 1. Pre-collects all matching `Il2CppClass*` pointers (including subclasses or interface implementers) into an open-addressed `FlatPtrSet`.
 2. Disables BoehmGC across `[il2cpp_gc_foreach_heap .. GcRoot creation]` via an RAII `ScopedGcDisable` guard so matched instances cannot be swept before they are rooted.
 3. Inside the heap callback, reads word-0 (`Il2CppObject::klass`) via `std::memcpy` and performs a **pointer-value hash lookup only — never dereferencing word-0** (completely safe on raw `GC_malloc_atomic` blocks!) and performing **zero managed or GCHandle allocations** inside the callback.
-4. Roots every matched raw pointer into an RAII [[GcHandle & WriteBarrier|GcRoot<Il2CppObject>]] after the heap walk returns, then re-enables GC.
+4. Roots every matched raw pointer into an RAII [`GcRoot<Il2CppObject>`](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) after the heap walk returns, then re-enables GC.
 
-> [!info] Umbrella, Toggle & 4-Platform Support
+> [!NOTE]
+> **Umbrella, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Inspector/ObjectScanner.hpp`
 > - **Umbrellas:** `#include "./SxIL2CPP_v2/inspector.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **CMake Target:** `SxIL2CPP::Inspector`
@@ -114,21 +115,24 @@ void DumpAllDamageables(Sx::Class iDamageableInterface) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Run `FindHeapObjects` Inside a Per-Frame Render Loop
-> `il2cpp_gc_foreach_heap` walks the entire managed heap and temporarily suspends GC collection via `il2cpp_gc_disable`/`il2cpp_gc_enable`. Call it **on demand** (e.g., on scene load, hotkey, or DevBridge action), never every frame! For per-frame entity tracking, cache Unity objects in [[TripleSnapshot & ObjectCache|UnityObjectCache]] instead.
+> [!WARNING]
+> **Never Run `FindHeapObjects` Inside a Per-Frame Render Loop**
+> `il2cpp_gc_foreach_heap` walks the entire managed heap and temporarily suspends GC collection via `il2cpp_gc_disable`/`il2cpp_gc_enable`. Call it **on demand** (e.g., on scene load, hotkey, or DevBridge action), never every frame! For per-frame entity tracking, cache Unity objects in [UnityObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) instead.
 
-> [!warning] Release `GcRoot` Vectors Promptly
-> Every `GcRoot<Il2CppObject>` returned holds a strong `GCHandle` preventing garbage collection. Do not store the returned vector indefinitely across scene unloads — inspect or copy the handles you need (converting long-lived references to [[GcHandle & WriteBarrier|GcWeakRef]] or [[UnityObject & UnityObjectPtr|UnityObjectPtr]]) and let the vector go out of scope.
+> [!WARNING]
+> **Release `GcRoot` Vectors Promptly**
+> Every `GcRoot<Il2CppObject>` returned holds a strong `GCHandle` preventing garbage collection. Do not store the returned vector indefinitely across scene unloads — inspect or copy the handles you need (converting long-lived references to [GcWeakRef](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) or [UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md)) and let the vector go out of scope.
 
-> [!tip] Prefer `GameObject::FindObjectsByType` for `UnityEngine.Object` Subclasses
-> For `MonoBehaviour` / `Component` subclasses, [[Engine Facades|Unity::GameObject::FindObjectsByType]] uses Unity's native instance list and excludes destroyed-but-uncollected managed shells (`m_CachedPtr == nullptr`). Use `FindHeapObjects` when targeting non-Unity C# classes, interfaces, or when Unity's own APIs are stripped.
+> [!TIP]
+> **Prefer `GameObject::FindObjectsByType` for `UnityEngine.Object` Subclasses**
+> For `MonoBehaviour` / `Component` subclasses, [Unity::GameObject::FindObjectsByType](../05%20-%20Unity%20Engine/Engine%20Facades.md) uses Unity's native instance list and excludes destroyed-but-uncollected managed shells (`m_CachedPtr == nullptr`). Use `FindHeapObjects` when targeting non-Unity C# classes, interfaces, or when Unity's own APIs are stripped.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Companion Object Dumper:** [[ObjectInspector]]
-- **GC Safety & Weak Caching:** [[GcHandle & WriteBarrier]] · [[ManagedHandle & GC Safety]] · [[TripleSnapshot & ObjectCache]] · [[UnityObject & UnityObjectPtr]]
-- **Live Debugging Integration:** [[DevBridge]] (`RegisterObject`) · [[Watch & FieldWatcher]]
-- **Unity Alternative:** [[Engine Facades]] (`GameObject::FindObjectsByType`)
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Companion Object Dumper:** [ObjectInspector](ObjectInspector.md)
+- **GC Safety & Weak Caching:** [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md) · [TripleSnapshot & ObjectCache](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) · [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md)
+- **Live Debugging Integration:** [DevBridge](DevBridge.md) (`RegisterObject`) · [Watch & FieldWatcher](Watch%20&%20FieldWatcher.md)
+- **Unity Alternative:** [Engine Facades](../05%20-%20Unity%20Engine/Engine%20Facades.md) (`GameObject::FindObjectsByType`)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

@@ -30,10 +30,12 @@ platforms:
 
 # Unity Physics & Physics2D (`Physics`, `Collider`, `Rigidbody`, `RaycastHit`)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `include/SxIL2CPP/Unity/Physics.hpp` wraps Unity's 3D and 2D physics modules (`UnityEngine.Physics`, `UnityEngine.Physics2D`, `Collider`, `Rigidbody`, `Ray`, `LayerMask`, `RaycastHit`, `RaycastHit2D`) with **automatic Unity 2018–6000+ ABI resilience** and **graceful degradation** when a game strips `PhysicsModule` or `Physics2DModule` (e.g., 2D-only or UI-only games). It is the primary toolkit for **line-of-sight visibility checks**, **aimbot wallbang/occlusion queries**, **collider AABB extraction**, and **movement/velocity manipulation**.
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Unity 6 (6000+) vs. Unity 2018–2023 Automatic Probing:**
 >   - `Rigidbody::Velocity()` / `SetVelocity()` auto-probes Unity 6 `get_linearVelocity` / `set_linearVelocity` first, then seamlessly falls back to legacy `get_velocity` / `set_velocity`.
 >   - `Rigidbody::Drag()` / `SetDrag()` auto-probes Unity 6 `get_linearDamping` / `set_linearDamping` first, then falls back to `get_drag` / `set_drag`.
@@ -41,7 +43,7 @@ platforms:
 >   - `Physics::Raycast` / `Linecast` / `OverlapSphere` and `Physics2D::Raycast` cascade gracefully across stripped overloads (e.g., 5-arg → 4-arg → 3-arg).
 > - **Non-JB iOS (Titanox 6-Hook Budget):** Consumes **0 hardware breakpoint slots**.
 > - **Android Non-Root & BlueStacks:** Pure in-process IL2CPP bindings—zero root, zero external reads, safe across ARM64, ARM32, x86, and x86_64.
-> - **`TypeMapTraits` Integration:** Specializes `Sx::System::TypeMapTraits<T>` for `Ray`, `LayerMask`, `Collider`, and `Rigidbody` so they resolve cleanly via [[TypeMap]].
+> - **`TypeMapTraits` Integration:** Specializes `Sx::System::TypeMapTraits<T>` for `Ray`, `LayerMask`, `Collider`, and `Rigidbody` so they resolve cleanly via [TypeMap](../04%20-%20System%20Types/TypeMap.md).
 
 ---
 
@@ -221,16 +223,18 @@ void ScanNearbyColliders(const Sx::Unity::Vector3& playerPos, float radius) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Main-Thread Only — Never Raycast from an Overlay Render Thread!
-> PhysX / Box2D queries (`Physics::Raycast`, `Linecast`, `OverlapSphere`) MUST run on the Unity main thread (inside `Lifecycle::OnFrame` or `OnFixedUpdate`). Compute a `bool visible` flag per entity during snapshot collection and publish it via [[TripleSnapshot & ObjectCache|TripleSnapshot<T>]] to your render thread.
+> [!WARNING]
+> **Main-Thread Only — Never Raycast from an Overlay Render Thread!**
+> PhysX / Box2D queries (`Physics::Raycast`, `Linecast`, `OverlapSphere`) MUST run on the Unity main thread (inside `Lifecycle::OnFrame` or `OnFixedUpdate`). Compute a `bool visible` flag per entity during snapshot collection and publish it via [`TripleSnapshot<T>`](TripleSnapshot%20&%20ObjectCache.md) to your render thread.
 
-> [!tip] Watch Out for `LayerMask` Defaults on Stripped Games
+> [!TIP]
+> **Watch Out for `LayerMask` Defaults on Stripped Games**
 > If a game strips the 5-arg `Physics.Raycast(..., layerMask)` overload and falls back to the 3-arg overload, Unity's default mask (`DefaultRaycastLayers = ~4`, excluding `Ignore Raycast`) applies. Verify your target game's layer names once via `LayerMask::LayerToName(0..31)`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Base Handles & Math:** [[UnityObject & UnityObjectPtr]] · [[Engine Facades]] · [[Math Suite]] · [[TypeMap]]
-- **ESP / Aimbot Integration:** [[Screen & CameraProjection]] · [[TripleSnapshot & ObjectCache]] · [[Lifecycle]] · [[Recipe - ESP & Aimbot Snapshot Pipeline]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Base Handles & Math:** [UnityObject & UnityObjectPtr](UnityObject%20&%20UnityObjectPtr.md) · [Engine Facades](Engine%20Facades.md) · [Math Suite](../04%20-%20System%20Types/Math%20Suite.md) · [TypeMap](../04%20-%20System%20Types/TypeMap.md)
+- **ESP / Aimbot Integration:** [Screen & CameraProjection](Screen%20&%20CameraProjection.md) · [TripleSnapshot & ObjectCache](TripleSnapshot%20&%20ObjectCache.md) · [Lifecycle](Lifecycle.md) · [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md)

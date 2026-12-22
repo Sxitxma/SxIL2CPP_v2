@@ -32,7 +32,7 @@ platforms:
 
 Hardened Unity games sometimes strip `il2cpp_*` symbols from `GameAssembly.dll`, `libil2cpp.so`, or `UnityFramework`, or rename them with obfuscated prefixes/suffixes so `GetProcAddress` / `dlsym` fails during `Sx::Init()`.
 
-`Sx::Binary::ExportRecovery` runs a **4-stage automated recovery pipeline** and returns a lightweight, copyable `ExportResolver` functor that plugs **directly into [[Initializer|Sx::InitOptions::customExportResolver]]** (without even pulling `<functional>` into `ExportRecovery.hpp`!).
+`Sx::Binary::ExportRecovery` runs a **4-stage automated recovery pipeline** and returns a lightweight, copyable `ExportResolver` functor that plugs **directly into [Sx::InitOptions::customExportResolver](../02%20-%20Platform%20&%20Core/Initializer.md)** (without even pulling `<functional>` into `ExportRecovery.hpp`!).
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,8 @@ flowchart LR
     S4 --> R["ExportResolver<br/>-> Sx::InitOptions::customExportResolver"]
 ```
 
-> [!info] Opt-In Toggle & 4-Platform Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Binary/ExportRecovery.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_Binary` (`-DSX_ENABLE_BINARY_ANALYSIS=ON`)
 > - **Toggle:** `SX_ENABLE_BINARY_ANALYSIS` — defaults to **`0`** (`OFF`). When disabled, every method compiles to zero-overhead inline stubs returning empty reports / `nullptr`.
@@ -188,18 +189,20 @@ bool InitWithStrippedExportFallback() {
 
 ## Pitfalls & Best Practices
 
-> [!tip] Keep `enableStage4Verify = true`
+> [!TIP]
+> **Keep `enableStage4Verify = true`**
 > Stage 4 automatically rejects false positives pointing into non-executable data segments or `INT3`/`NOP` padding before `Sx::Init()` ever calls a recovered function pointer. Never disable Stage 4 unless debugging Stage 2/3 candidate heuristics.
 
-> [!warning] Run `ExportRecovery` Only After Both Modules Are Loaded
-> Stage 2 inspects `UnityPlayer.dll` / `libunity.so` / `UnityFramework` **after** Unity has resolved and populated its internal `il2cpp_*` function pointer table. Use [[ModuleWatcher]] or [[Initializer|Sx::InitAsync]] so you don't probe before `GameAssembly.dll` / `libil2cpp.so` is mapped and initialized.
+> [!WARNING]
+> **Run `ExportRecovery` Only After Both Modules Are Loaded**
+> Stage 2 inspects `UnityPlayer.dll` / `libunity.so` / `UnityFramework` **after** Unity has resolved and populated its internal `il2cpp_*` function pointer table. Use [ModuleWatcher](../02%20-%20Platform%20&%20Core/ModuleWatcher.md) or [Sx::InitAsync](../02%20-%20Platform%20&%20Core/Initializer.md) so you don't probe before `GameAssembly.dll` / `libil2cpp.so` is mapped and initialized.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Bootstrap Integration:** [[Initializer]] (`Sx::InitOptions::customExportResolver`) · [[Exports]] · [[DynLib]] · [[ModuleWatcher]]
-- **Internal Binary Pipeline:** [[Binary ImageView & FunctionIndex]] · [[Binary XRefEngine]] · [[SafeMem]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Obfuscation & Pattern Matching]] · [[Cross-Platform Architecture]]
-- **Recipes:** [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Bootstrap Integration:** [Initializer](../02%20-%20Platform%20&%20Core/Initializer.md) (`Sx::InitOptions::customExportResolver`) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [DynLib](../02%20-%20Platform%20&%20Core/DynLib.md) · [ModuleWatcher](../02%20-%20Platform%20&%20Core/ModuleWatcher.md)
+- **Internal Binary Pipeline:** [Binary ImageView & FunctionIndex](Binary%20ImageView%20&%20FunctionIndex.md) · [Binary XRefEngine](Binary%20XRefEngine.md) · [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)
+- **Recipes:** [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

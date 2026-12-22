@@ -27,15 +27,17 @@ platforms:
 
 # `HookHub` (Zero-JIT RCU Priority Hook Chains & Slot Multiplexer)
 
-> [!abstract] Plain-English Overview
-> In complex mods (or when combining gameplay mods with [[Tracer & Perfetto|Tracer]], [[Watch & FieldWatcher|Watch]], or multiple independent features), two modules often want to hook the exact same function. Installing two native hooks on one address fails (`Status::AlreadyHooked`) or wastes precious hardware breakpoints on Non-JB iOS.
+> [!NOTE]
+> **Plain-English Overview**
+> In complex mods (or when combining gameplay mods with [Tracer](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md), [Watch](../07%20-%20Dumpers%20Binary%20&%20Tooling/Watch%20&%20FieldWatcher.md), or multiple independent features), two modules often want to hook the exact same function. Installing two native hooks on one address fails (`Status::AlreadyHooked`) or wastes precious hardware breakpoints on Non-JB iOS.
 >
 > `Sx::Hook::HookHub` solves this with a **compile-time zero-JIT stub pool** (`kHookHubSlotsPerSignature = 32` static `__TEXT` functions per unique C++ signature—100% W^X and `arm64e` PAC safe!) combined with **lock-free RCU priority subscriber chains**. Subscribers `#2..#N` attaching to an already-hooked target spend **0 additional backend/Titanox slots**, run in deterministic ascending `priority` order, can override returns (`SkipOriginal(val)`), halt downstream listeners (`StopPropagation()`), or auto-detach after firing once (`AttachOneShot`).
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **100% Zero-JIT / W^X / `arm64e` PAC Safe:** Unlike trampoline-generating hook multiplexers that call `mmap(PROT_READ|PROT_WRITE|PROT_EXEC)` (which is **forbidden on Non-JB iOS** and flagged by anti-cheats on Android/Windows), `Detail::SignaturePool<Ret(Args...)>` instantiates 32 compile-time `Stub<0>..Stub<31>` functions directly inside signed `__TEXT` code!
 > - **Non-JB iOS (Titanox 6-Hook Budget):** Massive slot multiplier! Attaching 5 independent features to `Player::Update` consumes **only 1** Titanox slot (`SlotsSaved() == 4`), and `HookContext::Original(args...)` automatically invokes `Detail::ArmOriginalCall(target_)` immediately before calling the original function.
-> - **Zero Mutexes on the Hot Detour Path:** `SignaturePool::Dispatch()` acquires a cache-line-striped [[Quiescence|QuiescenceGuard]] and performs a single `std::atomic::load(memory_order_acquire)` of `const ChainSnapshot*`. Mutating subscribers (`Attach` / `Detach` / `OneShot` cleanup) builds a new sorted `ChainSnapshot`, atomically publishes it, and reclaims retired snapshots only after `WaitForQuiescence` confirms `IsIdle()` (or quarantines a slot if a hung thread times out—zero use-after-free!).
+> - **Zero Mutexes on the Hot Detour Path:** `SignaturePool::Dispatch()` acquires a cache-line-striped [QuiescenceGuard](Quiescence.md) and performs a single `std::atomic::load(memory_order_acquire)` of `const ChainSnapshot*`. Mutating subscribers (`Attach` / `Detach` / `OneShot` cleanup) builds a new sorted `ChainSnapshot`, atomically publishes it, and reclaims retired snapshots only after `WaitForQuiescence` confirms `IsIdle()` (or quarantines a slot if a hung thread times out—zero use-after-free!).
 > - **Android Non-Root, BlueStacks, Windows, Linux, Jailbroken iOS:** Works identically across all 4 platforms and Unity 2018–6000+. Automatically registers `HookHub::Shutdown` *after* `Hook::Init` so LIFO `Sx::Shutdown()` drains `HookHub` cleanly before tearing down the underlying hooking backend.
 
 ---
@@ -80,7 +82,7 @@ Passed by reference as the first parameter to every subscriber callback (`void(H
 
 ### `Sx::Hook::ChainHandle`
 
-Move-only RAII subscription handle returned by `HookHub::Attach` / `AttachOneShot`. Destroying the last `ChainHandle` for a target automatically unhooks the underlying backend after [[Quiescence]] draining (and if destroyed *inside* its own detour, defers teardown via `pendingCleanup` until `QuiescenceGuard` releases!).
+Move-only RAII subscription handle returned by `HookHub::Attach` / `AttachOneShot`. Destroying the last `ChainHandle` for a target automatically unhooks the underlying backend after [Quiescence](Quiescence.md) draining (and if destroyed *inside* its own detour, defers teardown via `pendingCleanup` until `QuiescenceGuard` releases!).
 
 | Method | Description |
 | --- | --- |
@@ -108,7 +110,7 @@ Move-only RAII subscription handle returned by `HookHub::Attach` / `AttachOneSho
 | `static size_t SlotsSaved() noexcept` | Total backend/HW slots saved via multiplexing (`sum(subscribers - 1)`). |
 | `static bool IsTargetHooked(void* target) noexcept` | Checks whether `target` (PAC-stripped) is currently hooked via `HookHub` native backing. |
 | `static size_t SubscriberCount(void* target) noexcept` | Number of active subscribers on `target`. |
-| `static void Shutdown() noexcept` | Detaches and tears down every `HookHub`-managed target cleanly (automatically registered with [[CacheRegistry]]). |
+| `static void Shutdown() noexcept` | Detaches and tears down every `HookHub`-managed target cleanly (automatically registered with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)). |
 
 ---
 
@@ -172,20 +174,23 @@ void ArmTokenSniffer(void* getTokenAddr) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Always Call `ctx.SkipOriginal(ret)` After Calling `ctx.Original(...)` Yourself!
+> [!WARNING]
+> **Always Call `ctx.SkipOriginal(ret)` After Calling `ctx.Original(...)` Yourself!**
 > By default, after all subscribers finish, `HookHub` automatically calls `ctx.Original(args...)` once unless `ctx.IsSkipped()` is `true`. If your callback calls `ctx.Original(...)` itself (to inspect or modify the return value), you **must** call `ctx.SkipOriginal(result)` (or `ctx.SkipOriginal()` for `void`)—otherwise the original function will execute **twice**!
 
-> [!caution] Every Subscriber on the Same Target Must Use the Exact Same `Signature`
+> [!CAUTION]
+> **Every Subscriber on the Same Target Must Use the Exact Same `Signature`**
 > `HookHub` keys stub pools by `&Detail::SignaturePool<Signature>::kTag`. Attaching a second subscriber to the same `target` with a mismatched C++ signature returns `Status::InvalidArgument` to prevent ABI stack corruption.
 
-> [!note] 32 Simultaneous Distinct Targets per Unique C++ Signature
+> [!NOTE]
+> **32 Simultaneous Distinct Targets per Unique C++ Signature**
 > Each distinct C++ function signature (`Ret(Args...)`) has a compile-time pool of `kHookHubSlotsPerSignature = 32` static stubs. Unlimited subscribers can share each target, and targets with *different* signatures each have their own 32-slot pool. If a target is unhooked cleanly (quiesced), its stub slot is immediately recycled; if quiescence times out on a hung thread, the slot is safely quarantined rather than causing a use-after-free.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Hooking & Memory MOC]]
-- **Built On Top Of `HookHub`:** [[SmartRouter & ICallHook]]
-- **Direct Dependencies:** [[Hook & ScopedHook]] · [[Quiescence]] · [[Titanox Non-JB iOS]] · [[Platform & ABI]] · [[CacheRegistry]]
-- **Budget Strategy:** [[Non-JB iOS 6-Hook Budget Strategy]] · [[Recipe - Non-JB iOS Mod Under 6-Hook Limit]]
+- **Layer MOC:** [_Hooking & Memory MOC](_Hooking%20&%20Memory%20MOC.md)
+- **Built On Top Of `HookHub`:** [SmartRouter & ICallHook](SmartRouter%20&%20ICallHook.md)
+- **Direct Dependencies:** [Hook & ScopedHook](Hook%20&%20ScopedHook.md) · [Quiescence](Quiescence.md) · [Titanox Non-JB iOS](Titanox%20Non-JB%20iOS.md) · [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md) · [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)
+- **Budget Strategy:** [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Recipe - Non-JB iOS Mod Under 6-Hook Limit](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-JB%20iOS%20Mod%20Under%206-Hook%20Limit.md)

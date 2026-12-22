@@ -29,7 +29,8 @@ Throughout a mod's lifetime, dozens of subsystems cache resolved `Il2CppClass*`,
 
 `CacheRegistry.hpp` provides a central, thread-safe **LIFO shutdown hook registry**. Subsystems and user code register cleanup callbacks once; during `Sx::Shutdown()`, `RunShutdownHooks()` invokes every registered callback in **reverse registration order (LIFO)** — while `Sx::IsInitialized()` is still `true` — so higher-level caches and GC roots tear down cleanly before lower-level core exports are wiped.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/CacheRegistry.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
@@ -114,16 +115,18 @@ void AttachSessionResource(int* resourceHandle) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Call `Sx::RegisterShutdownHook` Expecting It to Keep Captured Raw Pointers Alive Past Their Owner
+> [!WARNING]
+> **Never Call `Sx::RegisterShutdownHook` Expecting It to Keep Captured Raw Pointers Alive Past Their Owner**
 > If you register a capturing lambda pointing to a stack/heap object (`[this]() { ... }`), always store the returned `uint64_t` token and call `Sx::UnregisterShutdownHook(token)` in that object's destructor — otherwise `Sx::Shutdown()` could invoke a dangling `this` pointer!
 
-> [!tip] Prefer the Plain Function Pointer Overload for Static Singletons
+> [!TIP]
+> **Prefer the Plain Function Pointer Overload for Static Singletons**
 > `RegisterShutdownHook(&ClearCache)` is automatically deduplicated by pointer address and `noexcept`, making it safe to call from `std::call_once` or lazy init paths without tracking tokens.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Invoked By:** [[Initializer]] (`Sx::Shutdown()`)
-- **Registered Subsystems:** [[Bindings & BindingSet]] · [[ModuleWatcher]] · [[Profile]] · [[MetadataIndex]] · [[NameClassifier]] · [[Lifecycle]] · [[TypeMap]]
-- **Concepts:** [[ManagedHandle & GC Safety]]
+- **Invoked By:** [Initializer](Initializer.md) (`Sx::Shutdown()`)
+- **Registered Subsystems:** [Bindings & BindingSet](Bindings%20&%20BindingSet.md) · [ModuleWatcher](ModuleWatcher.md) · [Profile](Profile.md) · [MetadataIndex](../03%20-%20API%20&%20Reflection/MetadataIndex.md) · [NameClassifier](../03%20-%20API%20&%20Reflection/NameClassifier.md) · [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md) · [TypeMap](../04%20-%20System%20Types/TypeMap.md)
+- **Concepts:** [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)

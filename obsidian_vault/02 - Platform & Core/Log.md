@@ -26,11 +26,12 @@ platforms:
 
 ## Plain-English Overview
 
-`Sx::Log` is a zero-allocation-on-format, thread-safe logging system with 6 severity levels, platform-native default sinks (Win32 `OutputDebugStringA` + `stderr`, Android `logcat` with 1023-byte line chunking, Linux/iOS `stderr`), a **primary sink override** (`SetSink`), **up to 8 concurrent secondary sinks** (`AddSink` / `RemoveSink` — used by `DevBridge` live log streaming or file writers), and a built-in **64-entry chronological ring buffer** (`GetRecentLogs`) consumed by [[CrashGuard]] and [[DevBridge]].
+`Sx::Log` is a zero-allocation-on-format, thread-safe logging system with 6 severity levels, platform-native default sinks (Win32 `OutputDebugStringA` + `stderr`, Android `logcat` with 1023-byte line chunking, Linux/iOS `stderr`), a **primary sink override** (`SetSink`), **up to 8 concurrent secondary sinks** (`AddSink` / `RemoveSink` — used by `DevBridge` live log streaming or file writers), and a built-in **64-entry chronological ring buffer** (`GetRecentLogs`) consumed by [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) and [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md).
 
 When `SX_ENABLE_LOGGING` is set to `0` in `config.h`, every `SX_LOG_*` macro compiles completely out to `((void)0)` with zero binary string or formatting overhead.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/Log.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Log`
@@ -143,16 +144,18 @@ void EnableModFileLogging() {
 
 ## Pitfalls & Best Practices
 
-> [!tip] Use `AddSink` Instead of `SetSink` When Adding Extra Observers
+> [!TIP]
+> **Use `AddSink` Instead of `SetSink` When Adding Extra Observers**
 > `SetSink` *replaces* the default OS sink (`OutputDebugStringA` / `logcat` / `stderr`). Use `AddSink` to attach ImGui log windows, file loggers, or telemetry listeners without losing native debugger output — and always call `RemoveSink(token)` before freeing `userData`.
 
-> [!warning] Never Call `SX_LOG_*` Recursively From Inside Your Own `SinkFn`
+> [!WARNING]
+> **Never Call `SX_LOG_*` Recursively From Inside Your Own `SinkFn`**
 > Calling `Sx::Log::Write` from inside a registered sink invokes that sink again, causing infinite stack recursion.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Platform & ABI]] · [[Config & Umbrellas]]
-- **Consumers of `GetRecentLogs()` / `AddSink()`:** [[CrashGuard]] · [[DevBridge]] · [[DebugChecks]] · [[Bindings & BindingSet]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Cross-Platform Architecture]]
+- **Built On:** [Platform & ABI](Platform%20&%20ABI.md) · [Config & Umbrellas](Config%20&%20Umbrellas.md)
+- **Consumers of `GetRecentLogs()` / `AddSink()`:** [CrashGuard](../07%20-%20Dumpers%20Binary%20&%20Tooling/CrashGuard.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) · [DebugChecks](DebugChecks.md) · [Bindings & BindingSet](Bindings%20&%20BindingSet.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)

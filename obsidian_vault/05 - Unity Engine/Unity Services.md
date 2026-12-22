@@ -32,15 +32,17 @@ platforms:
 
 # Unity Services (`Application`, `Input`, `Cursor`, `PlayerPrefs`, `Resources`, `AssetBundle`, `Json`)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `include/SxIL2CPP/Unity/Services.hpp` provides clean, safe, version-resilient facades for Unity's everyday application and asset services: app metadata & FPS cap (`Application`), legacy input & New Input System detection (`Input`), mouse visibility/locking (`Cursor`), persistent key-value storage (`PlayerPrefs`), loaded/embedded asset queries (`Resources`), runtime bundle loading (`AssetBundle`), and managed object serialization (`Json` via `JsonUtility` with automatic `Newtonsoft.Json.JsonConvert` fallback).
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Unity 2018 – Unity 6 (6000+):**
 >   - **New Input System Safety:** On Unity 2020–6000+ projects configured to *"Input System Package (New) Only"*, calling `UnityEngine.Input.*` throws a managed `InvalidOperationException`. All `Sx::Unity::Input` methods use `BoundMethod::InvokeStatic` (via `il2cpp_runtime_invoke`, catching managed exceptions cleanly and returning `false`/`0`) instead of `CallDirect`, and `Input::UsesNewInputSystem()` probes `UnityEngine.InputSystem.InputSystem` so you can adapt cleanly!
 >   - **Json Fallback:** `Json::ToJson()` and `Json::FromJson()` prefer `UnityEngine.JsonUtility`, and automatically fall back to `Newtonsoft.Json.JsonConvert` (`SerializeObject` / `DeserializeObject`) if `JsonUtility` is stripped or absent.
 >   - **Overload Cascades:** `PlayerPrefs::GetInt/GetFloat/GetString` cascade from 2-arg `(key, default)` → 1-arg `(key)` guarded by `HasKey`; `AssetBundle::LoadFromFile` cascades from 1-arg `(path)` → 3-arg `(path, crc=0, offset=0)`; `AssetBundle::LoadAsset` cascades across `(name, Type)` → `(name)` → `(name, typeof(UnityEngine.Object))`.
-> - **Non-JB iOS (Titanox 6-Hook Budget):** Zero hardware breakpoint slots consumed. `Application::PersistentDataPath()` returns the jailed app's writable `Documents` sandbox directory (paired with [[Paths]]).
+> - **Non-JB iOS (Titanox 6-Hook Budget):** Zero hardware breakpoint slots consumed. `Application::PersistentDataPath()` returns the jailed app's writable `Documents` sandbox directory (paired with [Paths](../02%20-%20Platform%20&%20Core/Paths.md)).
 > - **Android Non-Root & BlueStacks:** `Application::PersistentDataPath()` returns the app's sandboxed `/storage/emulated/0/Android/data/<pkg>/files` or internal files directory without needing root. `AssetBundle::LoadFromFile()` can load custom shaders/models directly from the app sandbox.
 > - **`TypeMapTraits` Integration:** Specializes `Sx::System::TypeMapTraits<Sx::Unity::AssetBundle>`.
 
@@ -62,7 +64,7 @@ enum class CursorLockMode : int32_t {
 
 | Method | Unity Property |
 | --- | --- |
-| `static std::string Version()` | `Application.version` (game build version — great for [[Profile]] keys!) |
+| `static std::string Version()` | `Application.version` (game build version — great for [Profile](../02%20-%20Platform%20&%20Core/Profile.md) keys!) |
 | `static std::string UnityVersion()` | `Application.unityVersion` (e.g., `"2022.3.40f1"`, `"6000.0.23f1"`) |
 | `static std::string ProductName()` | `Application.productName` |
 | `static std::string Identifier()` | `Application.identifier` (Bundle ID / Android package name) |
@@ -182,20 +184,23 @@ void DumpManagedSaveObject(Sx::Object saveData) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] `Resources::FindObjectsOfTypeAll()` Includes Uninstantiated Prefabs & Assets
+> [!WARNING]
+> **`Resources::FindObjectsOfTypeAll()` Includes Uninstantiated Prefabs & Assets**
 > Unlike `GameObject::FindObjectsByType()`, `Resources::FindObjectsOfTypeAll()` returns **prefab templates and asset objects** in addition to live scene instances! Filter `GameObject` results by checking `go.ActiveInHierarchy()` or checking whether the object belongs to a valid loaded `Scene` if you only want live scene actors.
 
-> [!tip] `JsonUtility` Limitations vs. `Newtonsoft.Json`
-> Unity's `JsonUtility` only serializes `[Serializable]` classes/structs with public or `[SerializeField]` fields and ignores `Dictionary<K,V>` and properties. If `Json::ToJson()` returns `"{}"` on a game object containing dictionaries or auto-properties, inspect fields directly via [[ObjectInspector]] or invoke `Newtonsoft.Json` explicitly if present.
+> [!TIP]
+> **`JsonUtility` Limitations vs. `Newtonsoft.Json`**
+> Unity's `JsonUtility` only serializes `[Serializable]` classes/structs with public or `[SerializeField]` fields and ignores `Dictionary<K,V>` and properties. If `Json::ToJson()` returns `"{}"` on a game object containing dictionaries or auto-properties, inspect fields directly via [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md) or invoke `Newtonsoft.Json` explicitly if present.
 
-> [!note] Check `Input::UsesNewInputSystem()` on Modern Unity Games
+> [!NOTE]
+> **Check `Input::UsesNewInputSystem()` on Modern Unity Games**
 > If `Input::UsesNewInputSystem()` returns `true` and `Input::GetKey()` always returns `false`, the game disabled the Legacy Input Manager. Read OS input directly (e.g., Win32 `WndProc`/`GetAsyncKeyState`, Android `AInputEvent`, or iOS `UIEvent`/touches) or reflect `UnityEngine.InputSystem.Keyboard.current`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Related Unity Modules:** [[UnityObject & UnityObjectPtr]] · [[Engine Facades]] · [[Rendering & Shaders]] · [[Lifecycle]]
-- **Platform & Persistence:** [[Paths]] · [[Profile]] · [[TypeMap]] · [[Object]]
-- **Live Debugging:** [[ObjectInspector]] · [[DevBridge]] · [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Related Unity Modules:** [UnityObject & UnityObjectPtr](UnityObject%20&%20UnityObjectPtr.md) · [Engine Facades](Engine%20Facades.md) · [Rendering & Shaders](Rendering%20&%20Shaders.md) · [Lifecycle](Lifecycle.md)
+- **Platform & Persistence:** [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [Profile](../02%20-%20Platform%20&%20Core/Profile.md) · [TypeMap](../04%20-%20System%20Types/TypeMap.md) · [Object](../03%20-%20API%20&%20Reflection/Object.md)
+- **Live Debugging:** [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) · [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)

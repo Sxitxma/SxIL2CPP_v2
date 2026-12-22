@@ -29,7 +29,8 @@ platforms:
 
 Because `constexpr` flags work inside `if constexpr (...)`, both library internals and user mods can branch on platform/architecture without preprocessor `#if` spaghetti while guaranteeing dead branches are eliminated at compile time.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Platform/Platform.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Platform`
@@ -53,7 +54,7 @@ Because `constexpr` flags work inside `if constexpr (...)`, both library interna
 | `SX_COMPILER_CLANG` | `1` on `__clang__` (non-MSVC), else `0` | Detects Clang / Apple Clang / Android NDK Clang. |
 | `SX_COMPILER_GCC` | `1` on `__GNUC__` (non-Clang), else `0` | Detects GNU GCC. |
 | `SX_FORCEINLINE` | `__forceinline` (MSVC) / `__attribute__((always_inline)) inline` (Clang/GCC) | Forces function inlining for hot-path accessors. |
-| `SX_NOINLINE` | `__declspec(noinline)` (MSVC) / `__attribute__((noinline))` (Clang/GCC) | Prevents inlining (critical for SEH / `sigsetjmp` frames in [[SafeMem]]). |
+| `SX_NOINLINE` | `__declspec(noinline)` (MSVC) / `__attribute__((noinline))` (Clang/GCC) | Prevents inlining (critical for SEH / `sigsetjmp` frames in [SafeMem](SafeMem.md)). |
 | `SX_HAS_PAC` | `1` iff `__has_feature(ptrauth_calls)`, else `0` | Enables `<ptrauth.h>` PAC stripping and signing on Apple `arm64e` toolchains. |
 
 ### 2. Compile-Time `constexpr` Predicates (`namespace Sx::Platform`)
@@ -123,16 +124,18 @@ void LogPlatformCapabilities() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Subtract `ModuleBase()` from an Unstripped `arm64e` Function Pointer
+> [!WARNING]
+> **Never Subtract `ModuleBase()` from an Unstripped `arm64e` Function Pointer**
 > On `arm64e` iOS devices, raw `MethodInfo::methodPointer` values carry non-zero PAC authentication bits in bits 48..63. Subtracting `ModuleBase()` without `SX_STRIP_PAC(...)` yields a corrupted multi-petabyte RVA and triggers an access violation if dereferenced as data!
 
-> [!tip] Always Re-Sign Function Pointers Written Into Executable Tables on `arm64e`
-> When patching function pointers manually into C++ vtables or IL2CPP `VirtualInvokeData` slots, wrap the detour address with `SX_SIGN_PAC_FN(detour)` (or use [[VTableHook]], which handles PAC signing automatically).
+> [!TIP]
+> **Always Re-Sign Function Pointers Written Into Executable Tables on `arm64e`**
+> When patching function pointers manually into C++ vtables or IL2CPP `VirtualInvokeData` slots, wrap the detour address with `SX_SIGN_PAC_FN(detour)` (or use [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md), which handles PAC signing automatically).
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Config & Umbrellas]]
-- **Used Directly By:** [[DynLib]] · [[SafeMem]] · [[Paths]] · [[Env]] · [[Types & Handles]] · [[VTableHook]] · [[Memory Patch]]
-- **Concepts:** [[Cross-Platform Architecture]] · [[Non-JB iOS 6-Hook Budget Strategy]] · [[Compile-Time & Opt-In Policy]]
+- **Built On:** [Config & Umbrellas](Config%20&%20Umbrellas.md)
+- **Used Directly By:** [DynLib](DynLib.md) · [SafeMem](SafeMem.md) · [Paths](Paths.md) · [Env](Env.md) · [Types & Handles](Types%20&%20Handles.md) · [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md) · [Memory Patch](../06%20-%20Hooking%20&%20Memory/Memory%20Patch.md)
+- **Concepts:** [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md) · [Non-JB iOS 6-Hook Budget Strategy](../01%20-%20Concepts/Non-JB%20iOS%206-Hook%20Budget%20Strategy.md) · [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md)

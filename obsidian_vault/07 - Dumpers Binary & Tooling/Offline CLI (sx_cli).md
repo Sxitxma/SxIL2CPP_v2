@@ -28,14 +28,15 @@ platforms:
 
 ## Plain-English Overview
 
-`tools/sx_cli.py` is the unified host-side companion CLI for **SxIL2CPP_v2**. Written strictly with the **Python 3.10+ standard library** (`zero pip install`, zero external packages), it runs identically on Windows, Linux, and macOS and turns JSON Schema v1 dumps produced by [[Dumper Pipeline]] or [[DevBridge]] into actionable reverse-engineering deliverables:
+`tools/sx_cli.py` is the unified host-side companion CLI for **SxIL2CPP_v2**. Written strictly with the **Python 3.10+ standard library** (`zero pip install`, zero external packages), it runs identically on Windows, Linux, and macOS and turns JSON Schema v1 dumps produced by [Dumper Pipeline](Dumper%20Pipeline.md) or [DevBridge](DevBridge.md) into actionable reverse-engineering deliverables:
 
 1. **`diff`** — Semantically matches renamed and BeeByte-obfuscated classes, fields, and methods across game updates and outputs a **Broken Binding Report**.
-2. **`sdkgen`** — Generates warning-free (`/W4 /WX`) C++20 [[Mirror|Sx::Mirror]] or `constexpr` offset headers, with **`--matrix` cross-platform intersection** that synthesizes [[Query v2|Sx::ClassQuery]] builders proven unique across Windows, Android, and iOS simultaneously.
+2. **`sdkgen`** — Generates warning-free (`/W4 /WX`) C++20 [Sx::Mirror](../03%20-%20API%20&%20Reflection/Mirror.md) or `constexpr` offset headers, with **`--matrix` cross-platform intersection** that synthesizes [Sx::ClassQuery](../03%20-%20API%20&%20Reflection/Query%20v2.md) builders proven unique across Windows, Android, and iOS simultaneously.
 3. **`export`** — Generates ready-to-load symbol/comment/offset scripts for **6 reverse-engineering tools**: IDA Pro, Ghidra, Binary Ninja, x64dbg, Cheat Engine, and Frida.
-4. **`connect`** — Zero-dependency HTTP JSON-RPC 2.0 client, interactive REPL, and streaming dump downloader for a live [[DevBridge]] server.
+4. **`connect`** — Zero-dependency HTTP JSON-RPC 2.0 client, interactive REPL, and streaming dump downloader for a live [DevBridge](DevBridge.md) server.
 
-> [!info] Host Requirements & Target Platform Compatibility
+> [!NOTE]
+> **Host Requirements & Target Platform Compatibility**
 > - **Location:** `tools/sx_cli.py`
 > - **Dependencies:** Python **3.10+** standard library only (`argparse`, `json`, `urllib.request`, `hashlib`, `re`, `pathlib`, etc.) — **zero `pip install`**.
 > - **Input Format:** JSON Schema v1 files from `Sx::Dumper::Json()`, `Sx::Dumper::RunPipeline()`, or `DevBridge` `GET /dump?mode=json`.
@@ -48,7 +49,7 @@ platforms:
 ### 1. `diff` — Semantic Update Matcher & Broken Binding Report
 
 Matches classes, fields, and methods between two game builds even when 100% of symbol names are randomized by BeeByte or Obfuz. Uses a two-pass engine:
-- **Pass 1:** Exact anchors for non-obfuscated classes (using the same obfuscation classifier heuristics as [[NameClassifier]]).
+- **Pass 1:** Exact anchors for non-obfuscated classes (using the same obfuscation classifier heuristics as [NameClassifier](../03%20-%20API%20&%20Reflection/NameClassifier.md)).
 - **Pass 2:** Greedy globally-unique bipartite matching scored on normalized parent type (`0.16`), interface set Jaccard (`0.10`), field type multiset Jaccard + ordered field sequence LCS (`0.34`), method signature multiset Jaccard (`0.26`), instance size / field offsets / token stability (`0.10`), and image / declaring-type context (`0.04`); enums are scored on literal value sets (`0.60`), non-obfuscated `(name, value)` pairs (`0.25`), image (`0.10`), and token (`0.05`).
 - **Member Matching:** Matches fields and methods inside each paired class by (1) exact non-obfuscated name, (2) unique canonical pattern (`confidence: 0.96`), then (3) structural type/signature + offset/slot/index proximity.
 
@@ -82,7 +83,8 @@ python tools/sx_cli.py sdkgen <dump> --out <file_or_dir> [options]
 | `--include-header <path>` | No | `include.h` | Header path emitted in `#include "..."` for `mirror` mode. |
 | `--namespace <ns>` | No | `GameSDK` | Root C++ namespace for generated code. |
 
-> [!tip] Obfuscated & Colliding Member Handling in `sdkgen`
+> [!TIP]
+> **Obfuscated & Colliding Member Handling in `sdkgen`**
 > - **Obfuscated class names:** Synthesizes a parenthesized `::Sx::ClassQuery{}` combining `.Inherits()`, `.Implements()`, `.HasFieldMultiset()`, `.HasMethod()`, `.IsValueType()`, optional `.HasFieldCount()`, and `.Unique()`, simulated against every dump in `--matrix` to prove uniqueness.
 > - **Obfuscated fields/methods:** Uses `FieldQuery{}.Pattern("...").Unique()` / `MethodQuery{}.Pattern("...").Unique()` when unique and consistent across all matrix dumps; falls back automatically to `.Nth(rank)` with a `// [LINTER WARNING]` comment on pattern collisions or overloads.
 > - **Safe C++ identifiers:** Escapes C++ keywords, Windows macro collisions (`min`, `max`, `GetObject`, `SendMessage`, `Yield`, etc.), and `Sx::Mirror` reserved member names (`Raw`, `Valid`, `Cast`, `As`, `New`, etc.), hashing obfuscated symbols into deterministic `ObfClass_<sha1>` / `field_<sha1>` identifiers.
@@ -115,7 +117,7 @@ python tools/sx_cli.py export --target <target> <dump> --out <path> [--filter <c
 
 ### 4. `connect` — Live `Sx::DevBridge` REPL, Single-Shot RPC & Dump Client
 
-Connects directly to a running [[DevBridge]] instance (local PC, `adb forward` Android USB, or `iproxy` iOS USB) using `Authorization: Bearer <token>` and `?token=` headers.
+Connects directly to a running [DevBridge](DevBridge.md) instance (local PC, `adb forward` Android USB, or `iproxy` iOS USB) using `Authorization: Bearer <token>` and `?token=` headers.
 
 ```bash
 python tools/sx_cli.py connect <host:port> [options]
@@ -191,18 +193,20 @@ python tools/sx_cli.py connect 127.0.0.1:9229 --token dev-secret \
 
 ## Pitfalls & Best Practices
 
-> [!warning] Beware C++ `<:` Digraphs in Generated Code
+> [!WARNING]
+> **Beware C++ `<:` Digraphs in Generated Code**
 > `sdkgen` explicitly wraps generated `::Sx::ClassQuery{}`, `::Sx::FieldQuery{}`, and `::Sx::MethodQuery{}` expressions in parentheses (e.g., `(::Sx::ClassQuery{}...)`) so macro arguments never split on commas inside initializer lists and `<::Sx::...` never triggers C++ `<:` digraph parsing errors. Keep parenthesized expressions intact when hand-editing generated SDKs.
 
-> [!tip] Use `--matrix` Early When Shipping Multi-Platform Mods
+> [!TIP]
+> **Use `--matrix` Early When Shipping Multi-Platform Mods**
 > Unity's Managed Stripping Level often strips platform-specific methods or shifts struct padding between Win64, Android ARM64, and iOS ARM64. Passing all platform dumps via `--matrix` catches stripped members at codegen time instead of runtime.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Dump Producers:** [[Dumper Pipeline]] · [[DevBridge]]
-- **Generated C++20 Targets:** [[Mirror]] · [[Query v2]] · [[Bindings & BindingSet]] · [[Profile]] · [[NameClassifier]]
-- **Concepts:** [[Obfuscation & Pattern Matching]] · [[Cross-Platform Architecture]]
-- **Recipes:** [[Recipe - Surviving BeeByte Obfuscation & Game Updates]] · [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Dump Producers:** [Dumper Pipeline](Dumper%20Pipeline.md) · [DevBridge](DevBridge.md)
+- **Generated C++20 Targets:** [Mirror](../03%20-%20API%20&%20Reflection/Mirror.md) · [Query v2](../03%20-%20API%20&%20Reflection/Query%20v2.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md) · [Profile](../02%20-%20Platform%20&%20Core/Profile.md) · [NameClassifier](../03%20-%20API%20&%20Reflection/NameClassifier.md)
+- **Concepts:** [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)
+- **Recipes:** [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md) · [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

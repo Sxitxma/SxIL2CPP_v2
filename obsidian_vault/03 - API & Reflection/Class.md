@@ -26,9 +26,9 @@ platforms:
 
 `Sx::Class` is the centerpiece of SxIL2CPP_v2's reflection model, wrapping IL2CPP's `Il2CppClass*`. Every C# `class`, `struct`, `enum`, `interface`, delegate, array type, and inflated generic specialization is represented at runtime by an `Il2CppClass*`.
 
-From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, `IsAssignableFrom`, `IsSubclassOf`, `Implements`), walk nested types (`DeclaringType`, `NestedClasses`, `NestedClass`), query fields/methods/properties/events by name, index, offset, pattern, or [[Query v2]], instantiate managed objects (`Instantiate`), inflate open generics (`Inflate`), and grab 24 cached BCL classes via `Class::WellKnown`.
+From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, `IsAssignableFrom`, `IsSubclassOf`, `Implements`), walk nested types (`DeclaringType`, `NestedClasses`, `NestedClass`), query fields/methods/properties/events by name, index, offset, pattern, or [Query v2](Query%20v2.md), instantiate managed objects (`Instantiate`), inflate open generics (`Inflate`), and grab 24 cached BCL classes via `Class::WellKnown`.
 
-**Performance architecture (`src/API/Class.cpp`)**: Field and method tables are cached lazily per `Il2CppClass*` in an internal lock-free open-addressed **`FlatClassTable`** holding immutable `ClassMetadataSlab` arrays (with pre-extracted `std::string_view` names and method parameter counts). After first load, `FieldsSpan()`, `MethodsSpan()`, `Field(name)`, and `Method(name, argCount)` execute with **zero mutex locks, zero atomic RMWs, zero vector copies, and zero heap allocations**. Retired table buffers stay alive until `Sx::Shutdown()` invokes [[CacheRegistry]] cleanup, guaranteeing that returned `std::span`s remain valid for the entire active runtime session.
+**Performance architecture (`src/API/Class.cpp`)**: Field and method tables are cached lazily per `Il2CppClass*` in an internal lock-free open-addressed **`FlatClassTable`** holding immutable `ClassMetadataSlab` arrays (with pre-extracted `std::string_view` names and method parameter counts). After first load, `FieldsSpan()`, `MethodsSpan()`, `Field(name)`, and `Method(name, argCount)` execute with **zero mutex locks, zero atomic RMWs, zero vector copies, and zero heap allocations**. Retired table buffers stay alive until `Sx::Shutdown()` invokes [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) cleanup, guaranteeing that returned `std::span`s remain valid for the entire active runtime session.
 
 ---
 
@@ -46,7 +46,7 @@ From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, 
 | **Wrapped Pointer** | `Il2CppClass*` |
 | **Layout** | `sizeof(Sx::Class) == sizeof(void*)`, trivially copyable, `constexpr`-constructible |
 | **Inherits `ManagedHandleTag`?** | **No** — wraps an immortal IL2CPP VM type descriptor, not a GC heap object |
-| **Internal Caches** | Lock-free `FlatClassTable` (fields/methods slabs), `std::shared_mutex` generic inflation cache (`g_classInflateCache`), and 24 lock-free `std::atomic<Il2CppClass*>` `WellKnown` slots — all cleared cleanly on `Sx::Shutdown()` via [[CacheRegistry]] |
+| **Internal Caches** | Lock-free `FlatClassTable` (fields/methods slabs), `std::shared_mutex` generic inflation cache (`g_classInflateCache`), and 24 lock-free `std::atomic<Il2CppClass*>` `WellKnown` slots — all cleared cleanly on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) |
 
 ---
 
@@ -73,7 +73,7 @@ From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, 
 | `[[nodiscard]] std::string FullName() const` | Walks the entire `DeclaringType()` chain (up to depth 32) and prefixes the outermost type's namespace: `"Namespace.Outer.Inner"`. |
 | `[[nodiscard]] Class Parent() const noexcept` | Direct base class (`il2cpp_class_get_parent`), or invalid for `System.Object` and interfaces. |
 | `[[nodiscard]] Class DeclaringType() const noexcept` | Enclosing class for nested types (`il2cpp_class_get_declaring_type`), or invalid for top-level types. |
-| `[[nodiscard]] Image GetImage() const noexcept` | Owning [[Image]] (`il2cpp_class_get_image`). |
+| `[[nodiscard]] Image GetImage() const noexcept` | Owning [Image](Image.md) (`il2cpp_class_get_image`). |
 | `[[nodiscard]] std::vector<Class> Parents() const` | Full ancestor chain `[Parent(), Parent().Parent(), ...]` up to `System.Object` (cycle-guarded at depth 64). |
 | `[[nodiscard]] std::vector<Class> Interfaces() const` | Direct interfaces reported by `il2cpp_class_get_interfaces`. |
 | `[[nodiscard]] std::vector<Class> NestedClasses() const` | Direct nested types reported by `il2cpp_class_get_nested_types`. |
@@ -86,7 +86,7 @@ From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, 
 
 | Signature | Description |
 | --- | --- |
-| `[[nodiscard]] uint32_t Flags() const noexcept` | ECMA-335 `TypeAttributes` bitmask (`Sx::TypeAttr::*` in [[Types & Handles]]). |
+| `[[nodiscard]] uint32_t Flags() const noexcept` | ECMA-335 `TypeAttributes` bitmask (`Sx::TypeAttr::*` in [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)). |
 | `[[nodiscard]] bool IsValueType() const noexcept` | `true` for C# `struct`s, primitives, and `enum`s (`il2cpp_class_is_valuetype`). |
 | `[[nodiscard]] bool IsEnum() const noexcept` | `true` for C# `enum` types (`il2cpp_class_is_enum`). |
 | `[[nodiscard]] bool IsInterface() const noexcept` | `true` for interfaces (`il2cpp_class_is_interface`). |
@@ -95,7 +95,7 @@ From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, 
 | `[[nodiscard]] bool IsInflated() const noexcept` | `true` for closed/inflated generic instances such as `List<int>` (`il2cpp_class_is_inflated`). |
 | `[[nodiscard]] int32_t InstanceSize() const noexcept` | Managed instance byte size including `Il2CppObject` header (`il2cpp_class_instance_size`). |
 | `[[nodiscard]] Class ElementClass() const noexcept` | Array element class, enum underlying class, or self (`il2cpp_class_get_element_class`). |
-| `[[nodiscard]] Sx::Type GetType() const noexcept` | Returns the class's [[Type]] descriptor (`il2cpp_class_get_type`). |
+| `[[nodiscard]] Sx::Type GetType() const noexcept` | Returns the class's [Type](Type.md) descriptor (`il2cpp_class_get_type`). |
 | `[[nodiscard]] Sx::Type Type() const noexcept` | Inline alias for `GetType()`. |
 | `[[nodiscard]] void* StaticFieldData() const noexcept` | Raw pointer to the class's static field storage buffer (`il2cpp_class_get_static_field_data`). Call `EnsureStaticInit()` first if the type's `.cctor` may not have run yet. |
 | `void EnsureStaticInit() const noexcept` | Invokes `il2cpp_runtime_class_init(raw_)` to guarantee static constructors (`.cctor`) and static field storage are initialized. |
@@ -106,10 +106,10 @@ From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, 
 | --- | --- |
 | `[[nodiscard]] std::span<FieldInfo* const> FieldsSpan() const noexcept` | **Zero-copy, lock-free** span of all declared `FieldInfo*` entries on `this` class (backed by `FlatClassTable`). Valid until `Sx::Shutdown()`. |
 | `[[nodiscard]] std::span<const MethodInfo* const> MethodsSpan() const noexcept` | **Zero-copy, lock-free** span of all declared `const MethodInfo*` entries on `this` class. Valid until `Sx::Shutdown()`. |
-| `[[nodiscard]] std::vector<Sx::Field> Fields() const` | Copies `FieldsSpan()` into a vector of [[Field]] handles. |
-| `[[nodiscard]] std::vector<Sx::Method> Methods() const` | Copies `MethodsSpan()` into a vector of [[Method]] handles. |
-| `[[nodiscard]] std::vector<Sx::Property> Properties() const` | Enumerates declared [[Property]] handles via `il2cpp_class_get_properties`. |
-| `[[nodiscard]] std::vector<Sx::Event> Events() const` | Enumerates declared [[Event]] handles via `il2cpp_class_get_events`. |
+| `[[nodiscard]] std::vector<Sx::Field> Fields() const` | Copies `FieldsSpan()` into a vector of [Field](Field.md) handles. |
+| `[[nodiscard]] std::vector<Sx::Method> Methods() const` | Copies `MethodsSpan()` into a vector of [Method](Method.md) handles. |
+| `[[nodiscard]] std::vector<Sx::Property> Properties() const` | Enumerates declared [Property](Property.md) handles via `il2cpp_class_get_properties`. |
+| `[[nodiscard]] std::vector<Sx::Event> Events() const` | Enumerates declared [Event](Event.md) handles via `il2cpp_class_get_events`. |
 
 ### Field Lookup & Pattern Matching
 
@@ -120,7 +120,7 @@ From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, 
 | `[[nodiscard]] Sx::Field FieldByOffset(size_t offset, bool isStatic = false) const` | Finds the declared field whose `IsStatic() == isStatic && Offset() == offset`. |
 | `[[nodiscard]] Sx::Field FieldByPattern(std::string_view pattern) const` | Exact match against `Field::Pattern()` (e.g. `"{private, Single, _health}"` or `"{private, nullptr, nullptr}"`). |
 | `[[nodiscard]] Sx::Field FieldByPatternContains(std::string_view fragment) const` | Substring match against `Field::Pattern()`. |
-| `[[nodiscard]] Sx::Field FindField(const FieldQuery& query) const` | Returns the first declared field where `query.Matches(f)` is `true`. Note: for `Between`/`Nth`/`Unique` semantics across declared fields, `query.Find(cls)` is also available directly on [[Query v2\|FieldQuery]]. |
+| `[[nodiscard]] Sx::Field FindField(const FieldQuery& query) const` | Returns the first declared field where `query.Matches(f)` is `true`. Note: for `Between`/`Nth`/`Unique` semantics across declared fields, `query.Find(cls)` is also available directly on [FieldQuery](Query%20v2.md). |
 | `[[nodiscard]] std::string FieldPattern() const` | Concatenates every declared field's `Pattern()` into `"{ {f0}, {f1}, ... }"` (parity with AdvancedDumper format). |
 
 ### Method Lookup & Pattern Matching
@@ -137,15 +137,15 @@ From a `Class`, you can inspect inheritance (`Parent`, `Parents`, `Interfaces`, 
 
 | Signature | Description |
 | --- | --- |
-| `[[nodiscard]] Sx::Property Property(std::string_view name, bool includeInherited = true) const` | Looks up a [[Property]] by exact name (using `il2cpp_class_get_property_from_name`, with iterator fallback), optionally walking `Parent()`. |
-| `[[nodiscard]] Sx::Event Event(std::string_view name, bool includeInherited = true) const` | Looks up an [[Event]] by exact name (iterating `il2cpp_class_get_events`), optionally walking `Parent()`. |
+| `[[nodiscard]] Sx::Property Property(std::string_view name, bool includeInherited = true) const` | Looks up a [Property](Property.md) by exact name (using `il2cpp_class_get_property_from_name`, with iterator fallback), optionally walking `Parent()`. |
+| `[[nodiscard]] Sx::Event Event(std::string_view name, bool includeInherited = true) const` | Looks up an [Event](Event.md) by exact name (iterating `il2cpp_class_get_events`), optionally walking `Parent()`. |
 
 ### Instantiation & Generic Inflation
 
 | Signature | Description |
 | --- | --- |
-| `[[nodiscard]] Sx::Object Instantiate(bool callCtor = true) const` | Allocates a managed instance via `il2cpp_object_new`. If `callCtor == true`, invokes the parameterless constructor (catching and logging any managed exception via `il2cpp_runtime_object_init_exception`, with fallback to `il2cpp_runtime_object_init` or `.ctor()`). Returns an invalid [[Object]] if the constructor throws! |
-| `[[nodiscard]] Sx::Object Instantiate(bool callCtor, Sx::Exception& outException) const` | Same as above, also returning the thrown [[Exception]] in `outException` if construction fails. |
+| `[[nodiscard]] Sx::Object Instantiate(bool callCtor = true) const` | Allocates a managed instance via `il2cpp_object_new`. If `callCtor == true`, invokes the parameterless constructor (catching and logging any managed exception via `il2cpp_runtime_object_init_exception`, with fallback to `il2cpp_runtime_object_init` or `.ctor()`). Returns an invalid [Object](Object.md) if the constructor throws! |
+| `[[nodiscard]] Sx::Object Instantiate(bool callCtor, Sx::Exception& outException) const` | Same as above, also returning the thrown [Exception](Exception.md) in `outException` if construction fails. |
 | `[[nodiscard]] Class Inflate(std::span<const Class> typeArgs) const` | Thread-safe cached generic class inflation (``List`1`` + `[Int32]` -> `List<Int32>`). Performs `System.Type.MakeGenericType(Type[])` reflection **outside** the cache lock (writing array elements with `GcWriteField`), converts via `il2cpp_class_from_system_type`, and caches the resulting `Il2CppClass*`. Returns `*this` if `typeArgs.empty()`. |
 
 ### `Class::WellKnown` — Cached BCL Shortcuts
@@ -219,22 +219,25 @@ Sx::Method FindObfuscatedMethodAfterUpdate(Sx::Class playerCls) {
 
 ## Gotchas & Best Practices
 
-> [!warning] Never `Instantiate(true)` on a `UnityEngine.MonoBehaviour` or `Component`
-> Unity forbids constructing `MonoBehaviour` subclasses via raw `il2cpp_object_new` — it creates a C# shell with no native C++ Unity engine peer (`m_CachedPtr == nullptr`). Use `GameObject::AddComponent` from [[Engine Facades]] instead. `Class::Instantiate()` is for plain C# classes, `ScriptableObject` derivatives (prefer `ScriptableObject.CreateInstance`), DTOs, and BCL collections.
+> [!WARNING]
+> **Never `Instantiate(true)` on a `UnityEngine.MonoBehaviour` or `Component`**
+> Unity forbids constructing `MonoBehaviour` subclasses via raw `il2cpp_object_new` — it creates a C# shell with no native C++ Unity engine peer (`m_CachedPtr == nullptr`). Use `GameObject::AddComponent` from [Engine Facades](../05%20-%20Unity%20Engine/Engine%20Facades.md) instead. `Class::Instantiate()` is for plain C# classes, `ScriptableObject` derivatives (prefer `ScriptableObject.CreateInstance`), DTOs, and BCL collections.
 
-> [!warning] AOT Generic Stripping During `Inflate()`
+> [!WARNING]
+> **AOT Generic Stripping During `Inflate()`**
 > Because IL2CPP compiles generics Ahead-Of-Time, `Class::Inflate({Arg})` only succeeds for generic instantiations whose code/metadata exists in the binary (or shares reference-type codegen with an existing reference-type instantiation like `List<object>`). Value-type arguments (`List<CustomStruct>`) that were never instantiated in the original C# project will fail `MakeGenericType` at runtime.
 
-> [!tip] Use `FieldsSpan()` / `MethodsSpan()` in Loops and Tools
+> [!TIP]
+> **Use `FieldsSpan()` / `MethodsSpan()` in Loops and Tools**
 > `Fields()` and `Methods()` allocate a `std::vector` copy on every call. In hot loops, dumpers, or scanners, iterate `for (FieldInfo* raw : cls.FieldsSpan())` directly — it costs a single atomic acquire load with zero allocations.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Direct Hierarchy**: [[Image]] · [[Type]] · [[Field]] · [[Method]] · [[Property]] · [[Event]] · [[Object]] · [[Exception]]
-- **Query & Mirroring**: [[Query v2]] · [[MetadataIndex]] · [[NameClassifier]] · [[Mirror]]
-- **Core Dependencies**: [[CacheRegistry]] · [[Exports]] · [[GcHandle & WriteBarrier]] · [[RuntimeLayout]] · [[Types & Handles]] · [[Log]]
-- **System Integration**: [[TypeMap]] · [[List]] · [[Dictionary]] · [[Array & ByteArray]] · [[Enum]]
-- **Tooling**: [[Dumper Pipeline]] · [[ObjectInspector]] · [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Direct Hierarchy**: [Image](Image.md) · [Type](Type.md) · [Field](Field.md) · [Method](Method.md) · [Property](Property.md) · [Event](Event.md) · [Object](Object.md) · [Exception](Exception.md)
+- **Query & Mirroring**: [Query v2](Query%20v2.md) · [MetadataIndex](MetadataIndex.md) · [NameClassifier](NameClassifier.md) · [Mirror](Mirror.md)
+- **Core Dependencies**: [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md) · [Log](../02%20-%20Platform%20&%20Core/Log.md)
+- **System Integration**: [TypeMap](../04%20-%20System%20Types/TypeMap.md) · [List](../04%20-%20System%20Types/List.md) · [Dictionary](../04%20-%20System%20Types/Dictionary.md) · [Array & ByteArray](../04%20-%20System%20Types/Array%20&%20ByteArray.md) · [Enum](../04%20-%20System%20Types/Enum.md)
+- **Tooling**: [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [ObjectInspector](../07%20-%20Dumpers%20Binary%20&%20Tooling/ObjectInspector.md) · [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)

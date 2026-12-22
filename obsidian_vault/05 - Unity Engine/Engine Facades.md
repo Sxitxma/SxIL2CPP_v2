@@ -31,12 +31,14 @@ platforms:
 
 # Engine Facades (`Transform`, `GameObject`, `Camera`, `Time`, `SceneManager`)
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `include/SxIL2CPP/Unity/Engine.hpp` provides lightweight, zero-overhead C++20 facades for the core Unity scene-graph and frame primitives: `Transform`, `Component`, `Behaviour`, `Scene`, `GameObject`, `Camera`, `Time`, and `SceneManager`. Every reference-type facade is a pointer-sized, trivially copyable `Sx::ManagedHandle` (`sizeof == sizeof(void*)`) that validates native Unity liveness via `UnityObject::IsAlive()` and dispatches hot getters/setters through direct `MethodInfo::methodPointer` fast paths (`CallFast` / `CallFastStatic`).
 >
 > `Engine.hpp` also brings `Sx::System` math types (`Bounds`, `Color`, `Color32`, `Matrix4x4`, `Quaternion`, `Rect`, `Vector2`, `Vector3`, `Vector4`) directly into `Sx::Unity` via `using` declarations.
 
-> [!info] 4-Platform & Unity 2018–6000+ Compatibility
+> [!NOTE]
+> **4-Platform & Unity 2018–6000+ Compatibility**
 > - **Unity 2018 – Unity 6 (6000+):**
 >   - `GameObject::FindObjectsByType()` automatically selects the fastest available Unity API at runtime: Unity 2022.2+/2023+/6000+ `Object.FindObjectsByType(Type, FindObjectsInactive, FindObjectsSortMode.None)` (probed via `Layout().hasFindObjectsByType`) → falls back to Unity 2020.1+ `FindObjectsOfType(Type, bool)` → falls back to Unity 2018–2019 `FindObjectsOfType(Type)`.
 >   - `Transform::SetParent()` cascades across `SetParent(Transform, bool)` → `SetParent(Transform)` → `set_parent(Transform)`.
@@ -52,7 +54,7 @@ platforms:
 
 ### Math Aliases Imported into `Sx::Unity`
 
-`Bounds`, `Color`, `Color32`, `Matrix4x4`, `Quaternion`, `Rect`, `Vector2`, `Vector3`, `Vector4` (see [[Math Suite]]).
+`Bounds`, `Color`, `Color32`, `Matrix4x4`, `Quaternion`, `Rect`, `Vector2`, `Vector3`, `Vector4` (see [Math Suite](../04%20-%20System%20Types/Math%20Suite.md)).
 
 ---
 
@@ -64,7 +66,7 @@ Inherits `Sx::ManagedHandleTag`. Pointer-sized, trivially copyable, satisfies `S
 | --- | --- |
 | `Transform()`, `(std::nullptr_t)`, `explicit (Il2CppObject*)`, `explicit (Sx::Object)`, `explicit (UnityObject)` | Lightweight handle constructors. |
 | `Raw()`, `Valid()`, `IsAlive()`, `operator bool()`, `operator==` | Handle identity & native `m_CachedPtr` liveness checks. |
-| `AsObject()`, `AsUnityObject()` | Converts to [[Object\|Sx::Object]] or [[UnityObject & UnityObjectPtr\|UnityObject]]. |
+| `AsObject()`, `AsUnityObject()` | Converts to [Sx::Object](../03%20-%20API%20&%20Reflection/Object.md) or [UnityObject](UnityObject%20&%20UnityObjectPtr.md). |
 | `Position()` / `SetPosition(const Vector3& pos)` | World-space position (`Vector3::Zero()` if dead). |
 | `LocalPosition()` / `SetLocalPosition(const Vector3& pos)` | Parent-relative local position. |
 | `Rotation()` / `SetRotation(const Quaternion& rot)` | World-space rotation (`Quaternion::Identity()` if dead). |
@@ -167,7 +169,7 @@ Inherits `Sx::ManagedHandleTag`. Pointer-sized, trivially copyable, satisfies `S
 | `FieldOfView()` / `SetFieldOfView(float fov)` | Gets/sets vertical FoV in degrees. |
 | `NearClipPlane()` / `FarClipPlane()` | Near and far clipping plane distances. |
 | `PixelWidth()` / `PixelHeight()` | Camera render target pixel dimensions. |
-| `CaptureProjection(bool originTopLeft = true, float dpiScale = 1.0f)` | Captures a plain trivially copyable [[Screen & CameraProjection\|CameraProjection]] snapshot (with fallbacks if `PixelRect` is empty) ready for [[TripleSnapshot & ObjectCache\|TripleSnapshot]]. |
+| `CaptureProjection(bool originTopLeft = true, float dpiScale = 1.0f)` | Captures a plain trivially copyable [CameraProjection](Screen%20&%20CameraProjection.md) snapshot (with fallbacks if `PixelRect` is empty) ready for [TripleSnapshot](TripleSnapshot%20&%20ObjectCache.md). |
 
 ---
 
@@ -233,20 +235,23 @@ void DumpSceneCameras() {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Don't Call `GameObject::FindObjectsByType()` Every Frame
-> `FindObjectsByType` scans Unity's global native object registry and allocates a managed array. Call it on a timer (e.g., every 1–2 seconds or on `OnSceneLoaded`) and store results inside [[TripleSnapshot & ObjectCache|UnityObjectCache<T>]] for O(N) per-frame iteration.
+> [!WARNING]
+> **Don't Call `GameObject::FindObjectsByType()` Every Frame**
+> `FindObjectsByType` scans Unity's global native object registry and allocates a managed array. Call it on a timer (e.g., every 1–2 seconds or on `OnSceneLoaded`) and store results inside [`UnityObjectCache<T>`](TripleSnapshot%20&%20ObjectCache.md) for O(N) per-frame iteration.
 
-> [!tip] Prefer `Camera::CaptureProjection()` Over `Camera::WorldToScreenPoint()` for Overlays
+> [!TIP]
+> **Prefer `Camera::CaptureProjection()` Over `Camera::WorldToScreenPoint()` for Overlays**
 > Calling `WorldToScreenPoint()` in a loop for 100 entities crosses the managed/native boundary 100 times per frame and cannot run on a render thread. Call `CaptureProjection()` **once per frame** on the Unity main thread and project all 100 entities locally on the render thread with zero IL2CPP overhead!
 
-> [!note] Beware `Camera::Main()` Performance in Older Unity (<2020.2)
+> [!NOTE]
+> **Beware `Camera::Main()` Performance in Older Unity (<2020.2)**
 > In Unity 2018–2020.1, `Camera.main` performs a `FindGameObjectsWithTag("MainCamera")` search internally. Cache the returned `Camera` in a `UnityObjectPtr<Camera>` and only refresh when `!cachedCam.IsAlive()` or on scene change.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC:** [[_Unity Engine MOC]]
-- **Core & Types:** [[UnityObject & UnityObjectPtr]] · [[Math Suite]] · [[Bindings & BindingSet]] · [[RuntimeLayout]] · [[Class]] · [[Type]]
-- **Companion Unity Modules:** [[Screen & CameraProjection]] · [[TripleSnapshot & ObjectCache]] · [[Lifecycle]] · [[Physics]] · [[Rendering & Shaders]] · [[Unity Services]]
-- **Recipes:** [[Recipe - ESP & Aimbot Snapshot Pipeline]]
+- **Layer MOC:** [_Unity Engine MOC](_Unity%20Engine%20MOC.md)
+- **Core & Types:** [UnityObject & UnityObjectPtr](UnityObject%20&%20UnityObjectPtr.md) · [Math Suite](../04%20-%20System%20Types/Math%20Suite.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md) · [Type](../03%20-%20API%20&%20Reflection/Type.md)
+- **Companion Unity Modules:** [Screen & CameraProjection](Screen%20&%20CameraProjection.md) · [TripleSnapshot & ObjectCache](TripleSnapshot%20&%20ObjectCache.md) · [Lifecycle](Lifecycle.md) · [Physics](Physics.md) · [Rendering & Shaders](Rendering%20&%20Shaders.md) · [Unity Services](Unity%20Services.md)
+- **Recipes:** [Recipe - ESP & Aimbot Snapshot Pipeline](../08%20-%20Real-World%20Recipes/Recipe%20-%20ESP%20&%20Aimbot%20Snapshot%20Pipeline.md)

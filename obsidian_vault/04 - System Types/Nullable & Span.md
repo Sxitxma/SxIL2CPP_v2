@@ -23,7 +23,8 @@ platforms: [windows, linux, android, ios]
 
 # `Nullable<T>`, `NullableView<T>`, `KeyValuePair<K, V>` & `Span<T>` / `ReadOnlySpan<T>`
 
-> [!abstract] Plain-English Overview
+> [!NOTE]
+> **Plain-English Overview**
 > `Nullable.hpp` provides layout-accurate C++20 value structs and memory views for four ubiquitous .NET BCL structs:
 > 1. **``System.Nullable`1<T>``** (`Nullable<T>`, `NullableMono<T>`, `NullableCoreFX<T>`, `NullableLayout<T>`, `NullableView<T>`): Solves one of the nastiest cross-Unity ABI traps — Mono/.NET 4.x stores `{ T value; bool hasValue; }` while Unity 2021.2+/Unity 6 CoreFX flips it to `{ bool hasValue; T value; }`!
 > 2. **``System.Collections.Generic.KeyValuePair`2<K, V>``** (`KeyValuePair<K, V>`)
@@ -32,8 +33,9 @@ platforms: [windows, linux, android, ios]
 
 ---
 
-> [!info] Memory, GC & ABI Guarantees
-> - **Cross-Unity `Nullable<T>` ABI Protection**: During `Sx::Init()`, [[RuntimeLayout]] probes ``System.Nullable`1``'s actual field offsets and sets `Sx::Layout().nullableHasValueFirst`:
+> [!NOTE]
+> **Memory, GC & ABI Guarantees**
+> - **Cross-Unity `Nullable<T>` ABI Protection**: During `Sx::Init()`, [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) probes ``System.Nullable`1``'s actual field offsets and sets `Sx::Layout().nullableHasValueFirst`:
 >   - **Mono / .NET 4.x** (`nullableHasValueFirst == false`): `{ T value; bool hasValue; }` (`NullableMono<T>`).
 >   - **Unity 2021.2+ / Unity 6 CoreFX** (`nullableHasValueFirst == true`): `{ bool hasValue; T value; }` (`NullableCoreFX<T>`).
 >   - `static_assert` verifies `sizeof(NullableMono<int32_t>) == sizeof(int32_t) + alignof(int32_t)` and `sizeof(NullableCoreFX<int32_t>) == sizeof(int32_t) + alignof(int32_t)`.
@@ -177,19 +179,21 @@ void OnProcessPacket(Il2CppObject* self, Sx::System::ReadOnlySpan<uint8_t> paylo
 
 ---
 
-> [!warning] Pitfalls & Gotchas
+> [!WARNING]
+> **Pitfalls & Gotchas**
 > - **Don't read live memory directly into `Nullable<T>` via `Field::Get<Nullable<T>>()`**: `Nullable<T>`'s raw struct layout is Mono order (`{value, hasValue}`), which is **backwards** on Unity 2021.2+/Unity 6 CoreFX! Always use `NullableView<T>(rawFieldAddr)`, `NullableLayout<T>::Read(rawFieldAddr)`, or `Nullable<T>::ReadFrom(rawFieldAddr)`.
 > - **`Span<T>` is stack-scoped (`ref struct`)**: Never store a `Span<T>` or `ReadOnlySpan<T>` pointer beyond the current hook/callback call — the underlying managed array or `stackalloc` buffer may be moved or popped immediately after the function returns. Copy bytes out if you need them later.
 > - **`Nullable<T>` with `T` smaller than `alignof` padding**: `NullableLayout<T>::Size()` computes `sizeof(T) + alignof(T)` (accurate for primitives and standard structs like `int32_t`, `float`, `double`, `Vector3`, `DateTime`).
 
-> [!tip] Performance Tip
+> [!TIP]
+> **Performance Tip**
 > `NullableView<T>` reads `Sx::Layout().nullableHasValueFirst` (a cached single `bool`) and performs a direct `memcpy` — zero managed invocations, zero allocations, and 100% portable across Unity 2018 through Unity 6+.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **System MOC**: [[_System Types MOC]]
-- **Related System Types**: [[Array & ByteArray]], [[Dictionary]], [[ModernTypes]], [[Math Suite]], [[Action Func & ManagedCallback]]
-- **Core & API**: [[RuntimeLayout]], [[Field]], [[Object]], [[Hook & ScopedHook]]
-- **Concepts**: [[Cross-Platform Architecture]], [[Obfuscation & Pattern Matching]]
+- **System MOC**: [_System Types MOC](_System%20Types%20MOC.md)
+- **Related System Types**: [Array & ByteArray](Array%20&%20ByteArray.md), [Dictionary](Dictionary.md), [ModernTypes](ModernTypes.md), [Math Suite](Math%20Suite.md), [Action Func & ManagedCallback](Action%20Func%20&%20ManagedCallback.md)
+- **Core & API**: [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md), [Field](../03%20-%20API%20&%20Reflection/Field.md), [Object](../03%20-%20API%20&%20Reflection/Object.md), [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md)
+- **Concepts**: [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md), [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)

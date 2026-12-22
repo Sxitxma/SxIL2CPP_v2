@@ -31,15 +31,16 @@ platforms:
 
 Unlike traditional dumpers that buffer huge syntax trees or JSON DOMs in RAM (and crash mobile apps under iOS Jetsam), `Sx::Dumper` streams every byte through fixed flat scratch buffers (~6 MiB peak RSS even with all three file sinks active simultaneously). Even better, **`RunPipeline()` walks IL2CPP metadata once** and fans out into up to **5 simultaneous sinks** (`Normal` `.cs`, `Advanced` `.cs`, `Json` `.json`, `JsonStreamCallback` chunk callback, and zero-allocation `ClassSummary` callback).
 
-> [!info] Opt-In Toggle, Standalone Isolation & 4-Platform Support
+> [!NOTE]
+> **Opt-In Toggle, Standalone Isolation & 4-Platform Support**
 > - **Headers:** `include/SxIL2CPP/Dumper/DumperCommon.hpp`, `include/SxIL2CPP/Dumper/Dumper.hpp`
 > - **Umbrellas:** `#include "./SxIL2CPP_v2/dumper.h"` (**standalone**, zero Core/API/System dependency) or `#include "./SxIL2CPP_v2/include.h"`
 > - **CMake Target:** `SxIL2CPP::Dumper` (can be linked completely independently without `SxIL2CPP::Core` or `Sx::Init()`)
-> - **Toggle:** `SX_ENABLE_DUMPER` — defaults to **`1`** in [[Config & Umbrellas|config.h]]
+> - **Toggle:** `SX_ENABLE_DUMPER` — defaults to **`1`** in [config.h](../02%20-%20Platform%20&%20Core/Config%20&%20Umbrellas.md)
 > - **Global State & Concurrency:** Holds **zero mutable global state**, resolves its own `il2cpp_*` exports directly from the loaded IL2CPP binary (PE, ELF, or Mach-O — including obfuscated export affixes), automatically attaches/detaches its thread, and is safe to invoke concurrently from any thread.
 > - **Windows (`x64`/`x86`):** Resolves `GameAssembly.dll` (or custom `ModuleName`).
 > - **Linux (`x64`/`arm64`):** Resolves `libil2cpp.so` via `dl_iterate_phdr`.
-> - **Android (Root & Non-Root, `arm64`/`arm32`/`x86_64`/`x86`):** Handles Android 7+ split-APK `base.apk!/lib/.../libil2cpp.so` paths cleanly; pair with [[Paths|Paths::WritableDir()]] for non-root output.
+> - **Android (Root & Non-Root, `arm64`/`arm32`/`x86_64`/`x86`):** Handles Android 7+ split-APK `base.apk!/lib/.../libil2cpp.so` paths cleanly; pair with [Paths::WritableDir()](../02%20-%20Platform%20&%20Core/Paths.md) for non-root output.
 > - **iOS (JB & Non-JB, `arm64`/`arm64e`):** Resolves `UnityFramework` (with main binary fallback); fixed streaming buffers guarantee iOS Jetsam safety with zero Objective-C dependencies.
 
 ---
@@ -220,11 +221,11 @@ namespace Sx::Dumper {
 
 ## Streamed JSON Schema v1 & Canonical Pattern Parity
 
-`Json()` and `StreamJsonToCallback()` emit **JSON Schema v1** (`"schemaVersion": 1`), which is consumed directly by [[Offline CLI (sx_cli)]]:
+`Json()` and `StreamJsonToCallback()` emit **JSON Schema v1** (`"schemaVersion": 1`), which is consumed directly by [Offline CLI (sx_cli)](Offline%20CLI%20%28sx_cli%29.md):
 
 - Top-level keys: `schemaVersion` (`1`), `meta` (`game`, `version`, `unityVersion`, `platform`, `arch`, `moduleName`, `moduleBase`), `images[]` (`index`, `name`, `classCount`), and `classes[]`.
 - Per-class atomic formatting: each class is formatted into a single reused scratch buffer before emission so even if IL2CPP throws mid-class, the emitted JSON document remains 100% syntactically valid.
-- **1:1 Byte-for-Byte Pattern Parity with `API/`:** `Sx::Dumper` produces the exact same canonical **unquoted** patterns as [[Field|Sx::Field::Pattern()]], [[Method|Sx::Method::Pattern()]], and [[Class|Sx::Class::FieldPattern()]]:
+- **1:1 Byte-for-Byte Pattern Parity with `API/`:** `Sx::Dumper` produces the exact same canonical **unquoted** patterns as [Sx::Field::Pattern()](../03%20-%20API%20&%20Reflection/Field.md), [Sx::Method::Pattern()](../03%20-%20API%20&%20Reflection/Method.md), and [Sx::Class::FieldPattern()](../03%20-%20API%20&%20Reflection/Class.md):
   - Field: `{private, Single, health}` or `{private, Single, nullptr}` (when obfuscated)
   - Method: `{public, Void, TakeDamage, {Single}}` or `{public, Void, nullptr, {Single, Vector3}}`
   - Class: `{{private, Single, nullptr}, {public, Int32, nullptr}}`
@@ -303,21 +304,24 @@ std::string DumpAssemblyJsonToMemory(const char* imageFilter) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] `Attributes = true` Instantiates Managed Objects
+> [!WARNING]
+> **`Attributes = true` Instantiates Managed Objects**
 > When `AdvancedOptions::Attributes` (or `PipelineOptions::Attributes`) is `true`, IL2CPP constructs custom attribute objects via reflection to read `[Tooltip(...)]` / `[SerializeField]` values. On unstable or early-boot runtimes (before Unity finishes loading scenes), set `Attributes = false` to keep dumping purely read-only metadata traversal.
 
-> [!warning] Never Dump to `./` on Android or Non-JB iOS
-> On mobile sandboxes, `./` is typically read-only. Pass `Sx::Platform::Paths::WritableDir().c_str()` (from [[Paths]]) or stream directly over USB with [[DevBridge]] (`GET /dump?mode=json`).
+> [!WARNING]
+> **Never Dump to `./` on Android or Non-JB iOS**
+> On mobile sandboxes, `./` is typically read-only. Pass `Sx::Platform::Paths::WritableDir().c_str()` (from [Paths](../02%20-%20Platform%20&%20Core/Paths.md)) or stream directly over USB with [DevBridge](DevBridge.md) (`GET /dump?mode=json`).
 
-> [!tip] Prefer `RunPipeline` Over Calling `Normal` + `Advanced` + `Json` Separately
+> [!TIP]
+> **Prefer `RunPipeline` Over Calling `Normal` + `Advanced` + `Json` Separately**
 > Calling all three standalone functions walks the entire IL2CPP metadata table 3 times. `RunPipeline()` walks metadata **once**, shares the `PatternCollisionTable` and reflection parameter-default cache across all sinks, and caps per-file buffer sizes so peak RSS stays Jetsam-safe (~6 MiB).
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Downstream Consumer:** [[Offline CLI (sx_cli)]] (`diff`, `sdkgen --matrix`, `export`) · [[DevBridge]] (`GET /dump`)
-- **Canonical Pattern Parity:** [[Field]] · [[Method]] · [[Class]] · [[NameClassifier]] · [[Obfuscation & Pattern Matching]]
-- **Platform Storage & Modules:** [[Paths]] · [[DynLib]] · [[Config & Umbrellas]]
-- **Recipes:** [[Recipe - Surviving BeeByte Obfuscation & Game Updates]] · [[Recipe - Non-Root Android & BlueStacks Setup]] · [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Downstream Consumer:** [Offline CLI (sx_cli)](Offline%20CLI%20%28sx_cli%29.md) (`diff`, `sdkgen --matrix`, `export`) · [DevBridge](DevBridge.md) (`GET /dump`)
+- **Canonical Pattern Parity:** [Field](../03%20-%20API%20&%20Reflection/Field.md) · [Method](../03%20-%20API%20&%20Reflection/Method.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md) · [NameClassifier](../03%20-%20API%20&%20Reflection/NameClassifier.md) · [Obfuscation & Pattern Matching](../01%20-%20Concepts/Obfuscation%20&%20Pattern%20Matching.md)
+- **Platform Storage & Modules:** [Paths](../02%20-%20Platform%20&%20Core/Paths.md) · [DynLib](../02%20-%20Platform%20&%20Core/DynLib.md) · [Config & Umbrellas](../02%20-%20Platform%20&%20Core/Config%20&%20Umbrellas.md)
+- **Recipes:** [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md) · [Recipe - Non-Root Android & BlueStacks Setup](../08%20-%20Real-World%20Recipes/Recipe%20-%20Non-Root%20Android%20&%20BlueStacks%20Setup.md) · [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

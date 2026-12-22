@@ -27,11 +27,12 @@ platforms:
 
 ## Plain-English Overview
 
-Because [[Types & Handles|ManagedHandle]] wrappers are non-owning pointers, any managed heap object stored across frames, inside native heap containers (`std::vector`, `std::unordered_map`), or in globals must be registered with IL2CPP's GC handle table so the garbage collector knows whether to keep it alive, pin its address, or track when it gets collected.
+Because [ManagedHandle](Types%20&%20Handles.md) wrappers are non-owning pointers, any managed heap object stored across frames, inside native heap containers (`std::vector`, `std::unordered_map`), or in globals must be registered with IL2CPP's GC handle table so the garbage collector knows whether to keep it alive, pin its address, or track when it gets collected.
 
 `Core/GcHandle.hpp` provides three **move-only RAII handle wrappers** (`GcRoot<T>`, `GcPinned<T>`, `GcWeakRef<T>`) plus **`Sx::GcWriteField`**, the incremental/generational write barrier required whenever assigning a managed reference into a heap object's field slot.
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/GcHandle.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx`
@@ -133,19 +134,22 @@ bool CopyPacketPayload(Sx::ByteArray managedBuf, uint8_t* dst, size_t maxLen) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Never Use `GcWeakRef<T>` Alone for `UnityEngine.Object` Subclasses
-> A destroyed Unity `GameObject` or `Component` can still have a live managed C# shell (`GcWeakRef::IsAlive() == true`) while its native C++ `m_CachedPtr` is already `nullptr`! Always use [[UnityObject & UnityObjectPtr|Sx::Unity::UnityObjectPtr<T>]] or [[TripleSnapshot & ObjectCache|UnityObjectCache<T>]] for Unity objects.
+> [!WARNING]
+> **Never Use `GcWeakRef<T>` Alone for `UnityEngine.Object` Subclasses**
+> A destroyed Unity `GameObject` or `Component` can still have a live managed C# shell (`GcWeakRef::IsAlive() == true`) while its native C++ `m_CachedPtr` is already `nullptr`! Always use [`Sx::Unity::UnityObjectPtr<T>`](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md) or [`UnityObjectCache<T>`](../05%20-%20Unity%20Engine/TripleSnapshot%20&%20ObjectCache.md) for Unity objects.
 
-> [!warning] Check `bool(weakRef)` vs `weakRef.Valid()`
+> [!WARNING]
+> **Check `bool(weakRef)` vs `weakRef.Valid()`**
 > On `GcWeakRef<T>`, `Valid()` only checks whether the GCHandle slot is non-zero (`handle_ != 0`). Always test `if (auto strong = weak.Lock())` or `if (weak)` (`operator bool()` / `IsAlive()`) to check if the managed object is still alive.
 
-> [!tip] Keep `GcPinned<T>` Scopes Short
+> [!TIP]
+> **Keep `GcPinned<T>` Scopes Short**
 > Holding pinned handles for long periods fragments BDWGC's heap. Pin only for the duration of a buffer copy or native C API call, then let the scope destroy the `GcPinned<T>`.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Types & Handles]] · [[Exports]] · [[Initializer]]
-- **Used Directly By:** [[Marshal]] · [[Bindings & BindingSet]] · [[List]] (`List::Pin()`) · [[UnityObject & UnityObjectPtr]] · [[Action Func & ManagedCallback]]
-- **Concepts:** [[ManagedHandle & GC Safety]]
+- **Built On:** [Types & Handles](Types%20&%20Handles.md) · [Exports](Exports.md) · [Initializer](Initializer.md)
+- **Used Directly By:** [Marshal](Marshal.md) · [Bindings & BindingSet](Bindings%20&%20BindingSet.md) · [List](../04%20-%20System%20Types/List.md) (`List::Pin()`) · [UnityObject & UnityObjectPtr](../05%20-%20Unity%20Engine/UnityObject%20&%20UnityObjectPtr.md) · [Action Func & ManagedCallback](../04%20-%20System%20Types/Action%20Func%20&%20ManagedCallback.md)
+- **Concepts:** [ManagedHandle & GC Safety](../01%20-%20Concepts/ManagedHandle%20&%20GC%20Safety.md)

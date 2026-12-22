@@ -32,10 +32,11 @@ platforms:
 
 `ImageView` and `FunctionIndex` form the foundation of **SxIL2CPP_v2**'s opt-in, zero-Capstone binary analysis suite (`namespace Sx::Binary`):
 
-- **`ImageView`** parses any loaded **PE**, **ELF**, or **Mach-O** binary in memory into normalized `SegmentView` descriptors and unwind `FunctionRange` tables — reading **every single byte strictly through [[SafeMem|Platform::SafeMem::ReadNoFault]]**. On modern Android (ARM64) and iOS devices where executable pages may be mapped Execute-Only Memory (**XOM**), `ImageView` probes readability safely and marks `IsXomProtected()` instead of faulting.
-- **`FunctionIndex`** indexes those unwind function ranges alongside live IL2CPP `MethodInfo::methodPointer` addresses into sorted `O(log N)` lookup tables. Given **any raw native instruction pointer** (from [[Watch & FieldWatcher|Watch::WriteHit::faultingPc]], [[CrashGuard]], or a stack trace), `FunctionIndex` maps it directly back to its enclosing `FunctionRange` or live **`Sx::Method`**, and provides fast thunk and inline heuristics.
+- **`ImageView`** parses any loaded **PE**, **ELF**, or **Mach-O** binary in memory into normalized `SegmentView` descriptors and unwind `FunctionRange` tables — reading **every single byte strictly through [Platform::SafeMem::ReadNoFault](../02%20-%20Platform%20&%20Core/SafeMem.md)**. On modern Android (ARM64) and iOS devices where executable pages may be mapped Execute-Only Memory (**XOM**), `ImageView` probes readability safely and marks `IsXomProtected()` instead of faulting.
+- **`FunctionIndex`** indexes those unwind function ranges alongside live IL2CPP `MethodInfo::methodPointer` addresses into sorted `O(log N)` lookup tables. Given **any raw native instruction pointer** (from [Watch::WriteHit::faultingPc](Watch%20&%20FieldWatcher.md), [CrashGuard](CrashGuard.md), or a stack trace), `FunctionIndex` maps it directly back to its enclosing `FunctionRange` or live **`Sx::Method`**, and provides fast thunk and inline heuristics.
 
-> [!info] Opt-In Toggle & 4-Platform Support
+> [!NOTE]
+> **Opt-In Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Binary/ImageView.hpp` (included by `include.h`)
 > - **CMake Target:** `SxIL2CPP_Binary` (enabled when `-DSX_ENABLE_BINARY_ANALYSIS=ON`)
 > - **Toggle:** `SX_ENABLE_BINARY_ANALYSIS` — defaults to **`0`** (`OFF`). When disabled, every method compiles to zero-overhead inline stubs returning empty/default values.
@@ -169,19 +170,21 @@ void InspectBinaryAndResolvePc(uintptr_t mysteriousPc) {
 
 ## Pitfalls & Best Practices
 
-> [!warning] Always Check `IsXomProtected()` Before Scanning Executable Code on Mobile
+> [!WARNING]
+> **Always Check `IsXomProtected()` Before Scanning Executable Code on Mobile**
 > If `view.IsXomProtected()` is `true` on an ARM64 Android/iOS device, executable `.text` pages cannot be read by user-mode code. `ImageView::ReadBytes()` will cleanly return `false` instead of crashing, while readable `.rdata`/`.rodata` segments and metadata tables remain fully accessible.
 
-> [!tip] Check `IsLikelyInlined()` Before Hooking Small Property Getters
+> [!TIP]
+> **Check `IsLikelyInlined()` Before Hooking Small Property Getters**
 > IL2CPP compiles trivial C# getters (like `get_Health()`) into 2–3 instructions that the C++ compiler frequently inlines into callers. Running `fnIdx.IsLikelyInlined(method, &xrefs)` reveals when a hook on the getter won't catch inlined call sites, saving you debugging time and Titanox HW hook slots.
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Downstream Binary Modules:** [[Binary Pattern & Arm64Pattern]] · [[Binary XRefEngine]] · [[Binary ExportRecovery]] · [[Binary GlobalMetadata]]
-- **Consumers Across SxIL2CPP:** [[Watch & FieldWatcher]] (`WriteHit::faultingPc` → `Sx::Method`) · [[CrashGuard]]
-- **Platform Foundations:** [[DynLib]] · [[SafeMem]] · [[Platform & ABI]] · [[Method]]
-- **Concepts:** [[Compile-Time & Opt-In Policy]] · [[Cross-Platform Architecture]]
-- **Recipes:** [[Recipe - Mobile Live Debugging with DevBridge & Watch]]
-- **Layer MOC:** [[_Dumpers & Tooling MOC]]
+- **Downstream Binary Modules:** [Binary Pattern & Arm64Pattern](Binary%20Pattern%20&%20Arm64Pattern.md) · [Binary XRefEngine](Binary%20XRefEngine.md) · [Binary ExportRecovery](Binary%20ExportRecovery.md) · [Binary GlobalMetadata](Binary%20GlobalMetadata.md)
+- **Consumers Across SxIL2CPP:** [Watch & FieldWatcher](Watch%20&%20FieldWatcher.md) (`WriteHit::faultingPc` → `Sx::Method`) · [CrashGuard](CrashGuard.md)
+- **Platform Foundations:** [DynLib](../02%20-%20Platform%20&%20Core/DynLib.md) · [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [Platform & ABI](../02%20-%20Platform%20&%20Core/Platform%20&%20ABI.md) · [Method](../03%20-%20API%20&%20Reflection/Method.md)
+- **Concepts:** [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md) · [Cross-Platform Architecture](../01%20-%20Concepts/Cross-Platform%20Architecture.md)
+- **Recipes:** [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
+- **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

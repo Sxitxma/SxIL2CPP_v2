@@ -24,7 +24,7 @@ platforms:
 
 `Sx::Image` wraps IL2CPP's `const Il2CppImage*`, representing a loaded managed module such as `Assembly-CSharp.dll`, `mscorlib.dll`, or `UnityEngine.CoreModule.dll`. It is the primary gateway into IL2CPP type discovery: from an `Image`, you look up classes by namespace and name (`GetClass`), resolve full dotted or nested class paths (`Class("Namespace.Outer.Inner")`, `"Outer/Inner"`, `"Outer+Inner"`), iterate every class in the module (`ForEachClass`), or run obfuscation-resilient structural queries (`FindClass`, `FindClasses`).
 
-Under the hood (`src/API/Image.cpp`), `Image::Find` and `Image::Class` maintain thread-safe `std::shared_mutex` caches (`g_imageByNameCache` and `g_classByNameCache`) that resolve IL2CPP exports **outside** any unique lock (preventing IL2CPP loader deadlocks) and automatically clear on `Sx::Shutdown()` via [[CacheRegistry]].
+Under the hood (`src/API/Image.cpp`), `Image::Find` and `Image::Class` maintain thread-safe `std::shared_mutex` caches (`g_imageByNameCache` and `g_classByNameCache`) that resolve IL2CPP exports **outside** any unique lock (preventing IL2CPP loader deadlocks) and automatically clear on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md).
 
 ---
 
@@ -42,7 +42,7 @@ Under the hood (`src/API/Image.cpp`), `Image::Find` and `Image::Class` maintain 
 | **Wrapped Pointer** | `const Il2CppImage*` |
 | **Layout** | `sizeof(Sx::Image) == sizeof(void*)`, trivially copyable, `constexpr`-constructible |
 | **Inherits `ManagedHandleTag`?** | **No** — wraps an immortal VM metadata pointer |
-| **Caching & Teardown** | `Image::Find` and `Image::Class` cache hits under `std::shared_mutex`; cleared automatically via [[CacheRegistry\|RegisterShutdownHook]] on `Sx::Shutdown()`. |
+| **Caching & Teardown** | `Image::Find` and `Image::Class` cache hits under `std::shared_mutex`; cleared automatically via [RegisterShutdownHook](../02%20-%20Platform%20&%20Core/CacheRegistry.md) on `Sx::Shutdown()`. |
 
 ---
 
@@ -75,30 +75,31 @@ Under the hood (`src/API/Image.cpp`), `Image::Find` and `Image::Class` maintain 
 | --- | --- |
 | `[[nodiscard]] std::string_view Name() const noexcept` | Returns `il2cpp_image_get_name(raw_)` as a zero-copy view (typically `"Assembly-CSharp.dll"`). |
 | `[[nodiscard]] std::string_view FileName() const noexcept` | Returns `il2cpp_image_get_filename(raw_)`; falls back to `Name()` on older Unity versions where `il2cpp_image_get_filename` is absent. |
-| `[[nodiscard]] Assembly GetAssembly() const noexcept` | Calls `il2cpp_image_get_assembly(raw_)` and returns the owning [[Assembly]]. |
+| `[[nodiscard]] Assembly GetAssembly() const noexcept` | Calls `il2cpp_image_get_assembly(raw_)` and returns the owning [Assembly](Assembly.md). |
 
 ### Class Enumeration & Lookup
 
 | Signature | Description |
 | --- | --- |
 | `[[nodiscard]] size_t ClassCount() const noexcept` | Returns the total number of classes in the image (`il2cpp_image_get_class_count`). |
-| `[[nodiscard]] Sx::Class ClassAt(size_t index) const noexcept` | Bounds-checked indexed access (`index < ClassCount()`) via `il2cpp_image_get_class`. Returns invalid [[Class]] if out of range. |
+| `[[nodiscard]] Sx::Class ClassAt(size_t index) const noexcept` | Bounds-checked indexed access (`index < ClassCount()`) via `il2cpp_image_get_class`. Returns invalid [Class](Class.md) if out of range. |
 | `[[nodiscard]] Sx::Class GetClass(std::string_view ns, std::string_view name) const` | Direct uncached call to `il2cpp_class_from_name(raw_, ns, name)`. Pass `""` for the global namespace. |
 | `[[nodiscard]] Sx::Class Class(std::string_view fullName) const` | Thread-safe cached resolver supporting global names (`"PlayerController"`), namespaced names (`"Game.Combat.Weapon"`), and arbitrarily deep nested classes separated by `/`, `+`, or `.` (`"Game.Outer/Inner+Deep"`, `"Game.Outer.Inner"`). |
 | `template <typename Fn> void ForEachClass(Fn&& cb) const` | Iterates `0 .. ClassCount() - 1`, skipping invalid entries. If `cb(Sx::Class)` returns a `bool`-convertible value and returns `false`, iteration stops early; `void`-returning callbacks visit every class. |
 
-> [!info] How `Image::Class(fullName)` Resolves Nested Paths
+> [!NOTE]
+> **How `Image::Class(fullName)` Resolves Nested Paths**
 > 1. **Explicit `/` or `+` separators**: splits at the first `/` or `+`, resolves the outer type recursively, then descends `Class::NestedClass(...)` segment by segment.
 > 2. **Standard `Namespace.Name`**: splits at the last `.` and calls `il2cpp_class_from_name(img, ns, name)`.
 > 3. **Dotted nested fallback (`Namespace.Outer.Inner` or `Outer.Inner`)**: if step 2 misses, walks `.` splits right-to-left until finding an existing outer class, then descends `NestedClass(...)` along the remaining segments.
 >
 > All IL2CPP export calls run **outside** `g_imageCacheMutex`'s unique lock to prevent deadlocks if IL2CPP initializes type metadata internally.
 
-### Structural Queries ([[Query v2]])
+### Structural Queries ([Query v2](Query%20v2.md))
 
 | Signature | Description |
 | --- | --- |
-| `[[nodiscard]] Sx::Class FindClass(const ClassQuery& query) const` | Scans all classes in this image and returns the first class matching `query.Matches(cls)`. If `query.RequiresUnique()` is `true` and a second match is encountered, returns an invalid [[Class]]. |
+| `[[nodiscard]] Sx::Class FindClass(const ClassQuery& query) const` | Scans all classes in this image and returns the first class matching `query.Matches(cls)`. If `query.RequiresUnique()` is `true` and a second match is encountered, returns an invalid [Class](Class.md). |
 | `[[nodiscard]] std::vector<Sx::Class> FindClasses(const ClassQuery& query) const` | Returns every class in this image satisfying `query.Matches(cls)`. |
 
 ---
@@ -171,22 +172,25 @@ Sx::Class FindWeaponConfig() {
 
 ## Gotchas & Best Practices
 
-> [!tip] Prefer `q.Find(img)` Over `img.FindClass(q)` When Using Handle Anchors
-> `Image::FindClass(q)` performs a linear scan over `0 .. ClassCount() - 1` in `this` image. By contrast, `ClassQuery::Find(img)` checks for sharp `Class` handle anchors (`Inherits(Class)`, `Implements(Class)`, `ReferencesClass(Class)`, `DeclaringClass(Class)`) and narrows candidates in $O(\text{degree})$ via [[MetadataIndex]] before filtering to `img`.
+> [!TIP]
+> **Prefer `q.Find(img)` Over `img.FindClass(q)` When Using Handle Anchors**
+> `Image::FindClass(q)` performs a linear scan over `0 .. ClassCount() - 1` in `this` image. By contrast, `ClassQuery::Find(img)` checks for sharp `Class` handle anchors (`Inherits(Class)`, `Implements(Class)`, `ReferencesClass(Class)`, `DeclaringClass(Class)`) and narrows candidates in $O(\text{degree})$ via [MetadataIndex](MetadataIndex.md) before filtering to `img`.
 
-> [!warning] Nested Classes and `ClassCount()` / `ClassAt()`
-> On some Unity/IL2CPP builds, nested classes are omitted from `il2cpp_image_get_class` enumeration and are only reachable through `outer.NestedClasses()` (or via [[MetadataIndex]], which explicitly performs a second pass over `NestedClasses()`). Use `Image::Class("Outer.Inner")` or `MetadataIndex::NestedClassesOf(outer)` when hunting nested types.
+> [!WARNING]
+> **Nested Classes and `ClassCount()` / `ClassAt()`**
+> On some Unity/IL2CPP builds, nested classes are omitted from `il2cpp_image_get_class` enumeration and are only reachable through `outer.NestedClasses()` (or via [MetadataIndex](MetadataIndex.md), which explicitly performs a second pass over `NestedClasses()`). Use `Image::Class("Outer.Inner")` or `MetadataIndex::NestedClassesOf(outer)` when hunting nested types.
 
-> [!note] Generic Type Definition Names Require Backtick Arity
-> In IL2CPP metadata, open generic definitions carry their ECMA-335 arity suffix: use ``Image::Corlib().Class("System.Collections.Generic.List`1")`` or better yet [[Class|Class::WellKnown::List()]].
+> [!NOTE]
+> **Generic Type Definition Names Require Backtick Arity**
+> In IL2CPP metadata, open generic definitions carry their ECMA-335 arity suffix: use ``Image::Corlib().Class("System.Collections.Generic.List`1")`` or better yet [Class::WellKnown::List()](Class.md).
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Layer MOC**: [[_API & Reflection MOC]]
-- **Direct Hierarchy**: [[Domain]] · [[Assembly]] · [[Class]]
-- **Query & Indexing**: [[Query v2]] · [[MetadataIndex]] · [[NameClassifier]]
-- **Declarative Binding**: [[Mirror]] · [[Bindings & BindingSet]]
-- **Core Dependencies**: [[CacheRegistry]] · [[Exports]] · [[Types & Handles]]
-- **Related Tools**: [[Dumper Pipeline]] · [[DevBridge]] · [[Recipe - Surviving BeeByte Obfuscation & Game Updates]]
+- **Layer MOC**: [_API & Reflection MOC](_API%20&%20Reflection%20MOC.md)
+- **Direct Hierarchy**: [Domain](Domain.md) · [Assembly](Assembly.md) · [Class](Class.md)
+- **Query & Indexing**: [Query v2](Query%20v2.md) · [MetadataIndex](MetadataIndex.md) · [NameClassifier](NameClassifier.md)
+- **Declarative Binding**: [Mirror](Mirror.md) · [Bindings & BindingSet](../02%20-%20Platform%20&%20Core/Bindings%20&%20BindingSet.md)
+- **Core Dependencies**: [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [Types & Handles](../02%20-%20Platform%20&%20Core/Types%20&%20Handles.md)
+- **Related Tools**: [Dumper Pipeline](../07%20-%20Dumpers%20Binary%20&%20Tooling/Dumper%20Pipeline.md) · [DevBridge](../07%20-%20Dumpers%20Binary%20&%20Tooling/DevBridge.md) · [Recipe - Surviving BeeByte Obfuscation & Game Updates](../08%20-%20Real-World%20Recipes/Recipe%20-%20Surviving%20BeeByte%20Obfuscation%20&%20Game%20Updates.md)

@@ -37,7 +37,8 @@ Three silent bugs cause the vast majority of hard-to-reproduce IL2CPP mod crashe
 - **Runtime One-Shot Assertions (`SX_CHECK_*`):** Enabled automatically in Debug builds (`SX_DEBUG_CHECKS == 1`), logging **once per call site** (zero log spam on 60 FPS loops!) with `file:line`, and compiling out to `((void)0)` in Release builds (`SX_DEBUG_CHECKS == 0`).
 - **Bind-Time ABI Verification (`VerifyDirectCallAbi<Ret(Args...)>`):** Always available in **both Debug and Release builds** to validate a C++ function signature against live IL2CPP `Method` metadata at startup/bind time!
 
-> [!info] Header, Toggle & 4-Platform Support
+> [!NOTE]
+> **Header, Toggle & 4-Platform Support**
 > - **Header:** `include/SxIL2CPP/Core/DebugChecks.hpp`
 > - **Umbrella Include:** `#include "./SxIL2CPP_v2/core.h"` or `#include "./SxIL2CPP_v2/include.h"`
 > - **Namespace:** `Sx::Debug`
@@ -142,16 +143,18 @@ void TeleportPlayerMainThread(Sx::Unity::Transform tr, const Sx::Unity::Vector3&
 
 ## Pitfalls & Best Practices
 
-> [!tip] Always Run `VerifyDirectCallAbi` Once at Bind Time, Never Inside Frame Loops
+> [!TIP]
+> **Always Run `VerifyDirectCallAbi` Once at Bind Time, Never Inside Frame Loops**
 > `VerifyDirectCallAbi` inspects IL2CPP reflection metadata (`Method::ReturnType()`, `ParamType()`, `il2cpp_class_value_size`). Run it once during initialization / hook setup so hot-path direct calls stay 100% zero-overhead.
 
-> [!note] Why `SX_CHECK_MAIN_THREAD()` Is Silent Until `AttachMainThread()` or `Tick()` Runs
+> [!NOTE]
+> **Why `SX_CHECK_MAIN_THREAD()` Is Silent Until `AttachMainThread()` or `Tick()` Runs**
 > `SX_CHECK_MAIN_THREAD()` only warns when `Sx::Dispatcher::HasMainThread()` is `true`. Calling `Sx::Unity::Lifecycle::Start()` (or `Sx::Dispatcher::AttachMainThread()` inside a Unity main-thread hook) activates main-thread checking across the entire toolkit!
 
 ---
 
 ## Cross-References (XRefs)
 
-- **Built On:** [[Result & Error]] · [[ThreadGuard]] · [[UnityDispatcher]] · [[Log]] · [[RuntimeLayout]] · [[Marshal]] · [[Method]] · [[Type]] · [[Class]]
-- **Complementary Bind-Time Checks:** [[Bindings & BindingSet]] (`BindingSet::ResolveAll`) · [[Profile]]
-- **Concepts:** [[Threading & Main-Thread Dispatch]] · [[Compile-Time & Opt-In Policy]]
+- **Built On:** [Result & Error](Result%20&%20Error.md) · [ThreadGuard](ThreadGuard.md) · [UnityDispatcher](UnityDispatcher.md) · [Log](Log.md) · [RuntimeLayout](RuntimeLayout.md) · [Marshal](Marshal.md) · [Method](../03%20-%20API%20&%20Reflection/Method.md) · [Type](../03%20-%20API%20&%20Reflection/Type.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md)
+- **Complementary Bind-Time Checks:** [Bindings & BindingSet](Bindings%20&%20BindingSet.md) (`BindingSet::ResolveAll`) · [Profile](Profile.md)
+- **Concepts:** [Threading & Main-Thread Dispatch](../01%20-%20Concepts/Threading%20&%20Main-Thread%20Dispatch.md) · [Compile-Time & Opt-In Policy](../01%20-%20Concepts/Compile-Time%20&%20Opt-In%20Policy.md)
