@@ -3,7 +3,21 @@
 `SxIL2CPP_v2` works on **Windows**, **Linux**, **Android** (Root & Non-Root), and **iOS** (Jailbroken & Non-Jailbroken). Every hooking library (`minhook`, `dobby`, `titanox`) is built statically right inside your mod, so you ship one clean DLL / `.so` / `.dylib` with zero extra runtime files, zero JNI, and zero Objective-C.
 
 > [!TIP]
-> New to `SxIL2CPP_v2`? Pick your OS guide in the table below for copy-paste build configs and a starter file. Also see [GettingStarted.md](GettingStarted.md), [Hooking.md](Hooking.md), [APIReference.md](APIReference.md), [BinaryAnalysis.md](BinaryAnalysis.md), and [DevBridgeAndTooling.md](DevBridgeAndTooling.md).
+> New to `SxIL2CPP_v2`? Pick your OS guide in the table below for copy-paste build configs and a starter file. Also see [GettingStarted.md](GettingStarted.md), [Hooking.md](Hooking.md), [All 80 Features Index](APIReference.md), [BinaryAnalysis.md](BinaryAnalysis.md), and [DevBridgeAndTooling.md](DevBridgeAndTooling.md).
+
+## Feature Guides
+
+Each platform helper below has its own short guide with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header | What it covers |
+| --- | --- | --- |
+| [Config and Umbrella Headers](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`..`dumper.h` | OS/CPU detection macros and build feature toggles |
+| [Platform & PAC Helpers](features/platform/Platform.md) | `Platform/Platform.hpp` | Compile-time OS/arch flags, inline hints, `arm64e` PAC |
+| [DynLib](features/platform/DynLib.md) | `Platform/DynLib.hpp` | Find loaded modules, resolve/walk exports, ARM32 Thumb |
+| [SafeMem](features/platform/SafeMem.md) | `Platform/SafeMem.hpp` | Crash-safe kernel/guarded memory reads and `SafeCall` |
+| [Paths](features/platform/Paths.md) | `Platform/Paths.hpp` | Writable app data, cache, and binary folders (zero JNI/ObjC) |
+| [ModuleWatcher](features/platform/ModuleWatcher.md) | `Platform/ModuleWatcher.hpp` | Async library-load callbacks outside OS loader locks |
+| [Env](features/platform/Env.md) | `Platform/Env.hpp` | Wine/Proton, emulator ABI check, jailbreak check, build IDs |
 
 ---
 
@@ -35,7 +49,7 @@ All build integrations and prebuild helpers live in the repo root so you can dro
 
 ## 2. Platform Macros in `config.h`
 
-[`config.h`](../config.h) detects your OS and CPU automatically using compiler macros. You only need to turn off auto-detect if you use a custom cross-compiler that does not set standard target macros.
+[`config.h`](../config.h) detects your OS and CPU automatically using compiler macros. You only need to turn off auto-detect if you use a custom cross-compiler that does not set standard target macros. → Full guide: [Config and Umbrella Headers](features/platform/ConfigAndUmbrellas.md)
 
 ```cpp
 // Optional manual override (edit config.h or pass via -D flags)
@@ -65,7 +79,7 @@ All **6** headers below are automatically included by [`core.h`](../core.h) and 
 
 ### 3.1 `Platform/Platform.hpp` — OS, Compiler & `arm64e` PAC Helpers
 
-Compile-time checks for the current OS, compiler, pointer size, and Apple `arm64e` Pointer Authentication (PAC). Mainly used for clean `if constexpr` branches and keeping function pointers safe on newer iPhones (`arm64e`).
+Compile-time checks for the current OS, compiler, pointer size, and Apple `arm64e` Pointer Authentication (PAC). Mainly used for clean `if constexpr` branches and keeping function pointers safe on newer iPhones (`arm64e`). → Full guide: [Platform & PAC Helpers](features/platform/Platform.md)
 
 ```cpp
 if constexpr (Sx::Platform::IsIOS && Sx::Platform::HasPac) {
@@ -84,7 +98,7 @@ if constexpr (Sx::Platform::IsIOS && Sx::Platform::HasPac) {
 
 ### 3.2 `Platform/DynLib.hpp` — Loaded Libraries, Exports & ARM32 Thumb
 
-Cross-platform tools to find a loaded game library, look up exported functions, walk export tables, and handle 32-bit ARM Thumb pointers. Mainly used to locate `GameAssembly.dll` / `libil2cpp.so` / `UnityFramework` and inspect their exports safely (including Android Split APKs).
+Cross-platform tools to find a loaded game library, look up exported functions, walk export tables, and handle 32-bit ARM Thumb pointers. Mainly used to locate `GameAssembly.dll` / `libil2cpp.so` / `UnityFramework` and inspect their exports safely (including Android Split APKs). → Full guide: [DynLib](features/platform/DynLib.md)
 
 ```cpp
 namespace P = Sx::Platform;
@@ -108,7 +122,7 @@ if (P::ModuleHandle mod = P::GetLoadedModule(SX_GAME_ASSEMBLY_NAME)) {
 
 ### 3.3 `Platform/SafeMem.hpp` — Crash-Safe Memory Reads
 
-Reads unknown or untrusted memory addresses without crashing the game. Mainly used when walking pointer chains, checking memory before scanning, or reading game buffers safely under debuggers and iOS Titanox.
+Reads unknown or untrusted memory addresses without crashing the game. Mainly used when walking pointer chains, checking memory before scanning, or reading game buffers safely under debuggers and iOS Titanox. → Full guide: [SafeMem](features/platform/SafeMem.md)
 
 ```cpp
 uint32_t value = 0;
@@ -127,7 +141,7 @@ if (Sx::Platform::SafeMem::IsReadable(ptr, sizeof(value)) &&
 
 ### 3.4 `Platform/Paths.hpp` — App Data & Cache Folders (Zero JNI / Zero ObjC)
 
-Finds safe folders where your mod is allowed to write logs, dumps, profiles, and crash reports on every OS. Mainly used so your mod saves files cleanly inside Android and iOS sandboxes without needing JNI, Objective-C, or extra storage permissions.
+Finds safe folders where your mod is allowed to write logs, dumps, profiles, and crash reports on every OS. Mainly used so your mod saves files cleanly inside Android and iOS sandboxes without needing JNI, Objective-C, or extra storage permissions. → Full guide: [Paths](features/platform/Paths.md)
 
 ```cpp
 namespace Paths = Sx::Platform::Paths;
@@ -144,7 +158,7 @@ Paths::EnsureDir(dumpDir); // creates folders if missing
 
 ### 3.5 `Platform/ModuleWatcher.hpp` — Wait for a Library Without Freezing
 
-Watches for a game library to finish loading in the background and calls your function once it appears. Mainly used behind `Sx::InitAsync` so your startup code never blocks `DllMain`, `JNI_OnLoad`, or `__attribute__((constructor))`.
+Watches for a game library to finish loading in the background and calls your function once it appears. Mainly used behind `Sx::InitAsync` so your startup code never blocks `DllMain`, `JNI_OnLoad`, or `__attribute__((constructor))`. → Full guide: [ModuleWatcher](features/platform/ModuleWatcher.md)
 
 ```cpp
 auto h = Sx::Platform::WatchModule(SX_GAME_ASSEMBLY_NAME, [](Sx::Platform::ModuleHandle mod, void*) {
@@ -163,7 +177,7 @@ Sx::Platform::CancelModuleWatch(h);
 
 ### 3.6 `Platform/Env.hpp` — Detect Wine, Emulators, Jailbreak & Build IDs
 
-Inspects where your mod is running and grabs a unique build ID from the game binary. Mainly used to log startup diagnostics, catch Android emulator ABI mixups early, adapt to Proton/Steam Deck, and invalidate cached offsets when a game updates.
+Inspects where your mod is running and grabs a unique build ID from the game binary. Mainly used to log startup diagnostics, catch Android emulator ABI mixups early, adapt to Proton/Steam Deck, and invalidate cached offsets when a game updates. → Full guide: [Env](features/platform/Env.md)
 
 ```cpp
 namespace Env = Sx::Platform::Env;

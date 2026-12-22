@@ -4,18 +4,20 @@ These 6 headers let you inspect live C# objects, scan the GC heap, explore a run
 
 Include `#include "./SxIL2CPP_v2/inspector.h"` for the Inspector alone, or `#include "./SxIL2CPP_v2/include.h"` for all 6 tools.
 
-> **See also:** [APIReference.md](APIReference.md) · [Dumpers.md](Dumpers.md) · [UnityHelpers.md](UnityHelpers.md) · [BinaryAnalysis.md](BinaryAnalysis.md) · [ResolverAndPatterns.md](ResolverAndPatterns.md) *(for `SX_ENABLE_PROFILES` binding caches & hotfix overrides)*
+> **See also:** [All 80 Features Index](APIReference.md) · [Dumpers.md](Dumpers.md) · [UnityHelpers.md](UnityHelpers.md) · [BinaryAnalysis.md](BinaryAnalysis.md) · [ResolverAndPatterns.md](ResolverAndPatterns.md) *(for `SX_ENABLE_PROFILES` binding caches & hotfix overrides)*
 
-## Opt-In Macros (`config.h`)
+## Feature Guides
 
-| Header | Macro (`config.h`) | Default | What it is used for |
-| --- | --- | :---: | --- |
-| `Inspector/ObjectInspector.hpp` | *(always on)* | `1` | Print all fields of a live object or static class |
-| `Inspector/ObjectScanner.hpp` | *(always on)* | `1` | Find live C# instances on BoehmGC's heap |
-| `DevBridge/DevBridge.hpp` | `SX_ENABLE_DEVBRIDGE` | `0` | Built-in HTTP/WebSocket live explorer & JSON-RPC server |
-| `Diagnostics/CrashGuard.hpp` | `SX_ENABLE_CRASHGUARD` | `0` | Write `sx_last_crash.txt` with RVA, stack, hooks & logs on crash |
-| `Diagnostics/Tracer.hpp` | `SX_ENABLE_TRACER` | `0` | Zero-HW-slot method profiler exporting Perfetto JSON |
-| `Diagnostics/Watch.hpp` | `SX_ENABLE_WATCH` | `0` | Field diffing (`FieldWatcher`) & exact-writer traps (`WatchManager`) |
+Each inspection and diagnostics tool below has its own short guide with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header | Macro (`config.h`) | Default | What it is used for |
+| --- | --- | --- | :---: | --- |
+| [ObjectInspector](features/tooling/ObjectInspector.md) | `Inspector/ObjectInspector.hpp` | *(always on)* | `1` | Print all fields of a live object or static class |
+| [ObjectScanner](features/tooling/ObjectScanner.md) | `Inspector/ObjectScanner.hpp` | *(always on)* | `1` | Find live C# instances on BoehmGC's heap |
+| [DevBridge](features/tooling/DevBridge.md) | `DevBridge/DevBridge.hpp` | `SX_ENABLE_DEVBRIDGE` | `0` | Built-in HTTP/WebSocket live explorer & JSON-RPC server |
+| [CrashGuard](features/tooling/CrashGuard.md) | `Diagnostics/CrashGuard.hpp` | `SX_ENABLE_CRASHGUARD` | `0` | Write `sx_last_crash.txt` with RVA, stack, hooks & logs on crash |
+| [Tracer](features/tooling/Tracer.md) | `Diagnostics/Tracer.hpp` | `SX_ENABLE_TRACER` | `0` | Zero-HW-slot method profiler exporting Perfetto JSON |
+| [Watch](features/tooling/Watch.md) | `Diagnostics/Watch.hpp` | `SX_ENABLE_WATCH` | `0` | Field diffing (`FieldWatcher`) & exact-writer traps (`WatchManager`) |
 
 **Must know:** When an opt-in macro is `0`, its functions compile to zero-cost no-op stubs. All active services auto-stop during `Sx::Shutdown()`.
 
@@ -23,7 +25,7 @@ Include `#include "./SxIL2CPP_v2/inspector.h"` for the Inspector alone, or `#inc
 
 ## 1. Live Object Inspector (`Inspector/ObjectInspector.hpp`)
 
-`ObjectInspector` formats all fields of a live C# object or a class's static fields into readable text with offsets and addresses. Use it to inspect unfamiliar or obfuscated game objects right in your logs.
+`ObjectInspector` formats all fields of a live C# object or a class's static fields into readable text with offsets and addresses. Use it to inspect unfamiliar or obfuscated game objects right in your logs. → Full guide: [ObjectInspector](features/tooling/ObjectInspector.md)
 
 | API | What it does |
 | --- | --- |
@@ -49,7 +51,7 @@ void PrintPlayer(Sx::Object player) {
 
 ## 2. GC Heap Object Scanner (`Inspector/ObjectScanner.hpp`)
 
-`FindHeapObjects` scans IL2CPP's BoehmGC heap for every live instance of a class or interface. Use it to locate pure C# singletons and managers (like `Inventory` or `NetworkClient`) that do not inherit `UnityEngine.Object` and cannot be found with `GameObject::FindObjectsByType`.
+`FindHeapObjects` scans IL2CPP's BoehmGC heap for every live instance of a class or interface. Use it to locate pure C# singletons and managers (like `Inventory` or `NetworkClient`) that do not inherit `UnityEngine.Object` and cannot be found with `GameObject::FindObjectsByType`. → Full guide: [ObjectScanner](features/tooling/ObjectScanner.md)
 
 | API | What it does |
 | --- | --- |
@@ -78,7 +80,7 @@ void FindInventoryManagers() {
 > [!WARNING]
 > Development tool only — never ship `SX_ENABLE_DEVBRIDGE=1` in Release builds (the header emits a compile-time warning when `NDEBUG` is defined).
 
-`Sx::DevBridge` runs a built-in HTTP/1.1 + WebSocket server (default `127.0.0.1:9229`) with a built-in web UI (**SxExplorer**), JSON-RPC 2.0 API, and live streaming dump endpoint. Use it to browse classes, inspect or edit live objects, read logs, and pull `dump.json` from Android or iOS over USB.
+`Sx::DevBridge` runs a built-in HTTP/1.1 + WebSocket server (default `127.0.0.1:9229`) with a built-in web UI (**SxExplorer**), JSON-RPC 2.0 API, and live streaming dump endpoint. Use it to browse classes, inspect or edit live objects, read logs, and pull `dump.json` from Android or iOS over USB. → Full guide: [DevBridge](features/tooling/DevBridge.md)
 
 | API (`Sx::DevBridge`) | What it does |
 | --- | --- |
@@ -125,7 +127,7 @@ python tools/sx_cli.py connect 127.0.0.1:9229 --token local-dev-token    # Inter
 
 ## 4. Crash Forensics (`Diagnostics/CrashGuard.hpp`)
 
-`Sx::CrashGuard` installs last-chance crash handlers on Windows, Linux, Android, and iOS that write `sx_last_crash.txt` using pre-allocated buffers (zero `malloc` during a crash). Use it to capture the faulting module + RVA, native stack trace, active hooks, and last 64 `Sx::Log` lines whenever a crash happens.
+`Sx::CrashGuard` installs last-chance crash handlers on Windows, Linux, Android, and iOS that write `sx_last_crash.txt` using pre-allocated buffers (zero `malloc` during a crash). Use it to capture the faulting module + RVA, native stack trace, active hooks, and last 64 `Sx::Log` lines whenever a crash happens. → Full guide: [CrashGuard](features/tooling/CrashGuard.md)
 
 | API (`Sx::CrashGuard`) | What it does |
 | --- | --- |
@@ -152,7 +154,7 @@ void EnableCrashReports() {
 
 ## 5. Call Tracer & Perfetto Profiler (`Diagnostics/Tracer.hpp`)
 
-`Sx::Tracer` times managed calls by swapping `MethodInfo::invoker_method` — spending **0 hardware hook slots** and **0 `.text` patches** — and exports Chrome/Perfetto JSON timelines. Use it to see which Unity messages or managed methods run most often or cause frame spikes.
+`Sx::Tracer` times managed calls by swapping `MethodInfo::invoker_method` — spending **0 hardware hook slots** and **0 `.text` patches** — and exports Chrome/Perfetto JSON timelines. Use it to see which Unity messages or managed methods run most often or cause frame spikes. → Full guide: [Tracer](features/tooling/Tracer.md)
 
 | API (`Sx::Tracer`) | What it does |
 | --- | --- |
@@ -178,7 +180,7 @@ void ProfileClassToPerfetto(Sx::Class cls) {
 
 ## 6. Field Diffing & Write Watchpoints (`Diagnostics/Watch.hpp`)
 
-`Sx::Watch` has two tiers: **Tier 1 (`FieldWatcher` & `WatchManager::WatchField`)** snapshots and diffs all fields on an object to pinpoint obfuscated fields, and **Tier 2 (`WatchManager::InstallDataWatch`)** sets a write watchpoint to catch the exact instruction address that modified a field.
+`Sx::Watch` has two tiers: **Tier 1 (`FieldWatcher` & `WatchManager::WatchField`)** snapshots and diffs all fields on an object to pinpoint obfuscated fields, and **Tier 2 (`WatchManager::InstallDataWatch`)** sets a write watchpoint to catch the exact instruction address that modified a field. → Full guide: [Watch](features/tooling/Watch.md)
 
 | API (`Sx::Watch`) | What it does |
 | --- | --- |

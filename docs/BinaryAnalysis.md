@@ -7,23 +7,25 @@ Included via `#include "./SxIL2CPP_v2/include.h"`. Opt-in via `#define SX_ENABLE
 > [!TIP]
 > For normal C# classes, fields, and methods, use IL2CPP metadata queries ([ResolverAndPatterns.md](ResolverAndPatterns.md)) — they work across all 4 platforms and survive execute-only memory (XOM). For patching bytes or instructions, use `Sx::Memory::Patch` ([Hooking.md](Hooking.md)).
 
-> **See also:** [APIReference.md](APIReference.md) · [Hooking.md](Hooking.md) · [Dumpers.md](Dumpers.md) · [ResolverAndPatterns.md](ResolverAndPatterns.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md)
+> **See also:** [All 80 Features Index](APIReference.md) · [Hooking.md](Hooking.md) · [Dumpers.md](Dumpers.md) · [ResolverAndPatterns.md](ResolverAndPatterns.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md)
 
-## Headers at a Glance
+## Feature Guides
 
-| Header | Key types / functions | Main use |
-| --- | --- | --- |
-| `Binary/ImageView.hpp` | `ImageView`, `FunctionIndex`, `SegmentView`, `FunctionRange` | Parse loaded PE/ELF/Mach-O segments safely and map addresses to `Sx::Method` |
-| `Binary/Pattern.hpp` | `BytePattern`, `Arm64Pattern`, `ScanModule`, `ScanModuleArm64` | Fast SIMD IDA byte scans and register-independent ARM64 instruction scans |
-| `Binary/XRefEngine.hpp` | `XRefEngine`, `XRef`, `XRefKind` | Find callers, callees, and C# methods referencing a string |
-| `Binary/GlobalMetadata.hpp` | `GlobalMetadataView`, `GlobalMetadataHeader` | Find, search, and dump live decrypted `global-metadata.dat` |
-| `Binary/ExportRecovery.hpp` | `ExportRecovery`, `ExportResolver`, `RecoveryOptions`, `StringAnchorRule` | Recover stripped/obfuscated `il2cpp_*` exports for `Sx::Init()` |
+Each binary analysis tool below has its own short guide with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header | Key types / functions | Main use |
+| --- | --- | --- | --- |
+| [ImageView & FunctionIndex](features/tooling/ImageView.md) | `Binary/ImageView.hpp` | `ImageView`, `FunctionIndex`, `SegmentView`, `FunctionRange` | Parse loaded PE/ELF/Mach-O segments safely and map addresses to `Sx::Method` |
+| [Pattern Scanning](features/tooling/Pattern.md) | `Binary/Pattern.hpp` | `BytePattern`, `Arm64Pattern`, `ScanModule`, `ScanModuleArm64` | Fast SIMD IDA byte scans and register-independent ARM64 instruction scans |
+| [XRefEngine](features/tooling/XRefEngine.md) | `Binary/XRefEngine.hpp` | `XRefEngine`, `XRef`, `XRefKind` | Find callers, callees, and C# methods referencing a string |
+| [GlobalMetadata](features/tooling/GlobalMetadata.md) | `Binary/GlobalMetadata.hpp` | `GlobalMetadataView`, `GlobalMetadataHeader` | Find, search, and dump live decrypted `global-metadata.dat` |
+| [ExportRecovery](features/tooling/ExportRecovery.md) | `Binary/ExportRecovery.hpp` | `ExportRecovery`, `ExportResolver`, `RecoveryOptions`, `StringAnchorRule` | Recover stripped/obfuscated `il2cpp_*` exports for `Sx::Init()` |
 
 ---
 
 ## 1. Module View & Function Index (`Binary/ImageView.hpp`)
 
-`ImageView` reads a loaded binary's segments and unwind function tables using non-crashing reads (`SafeMem::ReadNoFault`), detecting Execute-Only Memory (**XOM**) safely. `FunctionIndex` indexes those function ranges plus all loaded IL2CPP methods for fast `O(log N)` address lookups.
+`ImageView` reads a loaded binary's segments and unwind function tables using non-crashing reads (`SafeMem::ReadNoFault`), detecting Execute-Only Memory (**XOM**) safely. `FunctionIndex` indexes those function ranges plus all loaded IL2CPP methods for fast `O(log N)` address lookups. → Full guide: [ImageView & FunctionIndex](features/tooling/ImageView.md)
 
 | API | What it does |
 | --- | --- |
@@ -59,7 +61,7 @@ void InspectAddress(uintptr_t addr) {
 
 ## 2. Byte & ARM64 Pattern Scanning (`Binary/Pattern.hpp`)
 
-`Pattern.hpp` scans raw buffers or loaded `ImageView`s using SIMD-accelerated IDA byte patterns (`SSE2` on x86/x64, `NEON` on ARM64) and 32-bit masked ARM64 instruction patterns. Use `BytePattern` for fixed x86/x64 byte signatures and `Arm64Pattern` for ARM64 instruction sequences that survive register changes across game updates.
+`Pattern.hpp` scans raw buffers or loaded `ImageView`s using SIMD-accelerated IDA byte patterns (`SSE2` on x86/x64, `NEON` on ARM64) and 32-bit masked ARM64 instruction patterns. Use `BytePattern` for fixed x86/x64 byte signatures and `Arm64Pattern` for ARM64 instruction sequences that survive register changes across game updates. → Full guide: [Pattern Scanning](features/tooling/Pattern.md)
 
 | API | What it does |
 | --- | --- |
@@ -101,7 +103,7 @@ void ScanNativeCode() {
 
 ## 3. Call & String Cross-References (`Binary/XRefEngine.hpp`)
 
-`XRefEngine` decodes calls, jumps, and data references across x86_64, x86, and ARM64 (including 32-register `ADRP + ADD / LDR / STR` tracking) in a single pass with zero external libraries. Use it to find all callers of a function or locate obfuscated C# methods by a known log or UI string.
+`XRefEngine` decodes calls, jumps, and data references across x86_64, x86, and ARM64 (including 32-register `ADRP + ADD / LDR / STR` tracking) in a single pass with zero external libraries. Use it to find all callers of a function or locate obfuscated C# methods by a known log or UI string. → Full guide: [XRefEngine](features/tooling/XRefEngine.md)
 
 | API (`Sx::Binary::XRefEngine`) | What it does |
 | --- | --- |
@@ -141,7 +143,7 @@ void FindShopMethods() {
 
 ## 4. Live Global Metadata (`Binary/GlobalMetadata.hpp`)
 
-`GlobalMetadataView` scans readable process memory safely via `SafeMem::ReadNoFault` to locate IL2CPP's decrypted `global-metadata.dat` (magic `0xFAB11BAF`, versions `24..31` for Unity 2018–Unity 6+). Use it to search C# string literals at runtime or dump decrypted metadata to disk when the on-disk file is encrypted or packed.
+`GlobalMetadataView` scans readable process memory safely via `SafeMem::ReadNoFault` to locate IL2CPP's decrypted `global-metadata.dat` (magic `0xFAB11BAF`, versions `24..31` for Unity 2018–Unity 6+). Use it to search C# string literals at runtime or dump decrypted metadata to disk when the on-disk file is encrypted or packed. → Full guide: [GlobalMetadata](features/tooling/GlobalMetadata.md)
 
 | API (`Sx::Binary::GlobalMetadataView`) | What it does |
 | --- | --- |
@@ -170,7 +172,7 @@ void DumpDecryptedMetadata() {
 
 ## 5. Stripped Export Recovery (`Binary/ExportRecovery.hpp`)
 
-`ExportRecovery` recovers stripped, hidden, or renamed `il2cpp_*` symbols across 4 automated stages and builds a copyable `ExportResolver` you can plug straight into `Sx::InitOptions::customExportResolver`. Use it when normal `Sx::Init()` fails because the game stripped its export table.
+`ExportRecovery` recovers stripped, hidden, or renamed `il2cpp_*` symbols across 4 automated stages and builds a copyable `ExportResolver` you can plug straight into `Sx::InitOptions::customExportResolver`. Use it when normal `Sx::Init()` fails because the game stripped its export table. → Full guide: [ExportRecovery](features/tooling/ExportRecovery.md)
 
 **4-stage pipeline:**
 1. **`Stage1_ExportTable`:** Enumerates exports and handles obfuscated prefixes/suffixes (e.g. `pfx_il2cpp_domain_get_sfx`).

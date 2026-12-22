@@ -4,11 +4,29 @@
 
 Include `#include "./SxIL2CPP_v2/unity.h"` (or `#include "./SxIL2CPP_v2/include.h"`). All 9 headers under `include/SxIL2CPP/Unity/` are enabled by default except `Coroutine.hpp` (`SX_ENABLE_COROUTINES=1`).
 
-> **See also:** [APIReference.md](APIReference.md) · [GettingStarted.md](GettingStarted.md) · [ManagedTypesAndGC.md](ManagedTypesAndGC.md) · [Hooking.md](Hooking.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md)
+> **See also:** [All 80 Features Index](APIReference.md) · [GettingStarted.md](GettingStarted.md) · [ManagedTypesAndGC.md](ManagedTypesAndGC.md) · [Hooking.md](Hooking.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md)
+
+## Feature Guides
+
+Each Unity helper below has its own short guide with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header | What it covers |
+| --- | --- | --- |
+| [UnityObject](features/unity/UnityObject.md) | `Unity/UnityObject.hpp` | Alive checks (`m_CachedPtr`) and `UnityObjectPtr<T>` weak handles |
+| [Engine](features/unity/Engine.md) | `Unity/Engine.hpp` | `GameObject`, `Transform`, `Component`, `Behaviour`, `Camera`, `Time`, `SceneManager` |
+| [Lifecycle](features/unity/Lifecycle.md) | `Unity/Lifecycle.hpp` | Zero-HW-hook frame callbacks, scene events, auto `Dispatcher` pump |
+| [Snapshot & Object Cache](features/unity/Snapshot.md) | `Unity/Snapshot.hpp` | Lock-free `TripleSnapshot<T>` for render threads and `UnityObjectCache<T>` |
+| [Screen & CameraProjection](features/unity/Screen.md) | `Unity/Screen.hpp` | Screen size, DPI scale, notch safe area, thread-safe `WorldToScreen` |
+| [`Coro<T>` (Coroutines)](features/unity/Coroutine.md) | `Unity/Coroutine.hpp` | Opt-in C++20 coroutines (`WaitSeconds`, `WaitUntil`, `BoundTo`) |
+| [Physics (3D & 2D)](features/unity/Physics.md) | `Unity/Physics.hpp` | `Physics`, `Physics2D`, raycasts, overlap spheres, `Collider`, `Rigidbody` |
+| [Rendering, Bones & Textures](features/unity/Rendering.md) | `Unity/Rendering.hpp` | `Animator` bones, `Renderer`, `Material`, `Shader`, PNG texture export |
+| [Unity Services](features/unity/Services.md) | `Unity/Services.hpp` | `Application`, `Input`, `Cursor`, `PlayerPrefs`, `Resources`, `AssetBundle`, `Json` |
+
+---
 
 ## 1. Object Liveness & Weak Pointers (`Unity/UnityObject.hpp`)
 
-`UnityObject` is a pointer-sized wrapper over `UnityEngine.Object` that checks both the C# pointer and Unity's native `m_CachedPtr`. Use `UnityObjectPtr<T>` to store long-lived references across frames or scene unloads without leaking memory or crashing on destroyed objects.
+`UnityObject` is a pointer-sized wrapper over `UnityEngine.Object` that checks both the C# pointer and Unity's native `m_CachedPtr`. Use `UnityObjectPtr<T>` to store long-lived references across frames or scene unloads without leaking memory or crashing on destroyed objects. → Full guide: [UnityObject](features/unity/UnityObject.md)
 
 | API | What it does |
 | --- | --- |
@@ -35,7 +53,7 @@ void CacheAndUsePlayer(Sx::Unity::GameObject found) {
 
 ## 2. Objects, Transforms, Camera, Time & Scenes (`Unity/Engine.hpp`)
 
-`Engine.hpp` wraps Unity's core scene graph (`GameObject`, `Transform`, `Component`, `Behaviour`, `Camera`, `Time`, `Scene`, `SceneManager`) and exposes `Sx::System` math types (`Vector2`, `Vector3`, `Quaternion`, `Bounds`, `Rect`, `Color`, `Matrix4x4`) in `Sx::Unity`. Use it to find objects, move transforms, inspect cameras, and read or change game time.
+`Engine.hpp` wraps Unity's core scene graph (`GameObject`, `Transform`, `Component`, `Behaviour`, `Camera`, `Time`, `Scene`, `SceneManager`) and exposes `Sx::System` math types (`Vector2`, `Vector3`, `Quaternion`, `Bounds`, `Rect`, `Color`, `Matrix4x4`) in `Sx::Unity`. Use it to find objects, move transforms, inspect cameras, and read or change game time. → Full guide: [Engine](features/unity/Engine.md)
 
 | Type | Key methods |
 | --- | --- |
@@ -60,7 +78,7 @@ void MovePlayerUp() {
 
 ## 3. Zero-HW-Hook Frame & Scene Loop (`Unity/Lifecycle.hpp`)
 
-`Sx::Unity::Lifecycle` hooks Unity's frame loop and scene events using writable pointer slots (`VTableHook` / managed events — **0 hardware breakpoint slots** and **0 code patches**). Use it to run per-frame updates, clear caches on scene unload, and automatically drain `Sx::Dispatcher` main-thread tasks.
+`Sx::Unity::Lifecycle` hooks Unity's frame loop and scene events using writable pointer slots (`VTableHook` / managed events — **0 hardware breakpoint slots** and **0 code patches**). Use it to run per-frame updates, clear caches on scene unload, and automatically drain `Sx::Dispatcher` main-thread tasks. → Full guide: [Lifecycle](features/unity/Lifecycle.md)
 
 | API | What it does |
 | --- | --- |
@@ -86,7 +104,7 @@ void SetupLoop() {
 
 ## 4. Render-Thread Snapshots & Object Cache (`Unity/Snapshot.hpp`)
 
-`TripleSnapshot<T>` is a lock-free triple buffer that hands plain C++ structs from Unity's main thread to a render thread. `UnityObjectCache<T>` holds weak `UnityObjectPtr<T>` entries and drops destroyed objects automatically while you iterate.
+`TripleSnapshot<T>` is a lock-free triple buffer that hands plain C++ structs from Unity's main thread to a render thread. `UnityObjectCache<T>` holds weak `UnityObjectPtr<T>` entries and drops destroyed objects automatically while you iterate. → Full guide: [Snapshot & Object Cache](features/unity/Snapshot.md)
 
 | API | What it does |
 | --- | --- |
@@ -117,7 +135,7 @@ void OnRenderOverlay() {
 
 ## 5. Screen Info & WorldToScreen (`Unity/Screen.hpp`)
 
-`Screen` queries screen dimensions, DPI scale, and notch safe areas, while `CameraProjection` is a plain copyable camera snapshot for fast 3D-to-2D projection on any thread. Use it to draw 2D markers and bounding boxes accurately across desktop, Android cutouts, and iOS Retina displays.
+`Screen` queries screen dimensions, DPI scale, and notch safe areas, while `CameraProjection` is a plain copyable camera snapshot for fast 3D-to-2D projection on any thread. Use it to draw 2D markers and bounding boxes accurately across desktop, Android cutouts, and iOS Retina displays. → Full guide: [Screen & CameraProjection](features/unity/Screen.md)
 
 | API | What it does |
 | --- | --- |
@@ -138,7 +156,7 @@ void DrawTarget(const Sx::Unity::CameraProjection& cam, const Sx::Unity::Vector3
 
 ## 6. C++20 Frame-Paced Coroutines (`Unity/Coroutine.hpp`)
 
-`Sx::Unity::Coro<T>` lets you write C++20 coroutines that pause for frames, seconds, conditions, or Unity `AsyncOperation` / `Task<T>` objects on Unity's main thread. Use it for multi-step gameplay sequences without manual timers.
+`Sx::Unity::Coro<T>` lets you write C++20 coroutines that pause for frames, seconds, conditions, or Unity `AsyncOperation` / `Task<T>` objects on Unity's main thread. Use it for multi-step gameplay sequences without manual timers. → Full guide: [`Coro<T>`](features/unity/Coroutine.md)
 
 | API | What it does |
 | --- | --- |
@@ -164,7 +182,7 @@ void RunBoost(Sx::Unity::GameObject player) { g_boostCoro = Sx::Unity::StartCoro
 
 ## 7. 3D & 2D Physics (`Unity/Physics.hpp`)
 
-`Physics.hpp` wraps `Physics`, `Physics2D`, `Ray`, `LayerMask`, `Collider`, `Rigidbody`, `RaycastHit`, and `RaycastHit2D`. Use it for line-of-sight checks, ground raycasts, radius searches, and reading or pushing rigidbodies.
+`Physics.hpp` wraps `Physics`, `Physics2D`, `Ray`, `LayerMask`, `Collider`, `Rigidbody`, `RaycastHit`, and `RaycastHit2D`. Use it for line-of-sight checks, ground raycasts, radius searches, and reading or pushing rigidbodies. → Full guide: [Physics (3D & 2D)](features/unity/Physics.md)
 
 | API | What it does |
 | --- | --- |
@@ -183,7 +201,7 @@ bool HasLineOfSight(const Sx::Unity::Vector3& eye, const Sx::Unity::Vector3& tar
 
 ## 8. Shaders, Materials, Bones & Textures (`Unity/Rendering.hpp`)
 
-`Rendering.hpp` wraps `Shader`, `Material`, `Renderer`, `SkinnedMeshRenderer`, `Animator`, `HumanBodyBones`, and `Texture2D`. Use it to look up character bones, tint materials across render pipelines, and export GPU textures as PNG bytes.
+`Rendering.hpp` wraps `Shader`, `Material`, `Renderer`, `SkinnedMeshRenderer`, `Animator`, `HumanBodyBones`, and `Texture2D`. Use it to look up character bones, tint materials across render pipelines, and export GPU textures as PNG bytes. → Full guide: [Rendering, Bones & Textures](features/unity/Rendering.md)
 
 | API | What it does |
 | --- | --- |
@@ -210,7 +228,7 @@ void TintAndDumpTexture(GameObject enemy, Animator anim, Texture2D icon) {
 
 ## 9. App Info, Input, Prefs, Resources & JSON (`Unity/Services.hpp`)
 
-`Services.hpp` wraps `Application`, `Input`, `Cursor`, `PlayerPrefs`, `Resources`, `AssetBundle`, and `Json`. Use it to read version/paths, unlock the cursor, read input, save settings, load assets, or serialize C# objects to JSON.
+`Services.hpp` wraps `Application`, `Input`, `Cursor`, `PlayerPrefs`, `Resources`, `AssetBundle`, and `Json`. Use it to read version/paths, unlock the cursor, read input, save settings, load assets, or serialize C# objects to JSON. → Full guide: [Unity Services](features/unity/Services.md)
 
 | Type | Key methods |
 | --- | --- |

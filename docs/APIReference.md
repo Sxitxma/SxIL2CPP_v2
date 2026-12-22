@@ -1,220 +1,191 @@
-# SxIL2CPP_v2 API Reference Directory
+# SxIL2CPP_v2 Master Feature Index
 
-A standalone quick-lookup map of every public component in `SxIL2CPP_v2` (**9** root `.h` files + **77** headers in `include/SxIL2CPP/` + `tools/sx_cli.py` = **87 components**). Pick a task below to jump straight to the right API and guide.
+Press `Ctrl+F` to find any feature, class, or header — every row links to its own short guide with quick examples. Covers all **80 standalone feature pages** across **9** root `.h` files, **77** `include/SxIL2CPP/` headers, `tools/sx_cli.py` (**87 components**), plus vendored `third_party/titanox`.
 
-## Which Feature Do I Need?
+## Quick Jump by Category
 
-| What You Want to Do | Use This API / Tool | Guide |
-|---|---|---|
-| Init safely from `DllMain`, `JNI_OnLoad`, or iOS ctor | `Sx::InitAsync` (backed by `Platform::WatchModule`) | [GettingStarted.md](GettingStarted.md) |
-| Call IL2CPP from a background thread or Unity main thread | `Sx::ThreadGuard` / `Sx::Dispatcher::RunSyncResult` | [GettingStarted.md](GettingStarted.md) |
-| Wrap a game class (plain or BeeByte-obfuscated) | `Sx::Mirror<Derived, Base>` + `ClassQuery` / `FieldQuery` / `MethodQuery` | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| Validate bindings at startup & ship JSON hotfixes | `Sx::BindingSet` + `SX_ENABLE_PROFILES=1` (`Sx::Profile`) | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-| Pass C# strings, byte arrays, lists, or dicts from C++ | `Sx::String`, `Sx::Array`, `Sx::List`, `Sx::Dictionary`, `Sx::ManagedArg` | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| Keep a C# or Unity object alive across frames | `Sx::GcRoot<T>` / `GcPinned<T>` or `Sx::Unity::UnityObjectPtr<T>` | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| Pass a C++ lambda to a C# `Action`/`Func` or UnityEvent | `Sx::ManagedCallback` + `Sx::EventSubscription` | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| Run per-frame code without using a Non-JB iOS HW slot | `Sx::Unity::Lifecycle::{Start, OnFrame, OnSceneLoaded}` | [UnityHelpers.md](UnityHelpers.md) |
-| Draw ESP / overlays from a render thread with 0 IL2CPP calls | `Lifecycle::OnFrame` + `Camera::CaptureProjection` + `TripleSnapshot<T>` | [UnityHelpers.md](UnityHelpers.md) |
-| Write timed multi-frame gameplay tasks (`WaitSeconds`) | `SX_ENABLE_COROUTINES=1` → `Sx::Unity::Coro<T>` | [UnityHelpers.md](UnityHelpers.md) |
-| Hook a managed method safely (including Non-JB iOS 6-hook cap) | `Sx::Hook::SmartRouter::HookMethod` + `HookHub` | [Hooking.md](Hooking.md) |
-| Hook a native function (`Present`, `eglSwapBuffers`) or patch bytes | `Sx::Hook::ScopedHook<Sig>` / `Sx::Memory::Patch` | [Hooking.md](Hooking.md) |
-| Dump metadata (`dump.cs` / `dump.json`) without `Sx::Init()` | `#include "./SxIL2CPP_v2/dumper.h"` → `Sx::Dumper::RunPipeline` | [Dumpers.md](Dumpers.md) |
-| Diff game updates, generate `Mirror` SDKs, or export to IDA/Ghidra | `python tools/sx_cli.py {diff, sdkgen, export, connect}` | [Dumpers.md](Dumpers.md) |
-| Inspect live objects, trace calls, or catch field writes | `Sx::Inspector`, `DevBridge`, `Tracer`, `Watch`, `CrashGuard` | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-| Scan IDA/ARM64 patterns, XRefs, or recover stripped exports | `SX_ENABLE_BINARY_ANALYSIS=1` → `Sx::Binary::*` | [BinaryAnalysis.md](BinaryAnalysis.md) |
+- [Looking for...?](#looking-for) (15 common tasks)
+- [Per-OS Setup Guides](#per-os-setup-guides) (Windows, Linux, Android, iOS)
+- [Platform & Setup](#platform--setup) (7 features)
+- [Core](#core) (15 features)
+- [API & Reflection](#api--reflection) (15 features)
+- [C# System Types](#c-system-types) (14 features)
+- [Unity Engine](#unity-engine) (9 features)
+- [Hooking & Memory](#hooking--memory) (7 features)
+- [Dumpers, Tooling & Binary](#dumpers-tooling--binary) (13 features)
+- [Opt-In Feature Toggles (`config.h`)](#opt-in-feature-toggles-configh)
+- [Subsystem Overview Guides](#subsystem-overview-guides) (9 topic summaries)
+
+## Looking for...?
+
+| What you want to do | Feature page(s) |
+|---|---|
+| Start up safely from `DllMain`, `JNI_OnLoad`, or an iOS ctor | [Initializer](features/core/Initializer.md) · [ModuleWatcher](features/platform/ModuleWatcher.md) |
+| Pick `include.h` vs modular headers and `config.h` toggles | [Config & Umbrellas](features/platform/ConfigAndUmbrellas.md) |
+| Call IL2CPP from a worker thread or the Unity main thread | [ThreadGuard](features/core/ThreadGuard.md) · [UnityDispatcher](features/core/UnityDispatcher.md) |
+| Wrap a game class (plain or BeeByte-obfuscated) cleanly in C++ | [Sx::Mirror](features/api/Mirror.md) · [Query Builders](features/api/Query.md) |
+| Cache lookups at startup and apply JSON hotfix overrides | [Bindings](features/core/Bindings.md) · [Profile](features/core/Profile.md) |
+| Pass C# strings, byte arrays, lists, or dicts using `{ ... }` syntax | [Sx::String](features/system/String.md) · [Sx::Array & ByteArray](features/system/Array.md) · [Sx::List](features/system/List.md) · [Sx::Dictionary](features/system/Dictionary.md) |
+| Keep a C# or Unity object alive across frames safely | [GcHandle](features/core/GcHandle.md) · [UnityObject](features/unity/UnityObject.md) |
+| Pass a capturing C++ lambda to a C# `Action`, `Func`, or `UnityEvent` | [Sx::ManagedCallback](features/system/ManagedCallback.md) |
+| Run per-frame code without using a Non-JB iOS HW hook slot | [Lifecycle](features/unity/Lifecycle.md) |
+| Draw ESP or overlays from a render thread with 0 IL2CPP calls | [Snapshot](features/unity/Snapshot.md) · [Screen & CameraProjection](features/unity/Screen.md) |
+| Write timed multi-frame gameplay tasks (`WaitSeconds`, `co_await`) | [`Coro<T>`](features/unity/Coroutine.md) |
+| Hook a managed method safely (including Non-JB iOS 6-slot cap) | [SmartRouter](features/hooking/SmartRouter.md) · [HookHub](features/hooking/HookHub.md) · [Titanox](features/hooking/Titanox.md) |
+| Hook a native function (`Present`, `eglSwapBuffers`) or patch bytes | [Hook](features/hooking/Hook.md) · [Patch](features/hooking/Patch.md) |
+| Dump `dump.cs` / `dump.json`, diff updates, or generate `Mirror` SDKs | [Dumper](features/tooling/Dumper.md) · [OfflineCLI](features/tooling/OfflineCLI.md) |
+| Inspect live objects, trace calls, watch writes, or scan binaries | [ObjectInspector](features/tooling/ObjectInspector.md) · [DevBridge](features/tooling/DevBridge.md) · [Watch](features/tooling/Watch.md) · [Pattern](features/tooling/Pattern.md) |
 
 ## Per-OS Setup Guides
 
-| Platform | Guide | Architectures & Notes |
+| Platform | Setup Guide | Architectures & Notes |
 |---|---|---|
-| **Windows** | [setup/Windows.md](setup/Windows.md) | `x64`, `x86` (`Win32`), VS 2022 (`SxIL2CPP_v2.props`), CMake, MinHook, Proton/Steam Deck. |
+| **Windows** | [setup/Windows.md](setup/Windows.md) | `x64`, `x86` (`Win32`), VS 2022 (`SxIL2CPP_v2.props`), CMake, MinHook, Proton & Steam Deck. |
 | **Linux** | [setup/Linux.md](setup/Linux.md) | `x86_64`, `aarch64`, CMake, static Dobby (`prebuild_dobby.sh`), `LD_PRELOAD`, Steam Runtime. |
 | **Android** | [setup/Android.md](setup/Android.md) | `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, root & non-root, split-APK, BlueStacks/MuMu/AVD. |
 | **iOS** | [setup/iOS.md](setup/iOS.md) | `arm64`, `arm64e`, Non-JB sideloaded `.ipa` (Titanox 6-hook cap) & JB Theos (Dobby/ElleKit/Substrate). |
 
-## Root Headers & Build Macros
+## Platform & Setup
 
-### Root Headers (9 `.h` Files)
-
-| Root Header | What It Includes | CMake Target | Used For |
+| Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| `config.h` | Platform/arch detection & feature toggles | `SxIL2CPP::Core` | Setting OS/arch overrides, iOS mode, and `SX_ENABLE_*` flags. |
-| `core.h` | `config.h` + `Platform/*` (6) + `Core/*` (15) + `Memory/Patch.hpp` | `SxIL2CPP::Core` | Init, OS helpers, GC handles, bindings, dispatcher, memory patching. |
-| `api.h` | `core.h` + `API/*` (15) | `SxIL2CPP::Core` | Metadata handles, `MetadataIndex`, `Query`, `NameClassifier`, `Mirror`. |
-| `system.h` | `api.h` + `System/*` (13) | `SxIL2CPP::Core` | C# strings, collections, delegates, modern .NET structs, Unity math. |
-| `unity.h` | `system.h` + `Unity/*` (9) | `SxIL2CPP::Core` | `UnityObjectPtr`, `Lifecycle`, `TripleSnapshot`, camera, physics, rendering. |
-| `hooks.h` | `core.h` + `Hooking/*` (5) | `SxIL2CPP::Hooks` | `Hook`, `ScopedHook`, `VTableHook`, `HookHub`, `SmartRouter`, `Quiescence`. |
-| `inspector.h` | `api.h` + `Inspector/*` (2) | `SxIL2CPP::Inspector` | Live object field dumping and GC heap object scanning. |
-| `dumper.h` | `config.h` + `Dumper/*` (2) | `SxIL2CPP::Dumper` | Standalone runtime dumper (zero dependency on `Core`, `API`, or `Sx::Init()`). |
-| `include.h` | All umbrellas + `Binary/*`, `Diagnostics/*`, `DevBridge/*` | `SxIL2CPP::SxIL2CPP_v2` | Single drop-in header; also adds 22 `Sx::*` aliases (`Sx::String`, `Sx::byte`, etc.). |
+| [Config & Umbrellas](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h` | `SX_PLATFORM_*`, `SX_ARCH_*`, `SX_ENABLE_*`, `SX_IOS_JAILBROKEN`, `Sx::*` aliases | Choosing drop-in vs modular headers, OS/CPU overrides, and feature toggles. |
+| [Platform](features/platform/Platform.md) | `include/SxIL2CPP/Platform/Platform.hpp` | `SX_PTR_SIZE`, `SX_HAS_PAC`, `SX_STRIP_PAC`, `SX_SIGN_PAC_FN`, `IsWindows`..`IsLinux` | Compile-time OS/arch/compiler checks and `arm64e` PAC pointer helpers. |
+| [DynLib](features/platform/DynLib.md) | `include/SxIL2CPP/Platform/DynLib.hpp` | `ModuleHandle`, `GetLoadedModule`, `WaitForModule`, `GetSymbol`, `EnumerateExports` | Finding loaded game libraries and walking PE, ELF, or Mach-O exports. |
+| [SafeMem](features/platform/SafeMem.md) | `include/SxIL2CPP/Platform/SafeMem.hpp` | `ReadNoFault`, `TryReadBytes`, `TryRead<T>`, `SafeCall`, `IsReadable` | Reading unverified or execute-only memory safely without crashing. |
+| [Paths](features/platform/Paths.md) | `include/SxIL2CPP/Platform/Paths.hpp` | `WritableDir`, `CacheDir`, `BinaryDir`, `Join`, `EnsureDir` | Finding writable app data, cache, and binary folders without JNI or Obj-C. |
+| [ModuleWatcher](features/platform/ModuleWatcher.md) | `include/SxIL2CPP/Platform/ModuleWatcher.hpp` | `ModuleWatchHandle`, `WatchModule`, `CancelModuleWatch` | Waiting for `GameAssembly` or `libil2cpp` to load outside OS loader locks. |
+| [Env](features/platform/Env.md) | `include/SxIL2CPP/Platform/Env.hpp` | `IsWineOrProton`, `IsSteamDeck`, `IsAndroidEmulator`, `DiagnoseAbiMismatch`, `ModuleBuildId` | Detecting Wine/Proton, Steam Deck, Android emulators, ABI mismatches, and build IDs. |
 
-### Key Macros & CMake Toggles (`config.h`)
+## Core
 
-| Macro / Option | Default | What It Controls |
-|---|---|---|
-| `SX_AUTO_DETECT_PLATFORM` | `1` | Auto-sets one `SX_PLATFORM_{WINDOWS,ANDROID,IOS,LINUX}` and one `SX_ARCH_{X64,ARM64,ARM32,X86}` (plus `SX_PLATFORM_POSIX`, `SX_ARCH_{64BIT,32BIT}`). |
-| `SX_IOS_JAILBROKEN` / `SX_IOS_USE_SUBSTRATE` | `0` / `0` | iOS hook mode: `0` = Titanox (Non-JB, 6 HW slots max); `1` = Dobby (or ElleKit/Substrate if `SX_IOS_USE_SUBSTRATE=1`). |
-| `SX_INIT_TIMEOUT_MS` / `SX_GAME_ASSEMBLY_NAME` | `15000` / OS default | Default `Sx::Init()` wait timeout and IL2CPP module name (`GameAssembly.dll`, `libil2cpp.so`, `UnityFramework`). |
-| `SX_ENABLE_LOGGING` / `HOOKS` / `DUMPER` | `1` / `1` / `1` | Core toggles for `Sx::Log`, native hooking backends (`VTableHook` stays in `Core`), and standalone dumper. |
-| `SX_ENABLE_DEVBRIDGE` / `PROFILES` / `CRASHGUARD` | `0` / `0` / `0` | Opt-in HTTP/WS live explorer (`DevBridge`), binding cache/hotfixes (`Profile`), and crash reports (`CrashGuard`). |
-| `SX_ENABLE_BINARY_ANALYSIS` / `COROUTINES` / `TRACER` / `WATCH` | `0` / `0` / `0` / `0` | Opt-in binary RE (`Binary`), C++20 coroutines (`Coro<T>`), call profiler (`Tracer`), and field/write traps (`Watch`). |
-| `SX_DEBUG_CHECKS` | `1` Debug / `0` Release | One-shot thread/null checks (`SX_CHECK_*`); `VerifyDirectCallAbi` is always available. |
-| `SX_DOBBY_PREBUILT_DIR` / `SX_BUILD_TESTS` / `SX_HEADER_HYGIENE_TESTS` | `""` / `ON` / `OFF` | CMake options for prebuilt `libdobby.a`, local mock test suite, and zero-`-I` header checks. |
-
-## All 12 Subsystems & CLI (77 Headers + `tools/sx_cli.py`)
-
-### Platform (6 Headers — `core.h`)
-
-| Header | Key Types / Functions | What It's Used For | Guide |
+| Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| `include/SxIL2CPP/Platform/Platform.hpp` | `SX_PTR_SIZE`, `SX_HAS_PAC`, `SX_STRIP_PAC`, `SX_SIGN_PAC_FN`, `IsWindows`..`IsLinux` | Compile-time OS/compiler checks and `arm64e` PAC helpers. | [Platforms.md](Platforms.md) |
-| `include/SxIL2CPP/Platform/DynLib.hpp` | `ModuleHandle`, `GetLoadedModule`, `WaitForModule`, `GetSymbol`, `EnumerateExports` | Finding loaded game libraries and scanning PE/ELF/Mach-O exports. | [Platforms.md](Platforms.md) |
-| `include/SxIL2CPP/Platform/SafeMem.hpp` | `ReadNoFault`, `TryReadBytes`, `TryRead<T>`, `SafeCall`, `IsReadable` | Reading unverified or XOM memory safely without crashing. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Platform/Paths.hpp` | `WritableDir`, `CacheDir`, `BinaryDir`, `Join`, `EnsureDir` | Finding writable app folders without JNI or Objective-C. | [Platforms.md](Platforms.md) |
-| `include/SxIL2CPP/Platform/Env.hpp` | `IsWineOrProton`, `IsSteamDeck`, `IsAndroidEmulator`, `DiagnoseAbiMismatch`, `ModuleBuildId` | Detecting emulators, native bridges, Wine/Proton, and binary build IDs. | [Platforms.md](Platforms.md) |
-| `include/SxIL2CPP/Platform/ModuleWatcher.hpp` | `ModuleWatchHandle`, `WatchModule`, `CancelModuleWatch` | Waiting for `GameAssembly`/`libil2cpp` to load outside loader locks. | [Platforms.md](Platforms.md) |
+| [Types](features/core/Types.md) | `include/SxIL2CPP/Core/Types.hpp` | `Il2Cpp*` structs, `ManagedHandleTag`, `ManagedHandle`, `TypeEnum`, `*Attr` | Shared IL2CPP forward types, handle concept, and metadata flag enums. |
+| [Exports](features/core/Exports.md) | `include/SxIL2CPP/Core/Exports.hpp` | `Exports`, `CustomExportResolver`, `GetExports`, `ResolveExports`, `ResetExports` | Loading `il2cpp_*` C-API functions, including renamed or stripped exports. |
+| [Initializer](features/core/Initializer.md) | `include/SxIL2CPP/Core/Initializer.hpp` | `InitOptions`, `InitResult`, `Init`, `InitAsync`, `CancelInitAsync`, `Shutdown`, `ModuleBase` | Starting up and shutting down `SxIL2CPP_v2` safely across all platforms. |
+| [RuntimeLayout](features/core/RuntimeLayout.md) | `include/SxIL2CPP/Core/RuntimeLayout.hpp` | `RuntimeLayout`, `Layout()`, `ProbeRuntimeLayout`, `ResetRuntimeLayout` | Auto-probing Unity 2018–6000+ internal struct offsets at startup. |
+| [CacheRegistry](features/core/CacheRegistry.md) | `include/SxIL2CPP/Core/CacheRegistry.hpp` | `RegisterShutdownHook`, `UnregisterShutdownHook`, `RunShutdownHooks` | Clearing internal and user caches in reverse order on `Sx::Shutdown()`. |
+| [ThreadGuard](features/core/ThreadGuard.md) | `include/SxIL2CPP/Core/ThreadGuard.hpp` | `ThreadGuard`, `IsThreadAttached` | Attaching a native thread to IL2CPP with automatic RAII detach. |
+| [GcHandle](features/core/GcHandle.md) | `include/SxIL2CPP/Core/GcHandle.hpp` | `GcWriteField`, `GcRoot<T>`, `GcPinned<T>`, `GcWeakRef<T>` | Keeping C# objects safe from GC and writing reference fields properly. |
+| [Marshal](features/core/Marshal.md) | `include/SxIL2CPP/Core/Marshal.hpp` | `MarshalScope<N>`, `ToRawHandle`, `FromRawHandle`, `MarshalDirectArg`, `MarshalRuntimeArg` | Converting C++ handles, strings, and values across IL2CPP calls. |
+| [Bindings](features/core/Bindings.md) | `include/SxIL2CPP/Core/Bindings.hpp` | `BoundClass`, `BoundField<T>`, `BoundMethod<Sig>`, `ResolveChain`, `BindingSet`, `BindingHealthReport` | Caching one-time lookups with startup health reports and ABI checks. |
+| [ICall](features/core/ICall.md) | `include/SxIL2CPP/Core/ICall.hpp` | `ResolveICallRaw`, `ResolveICall<FnPtr>`, `CachedICall<Sig>` | Calling Unity engine C++ internal functions directly by icall name. |
+| [Log](features/core/Log.md) | `include/SxIL2CPP/Core/Log.hpp` | `Sx::Log::{SetLevel, AddSink, GetRecentLogs}`, `SX_LOG_{TRACE..ERROR}` | Thread-safe logging, custom sinks, and a 64-entry crash log ring buffer. |
+| [`Result<T, E>`](features/core/Result.md) | `include/SxIL2CPP/Core/Result.hpp` | `ErrorCode`, `Error`, `Result<T, E>`, `Result<void, E>` | Returning values or structured errors cleanly with `-fno-exceptions`. |
+| [DebugChecks](features/core/DebugChecks.md) | `include/SxIL2CPP/Core/DebugChecks.hpp` | `VerifyDirectCallAbi<Sig>`, `SX_CHECK_{THREAD_ATTACHED,MAIN_THREAD,NON_NULL}` | Catching unattached threads, wrong-thread Unity calls, null handles, and ABI bugs. |
+| [UnityDispatcher](features/core/UnityDispatcher.md) | `include/SxIL2CPP/Core/UnityDispatcher.hpp` | `Sx::Dispatcher::{AttachMainThread, Post, RunSync, RunSyncResult, Tick}` | Running Unity main-thread code safely from worker, UI, or RPC threads. |
+| [Profile](features/core/Profile.md) | `include/SxIL2CPP/Core/Profile.hpp` | `ProfileKey`, `MakeKey`, `SaveCache`, `LoadCache`, `LoadOverrides`, `ApplyOverridesJson` | Opt-in (`SX_ENABLE_PROFILES`) fast startup binding cache and JSON hotfixes. |
 
-### Core (15 Headers — `core.h`)
+## API & Reflection
 
-| Header | Key Types / Functions | What It's Used For | Guide |
+| Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| `include/SxIL2CPP/Core/Types.hpp` | `Il2Cpp*` forward structs, `ManagedHandleTag`, `ManagedHandle`, `TypeEnum`, `*Attr` | Shared IL2CPP pointer types, handle concept, and metadata flags. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Core/Result.hpp` | `ErrorCode`, `Error`, `Result<T, E>`, `Result<void, E>` | Returning errors cleanly with `-fno-exceptions`. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Core/Log.hpp` | `Sx::Log::{SetLevel, AddSink, GetRecentLogs}`, `SX_LOG_{TRACE..ERROR}` | Thread-safe logging, custom sinks, and 64-entry crash ring buffer. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Core/Exports.hpp` | `Exports`, `CustomExportResolver`, `GetExports`, `ResolveExports`, `ResetExports` | Resolving `il2cpp_*` C-API functions, including obfuscated export names. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Core/RuntimeLayout.hpp` | `RuntimeLayout`, `Layout()`, `ProbeRuntimeLayout`, `ResetRuntimeLayout` | Auto-detecting Unity 2018–6000+ internal struct field offsets. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/Core/CacheRegistry.hpp` | `RegisterShutdownHook`, `UnregisterShutdownHook`, `RunShutdownHooks` | Clearing internal caches cleanly in LIFO order on `Sx::Shutdown()`. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Core/ThreadGuard.hpp` | `ThreadGuard`, `IsThreadAttached` | Attaching a native thread to IL2CPP with automatic RAII detach. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Core/GcHandle.hpp` | `GcWriteField`, `GcRoot<T>`, `GcPinned<T>`, `GcWeakRef<T>` | Keeping C# objects safe from GC and writing reference fields properly. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/Core/Marshal.hpp` | `MarshalScope<N>`, `ToRawHandle`, `FromRawHandle`, `MarshalDirectArg`, `MarshalRuntimeArg` | Converting C++ handles, strings, and values across IL2CPP calls. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/Core/ICall.hpp` | `ResolveICallRaw`, `ResolveICall<FnPtr>`, `CachedICall<Sig>` | Calling Unity internal C++ engine functions directly by icall name. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Core/Bindings.hpp` | `BoundClass`, `BoundField<T>`, `BoundMethod<Sig>`, `ResolveChain`, `BindingSet`, `BindingHealthReport` | Cached one-time lookups with startup health reports and ABI checks. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/Core/Profile.hpp` | `ProfileKey`, `MakeKey`, `SaveCache`, `LoadCache`, `LoadOverrides`, `ApplyOverridesJson` | Opt-in (`SX_ENABLE_PROFILES`) fast startup cache and JSON hotfixes. | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-| `include/SxIL2CPP/Core/UnityDispatcher.hpp` | `Sx::Dispatcher::{AttachMainThread, Post, RunSync, RunSyncResult, Tick}` | Running Unity-main-thread work safely from worker or RPC threads. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Core/DebugChecks.hpp` | `VerifyDirectCallAbi<Sig>`, `SX_CHECK_{THREAD_ATTACHED,MAIN_THREAD,NON_NULL}` | Catching unattached threads, wrong threads, null handles, and ABI bugs. | [GettingStarted.md](GettingStarted.md) |
-| `include/SxIL2CPP/Core/Initializer.hpp` | `InitOptions`, `InitResult`, `Init`, `InitAsync`, `CancelInitAsync`, `Shutdown`, `ModuleBase` | Starting up and shutting down `SxIL2CPP_v2` safely. | [GettingStarted.md](GettingStarted.md) |
+| [Sx::Domain](features/api/Domain.md) | `include/SxIL2CPP/API/Domain.hpp` | `Domain::{Current, Assemblies, OpenAssembly, FindImage, FindClass, FindBestClass}` | Browsing loaded managed assemblies and searching across all images. |
+| [Sx::Assembly](features/api/Assembly.md) | `include/SxIL2CPP/API/Assembly.hpp` | `Assembly::{GetImage, Name}` | Wrapping an `Il2CppAssembly*` and getting its `Sx::Image`. |
+| [Sx::Image](features/api/Image.md) | `include/SxIL2CPP/API/Image.hpp` | `Image::{Find, All, Corlib, AssemblyCSharp, UnityCore, GetClass, Class, FindClass}` | Looking up classes inside a DLL (`Assembly-CSharp.dll`, `mscorlib`, etc.). |
+| [Sx::Class](features/api/Class.md) | `include/SxIL2CPP/API/Class.hpp` | `Class` (`Field`, `Method`, `Property`, `Event`, `FieldsSpan`, `MethodsSpan`, `Instantiate`, `Inflate`), `WellKnown` | Inspecting class members, creating objects, and inflating generic types. |
+| [Sx::Type](features/api/Type.md) | `include/SxIL2CPP/API/Type.hpp` | `Type` (`Kind`, `Name`, `PatternFullName`, `GetClass`), `IsObfuscated`, `PatternFormat` | Checking field/parameter types and building readable type patterns. |
+| [Sx::Field](features/api/Field.md) | `include/SxIL2CPP/API/Field.hpp` | `Field` (`Offset`, `IsStatic`, `Ptr`, `Ref<T>`, `Get<T>`, `Set<T>`, `Pattern`) | Reading and writing instance or static fields with automatic GC barriers. |
+| [Sx::Method](features/api/Method.md) | `include/SxIL2CPP/API/Method.hpp` | `Method` (`Invoke<R>`, `TryRuntimeInvoke<R>`, `Inflate`, `VA`, `RVA`, `Pattern`) | Calling C# methods directly or safely catching managed exceptions. |
+| [Sx::Property](features/api/Property.md) | `include/SxIL2CPP/API/Property.hpp` | `Property` (`Getter`, `Setter`, `Get<T>`, `Set<T>`) | Reading and writing C# properties via their getter and setter methods. |
+| [Sx::Event](features/api/Event.md) | `include/SxIL2CPP/API/Event.hpp` | `Event` (`Adder`, `Remover`, `Raiser`, `Subscribe`, `Unsubscribe`) | Subscribing to and unsubscribing from C# events directly. |
+| [Sx::Object](features/api/Object.md) | `include/SxIL2CPP/API/Object.hpp` | `Object` (`GetClass`, `Is`, `GetField`, `SetField`, `Prop`, `Call`, `TryCall`, `Box`, `Unbox`) | Dynamic access to any live C# object instance plus boxing and unboxing. |
+| [Sx::Exception](features/api/Exception.md) | `include/SxIL2CPP/API/Exception.hpp` | `Exception` (`Message`, `StackTrace`, `Format`), `InvokeResult<R>` | Catching and formatting managed C# exceptions without crashing C++. |
+| [Sx::NameClassifier](features/api/NameClassifier.md) | `include/SxIL2CPP/API/NameClassifier.hpp` | `NameClassifier`, `ObfuscationReason`, `IsLikelyObfuscated`, `SemanticObfTag` | Spotting scrambled BeeByte/Unicode names and tagging them consistently. |
+| [Sx::MetadataIndex](features/api/MetadataIndex.md) | `include/SxIL2CPP/API/MetadataIndex.hpp` | `MetadataIndex` (`EnsureBuilt`, `DerivedClasses`, `Implementers`, `ClassesWithFieldOfType`) | Fast `< 4 MiB` reverse-lookup graph for inheritance and field-type searches. |
+| [Query Builders](features/api/Query.md) | `include/SxIL2CPP/API/Query.hpp` | `ClassQuery`, `FieldQuery`, `MethodQuery`, `ScoredMatch<T>` | Finding obfuscated classes, fields, and methods by structure and score. |
+| [Sx::Mirror](features/api/Mirror.md) | `include/SxIL2CPP/API/Mirror.hpp` | `Mirror<Derived, Base>`, `MirrorClass/Field/Method/Property`, `SX_MIRROR_*` | Defining clean, pointer-sized C++20 wrapper structs for C# game classes. |
 
-### API & Reflection (15 Headers — `api.h`)
+## C# System Types
 
-| Header | Key Types / Functions | What It's Used For | Guide |
+| Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| `include/SxIL2CPP/API/Domain.hpp` | `Domain::{Current, Assemblies, OpenAssembly, FindImage, FindClass, FindBestClass}` | Entry point for browsing loaded assemblies and searching all classes. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Assembly.hpp` | `Assembly::{GetImage, Name}` | Wrapping an `Il2CppAssembly*` and getting its `Image`. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Image.hpp` | `Image::{Find, All, Corlib, AssemblyCSharp, UnityCore, GetClass, Class, FindClass}` | Looking up classes inside a DLL (`Assembly-CSharp.dll`, `mscorlib`, etc.). | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Class.hpp` | `Class` (`Field`, `Method`, `Property`, `Event`, `FieldsSpan`, `MethodsSpan`, `Instantiate`, `Inflate`), `WellKnown` | Inspecting class members, instantiating objects, and inflating generics. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Type.hpp` | `Type` (`Kind`, `Name`, `PatternFullName`, `GetClass`), `IsObfuscated`, `PatternFormat` | Checking field/param types and formatting readable type patterns. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Field.hpp` | `Field` (`Offset`, `IsStatic`, `Ptr`, `Ref<T>`, `Get<T>`, `Set<T>`, `Pattern`) | Reading and writing instance/static fields with automatic GC barriers. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Method.hpp` | `Method` (`Invoke<R>`, `TryRuntimeInvoke<R>`, `Inflate`, `VA`, `RVA`, `Pattern`) | Calling C# methods directly or safely catching C# exceptions. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Property.hpp` | `Property` (`Getter`, `Setter`, `Get<T>`, `Set<T>`) | Reading and writing C# properties via their getter/setter methods. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Event.hpp` | `Event` (`Adder`, `Remover`, `Raiser`, `Subscribe`, `Unsubscribe`) | Subscribing to and unsubscribing from C# events directly. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Object.hpp` | `Object` (`GetClass`, `Is`, `GetField`, `SetField`, `Prop`, `Call`, `TryCall`, `Box`, `Unbox`) | Dynamic access to any managed object instance and boxing/unboxing. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Exception.hpp` | `Exception` (`Message`, `StackTrace`, `Format`), `InvokeResult<R>` | Catching and printing managed C# exceptions without crashing C++. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/NameClassifier.hpp` | `NameClassifier`, `ObfuscationReason`, `IsLikelyObfuscated`, `SemanticObfTag` | Spotting scrambled BeeByte/Unicode names and tagging them consistently. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/MetadataIndex.hpp` | `MetadataIndex` (`EnsureBuilt`, `DerivedClasses`, `Implementers`, `ClassesWithFieldOfType`) | Fast `<4 MiB` graph index for inheritance and field-type searches. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Query.hpp` | `ClassQuery`, `FieldQuery`, `MethodQuery`, `ScoredMatch<T>` | Finding obfuscated classes, fields, and methods by structure and score. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
-| `include/SxIL2CPP/API/Mirror.hpp` | `Mirror<Derived, Base>`, `MirrorClass/Field/Method/Property`, `SX_MIRROR_*` macros | Defining clean, pointer-sized C++20 wrapper structs for game classes. | [ResolverAndPatterns.md](ResolverAndPatterns.md) |
+| [TypeMap](features/system/TypeMap.md) | `include/SxIL2CPP/System/TypeMap.hpp` | `TypeMapTraits<T>`, `ToIl2CppClass<T>()` | Mapping C++ types to their IL2CPP `Class` for arrays and generics. |
+| [Sx::ManagedArg](features/system/ManagedArg.md) | `include/SxIL2CPP/System/ManagedArg.hpp` | `ManagedArg<T>` (for `String`, `Array`, `List`, `Dictionary`, `Object`) | Powering C#-style `{ ... }` brace literals and auto-boxing into `Sx::Object`. |
+| [Sx::String](features/system/String.md) | `include/SxIL2CPP/System/String.hpp` | `String` (`NewTemp`, `NewPinned`, `Intern`, `ToUtf8`, `ToSmallUtf8`), `SmallCStr<N>` | Creating, reading, and comparing C# strings with zero heap allocs on compare. |
+| [Sx::Array & ByteArray](features/system/Array.md) | `include/SxIL2CPP/System/Array.hpp` | `Array<T>` (`New`, `FromUtf8`, `Length`, `Data`, `AsSpan`, `At`, `Set`), `ByteArray` | Working with C# `T[]` and `byte[]` arrays with GC-safe element writes. |
+| [Sx::List](features/system/List.md) | `include/SxIL2CPP/System/List.hpp` | `List<T>` (`New`, `Count`, `Add`, `RemoveAt`, `At`, `Set`, `Pin()`), `PinnedListView<T>` | Working with C# `List<T>` and pinning its backing array for fast loops. |
+| [Sx::Dictionary](features/system/Dictionary.md) | `include/SxIL2CPP/System/Dictionary.hpp` | `Dictionary<K, V>` (`New`, `Count`, `TryGet`, `Set`, `ForEach`, `operator[]`), `ValueProxy` | Reading, looping over, and updating C# `Dictionary<K, V>` (`dict["k"] = v`). |
+| [Collections](features/system/Collections.md) | `include/SxIL2CPP/System/Collections.hpp` | `HashSet<T>`, `Queue<T>`, `Stack<T>` | Creating and modifying C# `HashSet`, `Queue`, and `Stack` collections. |
+| [Sx::Delegate](features/system/Delegate.md) | `include/SxIL2CPP/System/Delegate.hpp` | `Delegate` (`MethodPtr`, `Target`, `GetMethod`, `Combine`, `Remove`), `MulticastDelegate` (`InvocationList`) | Wrapping, combining, and inspecting C# delegates. |
+| [Sx::ManagedCallback](features/system/ManagedCallback.md) | `include/SxIL2CPP/System/Delegate.hpp` | `ManagedCallback` (`CreateAction`, `CreateFunc`, `CreateUnityAction`, `CreateClosure`), `EventSubscription` | Passing capturing C++ lambdas to C# events, delegates, and `UnityEvent` without JIT. |
+| [Sx::System::Enum](features/system/Enum.md) | `include/SxIL2CPP/System/Enum.hpp` | `Enum::{NameOf, Parse, Values}` | Converting between C# enum constant names and integer values at runtime. |
+| [Nullable & Span](features/system/NullableAndSpan.md) | `include/SxIL2CPP/System/Nullable.hpp` | `Nullable<T>`, `NullableView<T>`, `KeyValuePair<K, V>`, `Span<T>`, `ReadOnlySpan<T>` | Handling Mono vs CoreFX `Nullable<T>`, `KeyValuePair`, and spans cleanly. |
+| [ModernTypes](features/system/ModernTypes.md) | `include/SxIL2CPP/System/ModernTypes.hpp` | `DateTime`, `TimeSpan`, `Guid`, `Decimal`, `ValueTuple<Ts...>`, `NativeArray<T>`, `Task<T>`, `AsyncOperation` | Layout-exact .NET/Unity structs and `co_await`-able async handles. |
+| [StackWalk & StackTrace](features/system/Diagnostics.md) | `include/SxIL2CPP/System/Diagnostics.hpp` | `StackFrameInfo`, `FastStackWalk`, `StackTrace` | Capturing live C# call stacks for debugging and crash logs. |
+| [Unity Math](features/system/Math.md) | `include/SxIL2CPP/System/Math.hpp` | `Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Color`, `Color32`, `Rect`, `Bounds`, `Matrix4x4` | Binary-compatible Unity math structs for gameplay and rendering. |
 
-### System: Managed BCL & Math (13 Headers — `system.h`)
+## Unity Engine
 
-| Header | Key Types / Functions | What It's Used For | Guide |
+| Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| `include/SxIL2CPP/System/TypeMap.hpp` | `TypeMapTraits<T>`, `ToIl2CppClass<T>()` | Mapping C++ types to their IL2CPP `Class` for arrays and generics. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/ManagedArg.hpp` | `ManagedArg<T>` (specialized for `String`, `Array`, `List`, `Dictionary`, `Object`) | Powering C#-style `{ ... }` literals and auto-boxing into `Sx::Object`. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/String.hpp` | `String` (`NewTemp`, `NewPinned`, `Intern`, `ToUtf8`, `ToSmallUtf8`), `SmallCStr<N>` | Creating, reading, and comparing C# strings with zero heap allocs on compare. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Array.hpp` | `Array<T>` (`New`, `FromUtf8`, `Length`, `Data`, `AsSpan`, `At`, `Set`), `ByteArray` | Working with C# `T[]` and `byte[]` arrays with GC-safe element writes. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/List.hpp` | `List<T>` (`New`, `Count`, `Add`, `RemoveAt`, `At`, `Set`, `Pin()`), `PinnedListView<T>` | Working with C# `List<T>` and safely pinning its array for fast loops. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Dictionary.hpp` | `Dictionary<K, V>` (`New`, `Count`, `TryGet`, `Set`, `ForEach`, `operator[]`), `ValueProxy` | Reading, iterating, and updating C# `Dictionary<K, V>` (`dict["k"] = v`). | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Collections.hpp` | `HashSet<T>`, `Queue<T>`, `Stack<T>` (+ `TypeMapTraits` & `ManagedArg`) | Creating and modifying C# `HashSet`, `Queue`, and `Stack` collections. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Delegate.hpp` | `Delegate`, `MulticastDelegate`, `ManagedCallback` (`CreateAction`, `CreateFunc`, `CreateUnityAction`, `CreateClosure`), `EventSubscription` | Calling C# delegates and passing capturing C++ lambdas without JIT. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Enum.hpp` | `Enum::{NameOf, Parse, Values}` | Converting between C# enum names and integer values at runtime. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Nullable.hpp` | `Nullable<T>`, `NullableView<T>`, `KeyValuePair<K, V>`, `Span<T>`, `ReadOnlySpan<T>` | Handling Mono vs CoreFX `Nullable<T>`, `KeyValuePair`, and spans. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/ModernTypes.hpp` | `DateTime`, `TimeSpan`, `Guid`, `Decimal`, `ValueTuple<Ts...>`, `NativeArray<T>`, `Task<T>`, `AsyncOperation` | Modern .NET/Unity value structs and `co_await`-able async handles. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Diagnostics.hpp` | `StackFrameInfo`, `FastStackWalk`, `StackTrace` | Capturing live C# call stacks for debugging and crash logs. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| `include/SxIL2CPP/System/Math.hpp` | `Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Color`, `Color32`, `Rect`, `Bounds`, `Matrix4x4` | Exact binary-compatible Unity math structs for gameplay and rendering. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
+| [UnityObject](features/unity/UnityObject.md) | `include/SxIL2CPP/Unity/UnityObject.hpp` | `UnityObject` (`IsAlive`, `Destroy`), `LockedUnityObject<T>`, `UnityObjectPtr<T>` | Checking both GC and native `m_CachedPtr` liveness on Unity objects. |
+| [Engine](features/unity/Engine.md) | `include/SxIL2CPP/Unity/Engine.hpp` | `Transform`, `Component`, `Behaviour`, `GameObject`, `Camera`, `Time`, `Scene`, `SceneManager` | Everyday Unity gameplay wrappers supporting Unity 2018 through Unity 6+. |
+| [Lifecycle](features/unity/Lifecycle.md) | `include/SxIL2CPP/Unity/Lifecycle.hpp` | `Lifecycle::{Start, Stop, OnFrame, OnFixedUpdate, OnLateUpdate, OnBeforeRender, OnSceneLoaded}` | Running frame/scene callbacks and draining `Dispatcher` with 0 HW slots. |
+| [Snapshot](features/unity/Snapshot.md) | `include/SxIL2CPP/Unity/Snapshot.hpp` | `TripleSnapshot<T>`, `UnityObjectCache<T>` | Passing lock-free frame data to render threads and caching live objects. |
+| [Screen & CameraProjection](features/unity/Screen.md) | `include/SxIL2CPP/Unity/Screen.hpp` | `Screen::{Width, Height, Dpi, ScaleFactor, SafeArea}`, `CameraProjection::WorldToScreen` | Mobile-accurate world-to-screen projection safe on any render thread. |
+| [`Coro<T>`](features/unity/Coroutine.md) | `include/SxIL2CPP/Unity/Coroutine.hpp` | `Coro<T>`, `CoroHandle`, `NextFrame`, `WaitFrames`, `WaitSeconds`, `WaitUntil`, `BoundTo`, `StartCoroutine` | Opt-in (`SX_ENABLE_COROUTINES`) C++20 frame-paced Unity coroutines. |
+| [Physics](features/unity/Physics.md) | `include/SxIL2CPP/Unity/Physics.hpp` | `Ray`, `LayerMask`, `RaycastHit`, `RaycastHit2D`, `Collider`, `Rigidbody`, `Physics`, `Physics2D` | 3D/2D raycasts, colliders, and Unity 6 + legacy `Rigidbody` access. |
+| [Rendering](features/unity/Rendering.md) | `include/SxIL2CPP/Unity/Rendering.hpp` | `HumanBodyBones`, `Shader`, `Material`, `Renderer`, `SkinnedMeshRenderer`, `Animator`, `Texture2D` | Bone transforms, materials/colors (Built-in/URP/HDRP), and textures. |
+| [Services](features/unity/Services.md) | `include/SxIL2CPP/Unity/Services.hpp` | `Application`, `Input`, `Cursor`, `PlayerPrefs`, `Resources`, `AssetBundle`, `Json` | App info, input/cursor state, saved prefs, resources, and asset bundles. |
 
-### Unity Engine (9 Headers — `unity.h`)
+## Hooking & Memory
 
-| Header | Key Types / Functions | What It's Used For | Guide |
+| Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| `include/SxIL2CPP/Unity/UnityObject.hpp` | `UnityObject` (`IsAlive`, `Destroy`), `LockedUnityObject<T>`, `UnityObjectPtr<T>` | Checking both GC and native `m_CachedPtr` liveness on Unity objects. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Engine.hpp` | `Transform`, `Component`, `Behaviour`, `GameObject`, `Camera`, `Time`, `Scene`, `SceneManager` | Everyday Unity gameplay wrappers supporting Unity 2018–6000+. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Lifecycle.hpp` | `Lifecycle::{Start, Stop, OnFrame, OnFixedUpdate, OnLateUpdate, OnBeforeRender, OnSceneLoaded}` | Running frame/scene callbacks and draining `Dispatcher` with 0 HW slots. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Snapshot.hpp` | `TripleSnapshot<T>`, `UnityObjectCache<T>` | Passing lock-free frame data to render threads and caching live objects. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Screen.hpp` | `Screen::{Width, Height, Dpi, ScaleFactor, SafeArea}`, `CameraProjection::WorldToScreen` | Mobile-accurate world-to-screen projection on any render thread. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Coroutine.hpp` | `Coro<T>`, `CoroHandle`, `NextFrame`, `WaitFrames`, `WaitSeconds`, `WaitUntil`, `BoundTo`, `StartCoroutine` | Opt-in (`SX_ENABLE_COROUTINES`) C++20 frame-paced Unity coroutines. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Physics.hpp` | `Ray`, `LayerMask`, `RaycastHit`, `RaycastHit2D`, `Collider`, `Rigidbody`, `Physics`, `Physics2D` | 3D/2D raycasts, colliders, and Unity 6 + legacy `Rigidbody` access. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Rendering.hpp` | `HumanBodyBones`, `Shader`, `Material`, `Renderer`, `SkinnedMeshRenderer`, `Animator`, `Texture2D` | Bone transforms, materials/colors (Built-in/URP/HDRP), and textures. | [UnityHelpers.md](UnityHelpers.md) |
-| `include/SxIL2CPP/Unity/Services.hpp` | `Application`, `Input`, `Cursor`, `PlayerPrefs`, `Resources`, `AssetBundle`, `Json` | App info, input/cursor, saved prefs, resources, and asset bundles. | [UnityHelpers.md](UnityHelpers.md) |
+| [Hook](features/hooking/Hook.md) | `include/SxIL2CPP/Hooking/Hook.hpp` | `Backend`, `Status`, `EngineHint`, `Install`, `Remove`, `GetTelemetry`, `ScopedHook<Sig>` | Low-level native hooks (MinHook, Dobby, Titanox, Substrate) with RAII cleanup. |
+| [VTableHook](features/hooking/VTableHook.md) | `include/SxIL2CPP/Hooking/VTableHook.hpp` | `VTableHook` (`Install`, `Restore`, `Original<FnPtr>`, `PatchedVTableSlotCount`) | Zero-slot, zero-`.text`-patch IL2CPP method/vtable hooks (always built in `Core`). |
+| [Quiescence](features/hooking/Quiescence.md) | `include/SxIL2CPP/Hooking/Quiescence.hpp` | `QuiescenceSlot`, `QuiescenceGuard`, `WaitForQuiescence`, `WaitForQuiescenceBatch` | Draining in-flight hook callbacks safely before unhooking or unloading. |
+| [HookHub](features/hooking/HookHub.md) | `include/SxIL2CPP/Hooking/HookHub.hpp` | `HookContext<Sig>`, `ChainHandle`, `HookHub::{Attach, AttachOneShot, SlotsSaved}` | Sharing one hook slot across multiple listeners in priority order. |
+| [SmartRouter](features/hooking/SmartRouter.md) | `include/SxIL2CPP/Hooking/SmartRouter.hpp` | `HookTier`, `HookFreq`, `ICallHook`, `SmartHookHandle`, `CallMethodOriginal`, `SmartRouter::{HookMethod, HookMethodDirect, InstallICall, Install, BudgetSummary}` | Auto-picking the cheapest hook tier (`ICall` -> `VTable` -> `PageFault` -> `HW`/`Inline`). |
+| [Patch](features/hooking/Patch.md) | `include/SxIL2CPP/Memory/Patch.hpp` | `PatchStatus`, `Patch::{Create, Nop, ReturnVoid, ReturnBool, ReturnInt, Enable, Disable}` | Atomic RAII byte/opcode patches that restore exact bytes and page perms. |
+| [Titanox](features/hooking/Titanox.md) | `third_party/titanox` | `titanox::InstallHook`, `titanox::OrigFn<Sig>`, `TITANOX_ENGINE_{HW,PAGE}`, `titanox::MaxHooks`, `titanox::Stats` | Vendored ARM64 Mach-exception hook engine for Non-JB iOS (6 HW slots + NX page engine). |
 
-### Hooking (5 Headers — `hooks.h`)
+## Dumpers, Tooling & Binary
 
-| Header | Key Types / Functions | What It's Used For | Guide |
+| Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| `include/SxIL2CPP/Hooking/Quiescence.hpp` | `QuiescenceSlot`, `QuiescenceGuard`, `WaitForQuiescence`, `WaitForQuiescenceBatch` | Draining in-flight hook callbacks safely before unhooking or unloading. | [Hooking.md](Hooking.md) |
-| `include/SxIL2CPP/Hooking/Hook.hpp` | `Backend`, `Status`, `EngineHint`, `Install`, `Remove`, `GetTelemetry`, `ScopedHook<Sig>` | Low-level native hooks (MinHook, Dobby, Titanox, Substrate) with RAII cleanup. | [Hooking.md](Hooking.md) |
-| `include/SxIL2CPP/Hooking/VTableHook.hpp` | `VTableHook` (`Install`, `Restore`, `Original<FnPtr>`, `PatchedVTableSlotCount`) | Zero-slot, zero-`.text`-patch virtual/method hooks (always built in `Core`). | [Hooking.md](Hooking.md) |
-| `include/SxIL2CPP/Hooking/HookHub.hpp` | `HookContext<Sig>`, `ChainHandle`, `HookHub::{Attach, AttachOneShot, SlotsSaved}` | Sharing one hook slot across multiple listeners in priority order. | [Hooking.md](Hooking.md) |
-| `include/SxIL2CPP/Hooking/SmartRouter.hpp` | `HookTier`, `HookFreq`, `ICallHook`, `SmartHookHandle`, `CallMethodOriginal`, `SmartRouter::{HookMethod, HookMethodDirect, InstallICall, Install, BudgetSummary}` | Auto-picking the cheapest hook tier (`ICall` → `VTable` → `PageFault` → `HW`/`Inline`). | [Hooking.md](Hooking.md) |
+| [Dumper](features/tooling/Dumper.md) | `include/SxIL2CPP/Dumper/Dumper.hpp`, `include/SxIL2CPP/Dumper/DumperCommon.hpp` | `Normal`, `Advanced`, `Json`, `StreamJsonToCallback`, `RunPipeline`, `PipelineResult` | Standalone `dump.cs`, collision-linted `dump-advanced.cs`, and streamed `dump.json` (no `Sx::Init()`). |
+| [OfflineCLI](features/tooling/OfflineCLI.md) | `tools/sx_cli.py` | `diff`, `sdkgen`, `export` (`ida`/`ghidra`/`binja`/`x64dbg`/`ce`/`frida`), `connect` | Zero-pip Python 3.10+ CLI for update diffs, `Mirror` SDK generation, RE exports, and `DevBridge`. |
+| [ObjectInspector](features/tooling/ObjectInspector.md) | `include/SxIL2CPP/Inspector/ObjectInspector.hpp` | `InspectOptions`, `DumpObject`, `DumpStaticFields` | Pretty-printing live object and static fields safely without triggering `.cctor`. |
+| [ObjectScanner](features/tooling/ObjectScanner.md) | `include/SxIL2CPP/Inspector/ObjectScanner.hpp` | `FindHeapObjects` | Scanning the GC heap for live instances of a class (`std::vector<GcRoot>`). |
+| [DevBridge](features/tooling/DevBridge.md) | `include/SxIL2CPP/DevBridge/DevBridge.hpp` | `Options`, `Status`, `Start`, `Stop`, `EndpointUrl`, `RegisterObject`, `BroadcastEvent` | Opt-in (`SX_ENABLE_DEVBRIDGE`) localhost HTTP/WS live explorer, 13 RPCs, and browser UI. |
+| [CrashGuard](features/tooling/CrashGuard.md) | `include/SxIL2CPP/Diagnostics/CrashGuard.hpp` | `CrashGuardOptions`, `Install`, `Uninstall`, `LastCrashPath`, `FormatDiagnosticsSnapshot` | Opt-in (`SX_ENABLE_CRASHGUARD`) crash dump writer (`sx_last_crash.txt`). |
+| [Tracer](features/tooling/Tracer.md) | `include/SxIL2CPP/Diagnostics/Tracer.hpp` | `TraceFilter`, `TraceEvent`, `TraceMethod`, `TraceClass`, `GetTopMethods`, `ExportPerfettoJson` | Opt-in (`SX_ENABLE_TRACER`) zero-HW-slot method profiler for Chrome/Perfetto. |
+| [Watch](features/tooling/Watch.md) | `include/SxIL2CPP/Diagnostics/Watch.hpp` | `FieldRef`, `FieldDiff`, `WriteHit`, `FieldWatcher`, `WatchManager::{WatchField, InstallDataWatch}` | Opt-in (`SX_ENABLE_WATCH`) field-value diffs and 4-platform write traps. |
+| [ImageView](features/tooling/ImageView.md) | `include/SxIL2CPP/Binary/ImageView.hpp` | `ImageView`, `SegmentView`, `FunctionRange`, `FunctionIndex::{Build, IndexLoadedMethods, FindMethodContaining}` | Opt-in (`SX_ENABLE_BINARY_ANALYSIS`) XOM-safe PE/ELF/Mach-O segments and PC-to-method lookup. |
+| [Pattern](features/tooling/Pattern.md) | `include/SxIL2CPP/Binary/Pattern.hpp` | `BytePattern`, `Arm64Pattern`, `ParseIdaPattern`, `ScanModule`, `ParseArm64Pattern`, `ScanModuleArm64` | Opt-in (`SX_ENABLE_BINARY_ANALYSIS`) SIMD IDA byte scanning and ARM64 instruction scanning. |
+| [XRefEngine](features/tooling/XRefEngine.md) | `include/SxIL2CPP/Binary/XRefEngine.hpp` | `XRefKind`, `XRef`, `XRefEngine::{Build, FindCallersOf, FindXRefsToString, FindMethodsReferencingString}` | Opt-in (`SX_ENABLE_BINARY_ANALYSIS`) finding callers, data refs, and methods referencing strings. |
+| [GlobalMetadata](features/tooling/GlobalMetadata.md) | `include/SxIL2CPP/Binary/GlobalMetadata.hpp` | `GlobalMetadataHeader`, `GlobalMetadataView::{FindInMemory, GetStringLiteral, DumpToFile}` | Opt-in (`SX_ENABLE_BINARY_ANALYSIS`) reading or dumping live `global-metadata.dat` in memory. |
+| [ExportRecovery](features/tooling/ExportRecovery.md) | `include/SxIL2CPP/Binary/ExportRecovery.hpp` | `RecoveryStage`, `ExportResolver`, `ExportRecovery::{Recover, BuildResolver}` | Opt-in (`SX_ENABLE_BINARY_ANALYSIS`) recovering stripped `il2cpp_*` exports for `InitOptions`. |
 
-### Memory (1 Header — `core.h`)
+## Opt-In Feature Toggles (`config.h`)
 
-| Header | Key Types / Functions | What It's Used For | Guide |
+All opt-in dev/RE tools default to `0` and compile away to empty inline stubs until turned on in `config.h` or via `-D` / CMake flags. See [Config & Umbrellas](features/platform/ConfigAndUmbrellas.md) for core defaults (`SX_ENABLE_LOGGING`, `SX_ENABLE_HOOKS`, `SX_ENABLE_DUMPER`, `SX_IOS_JAILBROKEN`, `SX_DEBUG_CHECKS`).
+
+| Macro | Default | Feature Page(s) | What it enables |
 |---|---|---|---|
-| `include/SxIL2CPP/Memory/Patch.hpp` | `PatchStatus`, `Patch::{Create, Nop, ReturnVoid, ReturnBool, ReturnInt, Enable, Disable}` | Atomic RAII byte/opcode patches that restore exact bytes and page perms. | [Hooking.md](Hooking.md) |
+| `SX_ENABLE_PROFILES` | `0` | [Profile](features/core/Profile.md) | `buildId`-keyed startup binding cache and validated JSON hotfix overrides. |
+| `SX_ENABLE_COROUTINES` | `0` | [`Coro<T>`](features/unity/Coroutine.md) | C++20 frame-paced Unity coroutines (`NextFrame`, `WaitSeconds`, `co_await Task`). |
+| `SX_ENABLE_DEVBRIDGE` | `0` | [DevBridge](features/tooling/DevBridge.md) | Localhost HTTP/WebSocket live explorer, 13 JSON-RPC commands, and browser UI (dev only). |
+| `SX_ENABLE_CRASHGUARD` | `0` | [CrashGuard](features/tooling/CrashGuard.md) | Writes `sx_last_crash.txt` on fatal crashes with stacks, active hooks, and recent logs. |
+| `SX_ENABLE_TRACER` | `0` | [Tracer](features/tooling/Tracer.md) | Zero-HW-slot method call profiler exporting Chrome/Perfetto JSON. |
+| `SX_ENABLE_WATCH` | `0` | [Watch](features/tooling/Watch.md) | Live field-change diffs plus 4-platform hardware/page write watchpoints. |
+| `SX_ENABLE_BINARY_ANALYSIS` | `0` | [ImageView](features/tooling/ImageView.md) · [Pattern](features/tooling/Pattern.md) · [XRefEngine](features/tooling/XRefEngine.md) · [GlobalMetadata](features/tooling/GlobalMetadata.md) · [ExportRecovery](features/tooling/ExportRecovery.md) | In-process PE/ELF/Mach-O inspection, pattern scanning, XRefs, metadata dump, and export recovery. |
 
-### Dumper (2 Headers — `dumper.h`, Standalone)
+## Subsystem Overview Guides
 
-| Header | Key Types / Functions | What It's Used For | Guide |
-|---|---|---|---|
-| `include/SxIL2CPP/Dumper/DumperCommon.hpp` | `LogCallback`, `StreamWriteCallback`, `ClassSummaryCallback`, `ClassSummary`, `Result`, `PipelineResult` | Shared callback types and result structs for the standalone dumper. | [Dumpers.md](Dumpers.md) |
-| `include/SxIL2CPP/Dumper/Dumper.hpp` | `Normal`, `Advanced`, `Json`, `StreamJsonToCallback`, `RunPipeline` | Single-pass `dump.cs`, collision-linted `dump-advanced.cs`, and streamed `dump.json`. | [Dumpers.md](Dumpers.md) |
+Want a topic-wide walkthrough showing how features in one area fit together? Read these 9 summary guides:
 
-### Inspector (2 Headers — `inspector.h`)
-
-| Header | Key Types / Functions | What It's Used For | Guide |
-|---|---|---|---|
-| `include/SxIL2CPP/Inspector/ObjectInspector.hpp` | `InspectOptions`, `DumpObject`, `DumpStaticFields` | Pretty-printing live object/static fields safely without triggering `.cctor`. | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-| `include/SxIL2CPP/Inspector/ObjectScanner.hpp` | `FindHeapObjects` | Scanning the GC heap for live instances of a class (`std::vector<GcRoot>`). | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-
-### DevBridge (1 Header — `include.h`, Opt-In)
-
-| Header | Key Types / Functions | What It's Used For | Guide |
-|---|---|---|---|
-| `include/SxIL2CPP/DevBridge/DevBridge.hpp` | `Options`, `Status`, `Start`, `Stop`, `EndpointUrl`, `RegisterObject`, `BroadcastEvent` | Opt-in (`SX_ENABLE_DEVBRIDGE`) localhost HTTP/WS explorer, 13 RPCs & browser UI. | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-
-### Diagnostics (3 Headers — `include.h`, Opt-In)
-
-| Header | Key Types / Functions | What It's Used For | Guide |
-|---|---|---|---|
-| `include/SxIL2CPP/Diagnostics/CrashGuard.hpp` | `CrashGuardOptions`, `Install`, `Uninstall`, `LastCrashPath`, `FormatDiagnosticsSnapshot` | Opt-in (`SX_ENABLE_CRASHGUARD`) crash dump writer (`sx_last_crash.txt`). | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-| `include/SxIL2CPP/Diagnostics/Tracer.hpp` | `TraceFilter`, `TraceEvent`, `TraceMethod`, `TraceClass`, `GetTopMethods`, `ExportPerfettoJson` | Opt-in (`SX_ENABLE_TRACER`) zero-HW-slot method profiler for Perfetto/Chrome. | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-| `include/SxIL2CPP/Diagnostics/Watch.hpp` | `FieldRef`, `FieldDiff`, `WriteHit`, `FieldWatcher`, `WatchManager::{WatchField, InstallDataWatch}` | Opt-in (`SX_ENABLE_WATCH`) field-value diffs and 4-platform write traps. | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-
-### Binary Analysis (5 Headers — `include.h`, Opt-In)
-
-| Header | Key Types / Functions | What It's Used For | Guide |
-|---|---|---|---|
-| `include/SxIL2CPP/Binary/ImageView.hpp` | `ImageView`, `SegmentView`, `FunctionRange`, `FunctionIndex::{Build, IndexLoadedMethods, FindMethodContaining}` | Inspecting PE/ELF/Mach-O segments safely (XOM-aware) and mapping PCs to methods. | [BinaryAnalysis.md](BinaryAnalysis.md) |
-| `include/SxIL2CPP/Binary/Pattern.hpp` | `BytePattern`, `Arm64Pattern`, `ParseIdaPattern`, `ScanModule`, `ParseArm64Pattern`, `ScanModuleArm64` | Fast SIMD IDA byte scanning and register-agnostic ARM64 instruction scanning. | [BinaryAnalysis.md](BinaryAnalysis.md) |
-| `include/SxIL2CPP/Binary/XRefEngine.hpp` | `XRefKind`, `XRef`, `XRefEngine::{Build, FindCallersOf, FindXRefsToString, FindMethodsReferencingString}` | Finding callers, data references, and methods referencing a given string. | [BinaryAnalysis.md](BinaryAnalysis.md) |
-| `include/SxIL2CPP/Binary/GlobalMetadata.hpp` | `GlobalMetadataHeader`, `GlobalMetadataView::{FindInMemory, GetStringLiteral, DumpToFile}` | Reading or dumping live `global-metadata.dat` string literals in memory. | [BinaryAnalysis.md](BinaryAnalysis.md) |
-| `include/SxIL2CPP/Binary/ExportRecovery.hpp` | `RecoveryStage`, `ExportResolver`, `ExportRecovery::{Recover, BuildResolver}` | Recovering stripped `il2cpp_*` exports for `InitOptions::customExportResolver`. | [BinaryAnalysis.md](BinaryAnalysis.md) |
-
-### Offline CLI (`tools/sx_cli.py`, Zero-Pip Python 3.10+)
-
-| Subcommand | Main Flags & What It Does | Guide |
-|---|---|---|
-| `tools/sx_cli.py diff` | `<old_dump> <new_dump> [--bindings <manifest>] [--out]` — Matches renamed classes/fields/methods across game updates. | [Dumpers.md](Dumpers.md) |
-| `tools/sx_cli.py sdkgen` | `<dump> [--matrix <dump2>...] --out <path> [--mode mirror\|offsets]` — Generates C++20 `Sx::Mirror` or offset headers. | [Dumpers.md](Dumpers.md) |
-| `tools/sx_cli.py export` | `--target {ida,ghidra,binja,x64dbg,ce,frida} <dump> --out <file>` — Exports symbols and structs to 6 RE tools. | [Dumpers.md](Dumpers.md) |
-| `tools/sx_cli.py connect` | `<host:port> [--token] [--cmd <rpc>] [--dump-out <file>]` — Connects to live `Sx::DevBridge` over loopback/USB. | [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-
-## How Features Connect
-
-| Feature Group | How They Work Together | Guides |
-|---|---|---|
-| **C# Types & GC Safety** | `String`, `Array`, `List`, `Dictionary`, `Collections`, and `Delegate`/`ManagedCallback` use `ManagedArg<T>` for C#-style `{ ... }` literals, `TypeMap` for generic types, `GcWriteField` for reference stores, and `GcRoot`/`GcPinned`/`GcWeakRef` to keep objects alive. | [ManagedTypesAndGC.md](ManagedTypesAndGC.md) |
-| **Reflection, Queries & Mirrors** | `Domain`/`Image`/`Class` feed `MetadataIndex` and `NameClassifier`, which power `ClassQuery`/`FieldQuery`/`MethodQuery`; `Sx::Mirror` and `BindingSet` cache those lookups and can load fast caches or JSON hotfixes via `Sx::Profile`. | [ResolverAndPatterns.md](ResolverAndPatterns.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md) |
-| **Unity Gameplay & Render Thread** | `Unity::Lifecycle` hooks frame ticks with 0 HW slots, drains `Sx::Dispatcher`, steps `Coro<T>`, and captures `UnityObjectPtr`/`CameraProjection` into wait-free `TripleSnapshot<T>` so render threads never touch IL2CPP. | [UnityHelpers.md](UnityHelpers.md) |
-| **Hooking & Memory Patching** | `SmartRouter` picks `ICallHook` → `VTableHook` → `PageFault` → `Hook`/`ScopedHook` and routes shared targets through `HookHub` + `Quiescence`; `Memory::Patch` handles direct byte patches (returning `CodesignForbidden` on jailed iOS code pages). | [Hooking.md](Hooking.md) |
-| **Dumpers, Live Debug & Binary RE** | Standalone `Sx::Dumper` streams JSON v1 to `tools/sx_cli.py` (`diff`/`sdkgen`/`export`) or `DevBridge`; `Inspector`, `CrashGuard`, `Tracer`, `Watch`, and `Sx::Binary` (`FunctionIndex`, `XRefEngine`, `ExportRecovery`) tie runtime state back to methods and exports. | [Dumpers.md](Dumpers.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md) · [BinaryAnalysis.md](BinaryAnalysis.md) |
+| Guide | Topic Summary |
+|---|---|
+| [GettingStarted.md](GettingStarted.md) | Setup, `include.h` vs modular headers, `config.h`, `Sx::Init`/`InitAsync`, `Result`, `ThreadGuard`, `Log`, `Core/*`. |
+| [Platforms.md](Platforms.md) | Cross-platform builds, CMake targets, `Platform/*` helpers, and OS/emulator quirks. |
+| [ResolverAndPatterns.md](ResolverAndPatterns.md) | Reflection handles, `MetadataIndex`, `NameClassifier`, `Query`, `Mirror`, and `Bindings`. |
+| [ManagedTypesAndGC.md](ManagedTypesAndGC.md) | GC handles, write barriers, `String`, `Array`, `List`, `Dictionary`, `Collections`, `Delegate`, `ModernTypes`, `Math`. |
+| [UnityHelpers.md](UnityHelpers.md) | `UnityObjectPtr`, `Lifecycle`, `TripleSnapshot`, `Screen`, `Engine`, `Physics`, `Rendering`, `Services`, `Coro<T>`, `Dispatcher`. |
+| [Hooking.md](Hooking.md) | `SmartRouter`, `HookHub`, `VTableHook`, `ICallHook`, `ScopedHook`, `Quiescence`, Non-JB iOS Titanox, and `Memory::Patch`. |
+| [Dumpers.md](Dumpers.md) | Standalone `Sx::Dumper` (`Normal`, `Advanced`, `Json`, `RunPipeline`) and `tools/sx_cli.py`. |
+| [DevBridgeAndTooling.md](DevBridgeAndTooling.md) | `ObjectInspector`, `ObjectScanner`, `DevBridge`, `Profile`, `CrashGuard`, `Tracer`, and `Watch`. |
+| [BinaryAnalysis.md](BinaryAnalysis.md) | `ImageView`, `FunctionIndex`, IDA & ARM64 pattern scanning, `XRefEngine`, `GlobalMetadataView`, and `ExportRecovery`. |

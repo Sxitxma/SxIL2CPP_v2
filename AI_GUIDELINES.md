@@ -30,10 +30,10 @@
 
 ---
 
-## 3. Clean, Ergonomic Usage
+## 3. Clean, Natural Usage
 
 - **Drop-in integration:** A consumer should be able to `#include "./SxIL2CPP_v2/include.h"` and link the library with minimal setup.
-- **C#-like ergonomics:** Keep the public API intuitive and readable for Unity/C# developers (e.g., `Sx::Init()`, `Sx::Class::Find(...)`, `System::String`, `System::Array<T>`, `System::List<T>`, `System::Dictionary<K,V>`).
+- **C#-like syntax:** Keep the public API intuitive and readable for Unity/C# developers (e.g., `Sx::Init()`, `Sx::Class::Find(...)`, `System::String`, `System::Array<T>`, `System::List<T>`, `System::Dictionary<K,V>`).
 - **Obfuscation resilience:** Maintain first-class support for pattern matching, structural queries (by base class, interfaces, field/method signatures, attributes), and BeeByte/obfuscated metadata navigation.
 - **Cross-platform parity:** Windows (x64/x86), Android (ARM64/ARM32/x64/x86), iOS (ARM64 — both non-jailbroken via Titanox and jailbroken via Dobby/Substrate), and Linux (x64/ARM64). Keep platform specifics isolated behind clean internal abstractions.
 
@@ -54,12 +54,15 @@ Every AI session that modifies code, build scripts, or architecture **MUST** upd
 2. **`.ai/ARCHITECTURE.md`** — Keep module boundaries, data flow, and hooking/runtime diagrams up to date when structure changes.
 3. **`.ai/CONVENTIONS.md`** — Update whenever naming, formatting, error-handling, or build conventions evolve.
 4. **`.ai/GOTCHAS.md`** — Record every subtle Unity version quirk, IL2CPP ABI trap, platform restriction (e.g., iOS 6-hook hardware breakpoint limit), or compiler edge case discovered.
-5. **`docs/`** — Keep user-facing documentation and examples synchronized with any public API changes.
+5. **`docs/` (MANDATORY Per-Feature Doc Maintenance Rule)** — Every time a feature is **added**, **changed/edited**, or **removed**, the AI session **MUST**:
+   1. **Create, update, or delete** that feature's dedicated standalone documentation file under `docs/features/<subsystem>/<Feature>.md` (where `<subsystem>` is one of `platform`, `core`, `api`, `system`, `unity`, `hooking`, or `tooling`). Keep each feature page short, written in plain everyday English with low text, lead with **"what it is & main use"**, and include **2–4 quick multi-situation code examples**.
+   2. **Add, update, or remove** its row and direct link in the master feature index `docs/APIReference.md` (and keep subsystem overview guides under `docs/*.md` and `README.md` in sync whenever top-level sections, toggles, or counts change).
+   3. **Never link `README.md` or any file under `docs/` to `obsidian_vault/`** (`obsidian_vault/` is strictly for AI agents).
 
 ### Documentation Audience Boundary (Human vs. AI)
 
 - **`obsidian_vault/` is strictly for AI agents.** It holds the deep internal reference, full header/implementation graph, and edge-case catalog. AI sessions may read and update `obsidian_vault/` as an internal knowledge base, but it is **not** meant for human users.
-- **`README.md` and `docs/` are strictly for human users.** Keep them standalone, concise, written in plain everyday English, and example-first. **NEVER link or point `README.md` or any file under `docs/` to `obsidian_vault/`.**
+- **`README.md` and `docs/` are strictly for human users.** Keep them standalone, concise, written in plain everyday English, and example-first, with one dedicated page per feature under `docs/features/` indexed from `docs/APIReference.md`. **NEVER link or point `README.md` or any file under `docs/` to `obsidian_vault/`.**
 
 ---
 

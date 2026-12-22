@@ -4,19 +4,33 @@
 
 Include `#include "./SxIL2CPP_v2/hooks.h"` (or `#include "./SxIL2CPP_v2/include.h"`). Native hooking is controlled by `SX_ENABLE_HOOKS` (default `1` in `config.h`); `VTableHook` and `Sx::Memory::Patch` are always compiled into `Core` even when `SX_ENABLE_HOOKS == 0`.
 
-> **See also:** [APIReference.md](APIReference.md) · [Platforms.md](Platforms.md) · [UnityHelpers.md](UnityHelpers.md) · [BinaryAnalysis.md](BinaryAnalysis.md) · [setup/iOS.md](setup/iOS.md)
+> **See also:** [All 80 Features Index](APIReference.md) · [Platforms.md](Platforms.md) · [UnityHelpers.md](UnityHelpers.md) · [BinaryAnalysis.md](BinaryAnalysis.md) · [setup/iOS.md](setup/iOS.md)
+
+## Feature Guides
+
+Each hooking and patching tool below has its own short guide with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header / Component | What it covers |
+| --- | --- | --- |
+| [SmartRouter](features/hooking/SmartRouter.md) | `Hooking/SmartRouter.hpp` | Auto-tiered hooking for C# methods, `ICallHook`, and native addresses |
+| [HookHub](features/hooking/HookHub.md) | `Hooking/HookHub.hpp` | Priority-ordered callback chains sharing 1 hook slot |
+| [VTableHook](features/hooking/VTableHook.md) | `Hooking/VTableHook.hpp` | Zero-HW-slot, zero-code-patch hooks on virtual methods and messages |
+| [Hook](features/hooking/Hook.md) | `Hooking/Hook.hpp` | `ScopedHook<Sig>` and named native hook registry (MinHook/Dobby/Titanox) |
+| [Quiescence](features/hooking/Quiescence.md) | `Hooking/Quiescence.hpp` | Lock-free in-flight detour tracking for crash-free unhook and unload |
+| [Patch](features/hooking/Patch.md) | `Memory/Patch.hpp` | Atomic RAII byte patches, NOPs, and early returns |
+| [Titanox](features/hooking/Titanox.md) | `third_party/titanox/` | Non-jailbroken iOS Mach exception hook engine (HW + NX page faults) |
 
 ## Which Hook Should I Use?
 
 | What you want to do | Use this | Non-JB iOS HW slots | Why |
 | --- | --- | :---: | --- |
-| Run code every frame or on scene load | `Unity::Lifecycle` ([UnityHelpers.md](UnityHelpers.md)) | `0` | Uses VTable hooks automatically |
-| Hook almost any C# method or ICall | `SmartRouter` (`Hooking/SmartRouter.hpp`) | `0` if virtual/ICall/cold, `1` if hot AOT | Picks the cheapest safe tier + shares slots |
-| Hook a virtual C# method directly | `VTableHook` (`Hooking/VTableHook.hpp`) | `0` | Swaps pointer slots only, zero `.text` writes |
-| Hook a Unity internal call by name | `ICallHook` (`Hooking/SmartRouter.hpp`) | `0` (with `zeroSlotOnly`) | Swaps `MethodInfo` or ICall table entry |
-| Share one target across multiple features | `HookHub` (`Hooking/HookHub.hpp`) | `1` total (`0` per extra subscriber) | Priority-ordered callback chain |
-| Hook one native function (`Present`, etc.) | `ScopedHook<Sig>` (`Hooking/Hook.hpp`) | `1` | Simple RAII native hook + safe `Original()` |
-| Force a tiny constant return or NOP | `Sx::Memory::Patch` (`Memory/Patch.hpp`) | N/A (data pages only) | Fastest byte/instruction patch with auto-revert |
+| Run code every frame or on scene load | [Unity::Lifecycle](features/unity/Lifecycle.md) ([UnityHelpers.md](UnityHelpers.md)) | `0` | Uses VTable hooks automatically |
+| Hook almost any C# method or ICall | [SmartRouter](features/hooking/SmartRouter.md) (`Hooking/SmartRouter.hpp`) | `0` if virtual/ICall/cold, `1` if hot AOT | Picks the cheapest safe tier + shares slots |
+| Hook a virtual C# method directly | [VTableHook](features/hooking/VTableHook.md) (`Hooking/VTableHook.hpp`) | `0` | Swaps pointer slots only, zero `.text` writes |
+| Hook a Unity internal call by name | [`ICallHook`](features/hooking/SmartRouter.md) (`Hooking/SmartRouter.hpp`) | `0` (with `zeroSlotOnly`) | Swaps `MethodInfo` or ICall table entry |
+| Share one target across multiple features | [HookHub](features/hooking/HookHub.md) (`Hooking/HookHub.hpp`) | `1` total (`0` per extra subscriber) | Priority-ordered callback chain |
+| Hook one native function (`Present`, etc.) | [`ScopedHook<Sig>`](features/hooking/Hook.md) (`Hooking/Hook.hpp`) | `1` | Simple RAII native hook + safe `Original()` |
+| Force a tiny constant return or NOP | [Sx::Memory::Patch](features/hooking/Patch.md) (`Memory/Patch.hpp`) | N/A (data pages only) | Fastest byte/instruction patch with auto-revert |
 
 ## Platform Backends
 
@@ -31,7 +45,7 @@ Include `#include "./SxIL2CPP_v2/hooks.h"` (or `#include "./SxIL2CPP_v2/include.
 
 ## 1. Automatic Tiered Hooking: `SmartRouter` & `ICallHook` (`Hooking/SmartRouter.hpp`)
 
-`SmartRouter` is the recommended hook API for IL2CPP methods, ICalls, and native addresses. Under `HookTier::Auto`, it picks the cheapest safe hook tier (`ICall` → `VTable` → `PageFault` on cold Non-JB iOS → `Hardware`/`Inline`) and automatically reuses existing `HookHub` slots.
+`SmartRouter` is the recommended hook API for IL2CPP methods, ICalls, and native addresses. Under `HookTier::Auto`, it picks the cheapest safe hook tier (`ICall` → `VTable` → `PageFault` on cold Non-JB iOS → `Hardware`/`Inline`) and automatically reuses existing `HookHub` slots. → Full guide: [SmartRouter](features/hooking/SmartRouter.md)
 
 | API | What it does |
 | --- | --- |
@@ -83,7 +97,7 @@ void HookTimeScale() {
 
 ## 2. Shared Priority Chains: `HookHub` (`Hooking/HookHub.hpp`)
 
-`HookHub` lets multiple independent features hook the same function while spending only **1** native/Titanox hook slot total. Use it when two modules both need to inspect or override the same target in priority order.
+`HookHub` lets multiple independent features hook the same function while spending only **1** native/Titanox hook slot total. Use it when two modules both need to inspect or override the same target in priority order. → Full guide: [HookHub](features/hooking/HookHub.md)
 
 | API | What it does |
 | --- | --- |
@@ -120,7 +134,7 @@ void AttachSpreadChain(void* targetFn) {
 
 ## 3. Zero-Code-Patch Hooks: `VTableHook` (`Hooking/VTableHook.hpp`)
 
-`VTableHook` swaps writable function pointers inside `MethodInfo` and `Il2CppClass` vtables without touching executable `.text` memory. Use it for virtual methods, interface methods, or Unity messages when you want guaranteed **0 HW slots** and zero code patches.
+`VTableHook` swaps writable function pointers inside `MethodInfo` and `Il2CppClass` vtables without touching executable `.text` memory. Use it for virtual methods, interface methods, or Unity messages when you want guaranteed **0 HW slots** and zero code patches. → Full guide: [VTableHook](features/hooking/VTableHook.md)
 
 | API | What it does |
 | --- | --- |
@@ -151,7 +165,7 @@ void HookVirtualDie(Sx::Class enemyCls, Sx::Method dieMethod) {
 
 ## 4. Direct Native Hooks & Safe Unhooking (`Hooking/Hook.hpp` & `Hooking/Quiescence.hpp`)
 
-`Hook.hpp` provides `ScopedHook<Ret(Args...)>` and the low-level `Sx::Hook::Install/Remove` registry for single-owner native hooks (like `Present` or `eglSwapBuffers`). `Quiescence.hpp` tracks threads currently inside a detour with lock-free per-thread counters so unhooking or unloading a DLL waits until every thread exits cleanly.
+`Hook.hpp` provides `ScopedHook<Ret(Args...)>` and the low-level `Sx::Hook::Install/Remove` registry for single-owner native hooks (like `Present` or `eglSwapBuffers`). `Quiescence.hpp` tracks threads currently inside a detour with lock-free per-thread counters so unhooking or unloading a DLL waits until every thread exits cleanly. → Full guides: [Hook](features/hooking/Hook.md) · [Quiescence](features/hooking/Quiescence.md)
 
 | API | What it does |
 | --- | --- |
@@ -183,7 +197,7 @@ void HookSwap(void* eglSwapBuffersAddr) {
 
 ## 5. Atomic Memory Patching (`Memory/Patch.hpp`)
 
-`Sx::Memory::Patch` is a move-only RAII byte/code patcher (always compiled in `Core`) that saves original bytes, patches atomically when `<= 8` bytes, flushes the CPU instruction cache, and restores exact original OS page permissions. Use it for small one-line patches like forcing a function to return early or NOPing a check.
+`Sx::Memory::Patch` is a move-only RAII byte/code patcher (always compiled in `Core`) that saves original bytes, patches atomically when `<= 8` bytes, flushes the CPU instruction cache, and restores exact original OS page permissions. Use it for small one-line patches like forcing a function to return early or NOPing a check. → Full guide: [Patch](features/hooking/Patch.md)
 
 | API | What it does |
 | --- | --- |
@@ -215,7 +229,7 @@ void DisableStaminaCost(Sx::Method consumeStamina) {
 
 ## 6. Non-Jailbroken iOS Titanox Engine (`third_party/titanox/`)
 
-On stock sideloaded iOS (`SX_IOS_JAILBROKEN == 0`), Apple forbids writing executable code. SxIL2CPP bundles an audited **Titanox** Mach exception engine (`third_party/titanox/include/hook.h`, `titanox_orig.h`, `titanox_hook.h`) that hooks ARM64 functions with zero JIT, zero entitlements, and zero `.text` writes.
+On stock sideloaded iOS (`SX_IOS_JAILBROKEN == 0`), Apple forbids writing executable code. SxIL2CPP bundles an audited **Titanox** Mach exception engine (`third_party/titanox/include/hook.h`, `titanox_orig.h`, `titanox_hook.h`) that hooks ARM64 functions with zero JIT, zero entitlements, and zero `.text` writes. → Full guide: [Titanox](features/hooking/Titanox.md)
 
 | Engine | Capacity | When to use |
 | --- | --- | --- |

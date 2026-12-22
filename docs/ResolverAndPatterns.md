@@ -5,6 +5,29 @@ This guide covers all **15 `API/*.hpp` headers** (pulled in by [`api.h`](../api.
 > [!NOTE]
 > Every handle in `namespace Sx` is null-safe (`.Valid()`, `operator bool()`, `.Raw()`), and all internal caches auto-clear on `Sx::Shutdown()`. For startup and thread setup, see [GettingStarted.md](GettingStarted.md).
 
+## Feature Guides
+
+Each API class and binder below has its own dedicated page with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header | What it covers |
+| --- | --- | --- |
+| [Sx::Domain](features/api/Domain.md) | `API/Domain.hpp` | Root app domain, loaded assemblies, cross-image queries |
+| [Sx::Assembly](features/api/Assembly.md) | `API/Assembly.hpp` | Assembly handle and image lookup |
+| [Sx::Image](features/api/Image.md) | `API/Image.hpp` | Assembly image shortcuts (`AssemblyCSharp`, `UnityCore`) and class lookup |
+| [Sx::Class](features/api/Class.md) | `API/Class.hpp` | Class inspection, member lookup, instantiation, generic inflation |
+| [Sx::Type](features/api/Type.md) | `API/Type.hpp` | `Il2CppType*` predicates, `TypeEnum`, pattern formatting |
+| [Sx::Field](features/api/Field.md) | `API/Field.hpp` | Instance/static field read & write with automatic GC write barrier |
+| [Sx::Method](features/api/Method.md) | `API/Method.hpp` | Direct native `Invoke`, exception-safe `TryRuntimeInvoke`, inflation |
+| [Sx::Property](features/api/Property.md) | `API/Property.hpp` | Read/write C# property getters and setters |
+| [Sx::Event](features/api/Event.md) | `API/Event.hpp` | Subscribe/unsubscribe managed delegates on C# events |
+| [Sx::Object](features/api/Object.md) | `API/Object.hpp` | Dynamic field/property/method access and boxing/unboxing |
+| [Sx::Exception](features/api/Exception.md) | `API/Exception.hpp` | Capture managed exceptions and `InvokeResult` safely |
+| [Sx::NameClassifier](features/api/NameClassifier.md) | `API/NameClassifier.hpp` | Detect obfuscated names and semantic tags (`OBF_CLASS`, etc.) |
+| [Sx::MetadataIndex](features/api/MetadataIndex.md) | `API/MetadataIndex.hpp` | Reverse class graph for fast inheritance and reference lookups |
+| [Query Builders](features/api/Query.md) | `API/Query.hpp` | `ClassQuery`, `FieldQuery`, `MethodQuery` and fuzzy scoring |
+| [Sx::Mirror](features/api/Mirror.md) | `API/Mirror.hpp` | Zero-overhead C++ structs mirroring C# classes and inheritance |
+| [Bindings](features/core/Bindings.md) | `Core/Bindings.hpp` | `BoundClass`, `BoundField`, `BoundMethod`, `ResolveChain`, `BindingSet` |
+
 ---
 
 ## 1. Quick Mental Model
@@ -23,7 +46,7 @@ There are three kinds of types in this layer:
 
 ### `API/Domain.hpp`, `API/Assembly.hpp`, `API/Image.hpp`
 
-`Sx::Domain`, `Sx::Assembly`, and `Sx::Image` represent the root IL2CPP app domain and its loaded `.dll` assemblies. They are mainly used as the entry point to look up classes by name or run cross-assembly queries.
+`Sx::Domain`, `Sx::Assembly`, and `Sx::Image` represent the root IL2CPP app domain and its loaded `.dll` assemblies. They are mainly used as the entry point to look up classes by name or run cross-assembly queries. → Full guides: [Sx::Domain](features/api/Domain.md) · [Sx::Assembly](features/api/Assembly.md) · [Sx::Image](features/api/Image.md)
 
 ```cpp
 Sx::Image gameImg = Sx::Image::AssemblyCSharp();          // Cached shortcut
@@ -34,13 +57,13 @@ Sx::Image custom  = Sx::Image::Find("MyGame.Combat.dll"); // ".dll" is optional
 
 | Header & Type | Key APIs | What it does |
 |---|---|---|
-| `API/Domain.hpp` (`Sx::Domain`) | `Domain::Current()`, `Assemblies()`, `OpenAssembly(name)`, `FindImage(name)`, `FindClass(q)`, `FindClasses(q)`, `FindBestClass(q, minScore, minMargin)` | Root domain access and cross-image `ClassQuery` search |
-| `API/Assembly.hpp` (`Sx::Assembly`) | `GetImage()`, `Name()` | Gets the `Image` or name from an assembly returned by `Domain` |
-| `API/Image.hpp` (`Sx::Image`) | `Find(name)`, `All()`, `Corlib()`, `AssemblyCSharp()`, `UnityCore()`, `ClassCount()`, `ClassAt(i)`, `GetClass(ns, name)`, `Class(fullName)`, `ForEachClass(cb)`, `FindClass(q)` | Looks up or iterates classes inside one loaded assembly |
+| `API/Domain.hpp` ([Sx::Domain](features/api/Domain.md)) | `Domain::Current()`, `Assemblies()`, `OpenAssembly(name)`, `FindImage(name)`, `FindClass(q)`, `FindClasses(q)`, `FindBestClass(q, minScore, minMargin)` | Root domain access and cross-image `ClassQuery` search |
+| `API/Assembly.hpp` ([Sx::Assembly](features/api/Assembly.md)) | `GetImage()`, `Name()` | Gets the `Image` or name from an assembly returned by `Domain` |
+| `API/Image.hpp` ([Sx::Image](features/api/Image.md)) | `Find(name)`, `All()`, `Corlib()`, `AssemblyCSharp()`, `UnityCore()`, `ClassCount()`, `ClassAt(i)`, `GetClass(ns, name)`, `Class(fullName)`, `ForEachClass(cb)`, `FindClass(q)` | Looks up or iterates classes inside one loaded assembly |
 
 ### `API/Class.hpp` & `API/Type.hpp`
 
-`Sx::Class` represents a managed class/struct/enum and gives fast, lock-free access to its fields, methods, properties, events, and base types. `Sx::Type` wraps `const Il2CppType*` and is mainly used to inspect parameter/field types, check `TypeEnum`, and format obfuscation-safe pattern strings.
+`Sx::Class` represents a managed class/struct/enum and gives fast, lock-free access to its fields, methods, properties, events, and base types. `Sx::Type` wraps `const Il2CppType*` and is mainly used to inspect parameter/field types, check `TypeEnum`, and format obfuscation-safe pattern strings. → Full guides: [Sx::Class](features/api/Class.md) · [Sx::Type](features/api/Type.md)
 
 ```cpp
 Sx::Class cls = Sx::Image::AssemblyCSharp().Class("Game.Player");
@@ -55,8 +78,8 @@ Sx::Class intListCls = Sx::Class::WellKnown::List().Inflate(args);
 
 | Header & Type | Key APIs | What it does |
 |---|---|---|
-| `API/Class.hpp` (`Sx::Class`) | `Name()`, `Namespace()`, `FullName()`, `Parent()`, `Parents()`, `Interfaces()`, `NestedClass(name)`, `IsSubclassOf(base)`, `Implements(iface)`, `IsValueType()`, `IsEnum()`, `InstanceSize()`, `FieldsSpan()`, `MethodsSpan()`, `Fields()`, `Methods()`, `Properties()`, `Events()`, `Field(...)`, `FieldByOffset(off)`, `FieldByPattern(pat)`, `FindField(q)`, `Method(...)`, `MethodByPattern(pat)`, `FindMethod(q)`, `Property(name)`, `Event(name)`, `Instantiate()`, `Inflate(typeArgs)`, `Class::WellKnown::*` | Full class inspection, member lookup, object creation, generic inflation, and 24 cached BCL class shortcuts (`Int32`, `String`, `List`, `Dictionary`, etc.) |
-| `API/Type.hpp` (`Sx::Type`) | `Kind()` (`TypeEnum`), `IsVoid()`..`IsClass()` (20 predicates), `IsSzArray()`, `IsByRef()`, `IsGenericInst()`, `GetClass()`, `ReflectionObject()`, `Name()`, `FullName()`, `PatternFullName()`, `Sx::IsObfuscated(sv)`, `Sx::PatternFormat(sv)` | Type classification and pattern strings matching `Sx::Dumper` ([Dumpers.md](Dumpers.md)) |
+| `API/Class.hpp` ([Sx::Class](features/api/Class.md)) | `Name()`, `Namespace()`, `FullName()`, `Parent()`, `Parents()`, `Interfaces()`, `NestedClass(name)`, `IsSubclassOf(base)`, `Implements(iface)`, `IsValueType()`, `IsEnum()`, `InstanceSize()`, `FieldsSpan()`, `MethodsSpan()`, `Fields()`, `Methods()`, `Properties()`, `Events()`, `Field(...)`, `FieldByOffset(off)`, `FieldByPattern(pat)`, `FindField(q)`, `Method(...)`, `MethodByPattern(pat)`, `FindMethod(q)`, `Property(name)`, `Event(name)`, `Instantiate()`, `Inflate(typeArgs)`, `Class::WellKnown::*` | Full class inspection, member lookup, object creation, generic inflation, and 24 cached BCL class shortcuts (`Int32`, `String`, `List`, `Dictionary`, etc.) |
+| `API/Type.hpp` ([Sx::Type](features/api/Type.md)) | `Kind()` (`TypeEnum`), `IsVoid()`..`IsClass()` (20 predicates), `IsSzArray()`, `IsByRef()`, `IsGenericInst()`, `GetClass()`, `ReflectionObject()`, `Name()`, `FullName()`, `PatternFullName()`, `Sx::IsObfuscated(sv)`, `Sx::PatternFormat(sv)` | Type classification and pattern strings matching `Sx::Dumper` ([Dumpers.md](Dumpers.md)) |
 
 ---
 
@@ -64,7 +87,7 @@ Sx::Class intListCls = Sx::Class::WellKnown::List().Inflate(args);
 
 ### `API/Field.hpp`, `API/Method.hpp`, `API/Property.hpp`, `API/Event.hpp`
 
-These handles wrap individual class members so you can read/write data, call managed code, and attach event handlers. All of them accept raw `Il2CppObject*`, `Sx::Object`, `Sx::GcRoot`, or any `ManagedHandle`.
+These handles wrap individual class members so you can read/write data, call managed code, and attach event handlers. All of them accept raw `Il2CppObject*`, `Sx::Object`, `Sx::GcRoot`, or any `ManagedHandle`. → Full guides: [Sx::Field](features/api/Field.md) · [Sx::Method](features/api/Method.md) · [Sx::Property](features/api/Property.md) · [Sx::Event](features/api/Event.md)
 
 ```cpp
 // Reading & writing fields (reference writes automatically use Sx::GcWriteField)
@@ -83,16 +106,16 @@ if (res.HasException()) {
 
 | Header & Type | Key APIs | What it does |
 |---|---|---|
-| `API/Field.hpp` (`Sx::Field`) | `Name()`, `GetType()`, `Parent()`, `Offset()`, `IsStatic()`, `IsLiteral()`, `Pattern()`, `Ptr<T>(obj)`, `Ref<T>(obj)`, `Get<T>(obj)`, `Set(obj, val)`, `GetStatic<T>()`, `SetStatic(val)` | Reads/writes instance or static fields; auto-runs GC write barrier for managed refs and UTF-8 strings |
-| `API/Method.hpp` (`Sx::Method`) | `Name()`, `DeclaringClass()`, `ReturnType()`, `ParamCount()`, `ParamType(i)`, `ParamName(i)`, `IsStatic()`, `IsVirtual()`, `VA()`, `RVA()`, `Pattern()`, `Invoke<R>(...)`, `TryRuntimeInvoke<R>(obj, ...)`, `RuntimeInvoke<R>(obj, ...)`, `Inflate(typeArgs)` | Direct native calls (`Invoke`, zero boxing, auto-handles Unity `<2021.2` static dummy `this`) and exception-safe calls (`TryRuntimeInvoke`) |
-| `API/Property.hpp` (`Sx::Property`) | `Name()`, `Parent()`, `Getter()`, `Setter()`, `Get<T>(obj)`, `Set(obj, val)` | Calls a C# property's `get_*` / `set_*` methods |
-| `API/Event.hpp` (`Sx::Event`) | `Name()`, `GetType()`, `Parent()`, `Adder()`, `Remover()`, `Raiser()`, `Subscribe(obj, del)`, `Unsubscribe(obj, del)` | Subscribes/unsubscribes delegates; pairs with `EventSubscription` ([ManagedTypesAndGC.md](ManagedTypesAndGC.md)) |
+| `API/Field.hpp` ([Sx::Field](features/api/Field.md)) | `Name()`, `GetType()`, `Parent()`, `Offset()`, `IsStatic()`, `IsLiteral()`, `Pattern()`, `Ptr<T>(obj)`, `Ref<T>(obj)`, `Get<T>(obj)`, `Set(obj, val)`, `GetStatic<T>()`, `SetStatic(val)` | Reads/writes instance or static fields; auto-runs GC write barrier for managed refs and UTF-8 strings |
+| `API/Method.hpp` ([Sx::Method](features/api/Method.md)) | `Name()`, `DeclaringClass()`, `ReturnType()`, `ParamCount()`, `ParamType(i)`, `ParamName(i)`, `IsStatic()`, `IsVirtual()`, `VA()`, `RVA()`, `Pattern()`, `Invoke<R>(...)`, `TryRuntimeInvoke<R>(obj, ...)`, `RuntimeInvoke<R>(obj, ...)`, `Inflate(typeArgs)` | Direct native calls (`Invoke`, zero boxing, auto-handles Unity `<2021.2` static dummy `this`) and exception-safe calls (`TryRuntimeInvoke`) |
+| `API/Property.hpp` ([Sx::Property](features/api/Property.md)) | `Name()`, `Parent()`, `Getter()`, `Setter()`, `Get<T>(obj)`, `Set(obj, val)` | Calls a C# property's `get_*` / `set_*` methods |
+| `API/Event.hpp` ([Sx::Event](features/api/Event.md)) | `Name()`, `GetType()`, `Parent()`, `Adder()`, `Remover()`, `Raiser()`, `Subscribe(obj, del)`, `Unsubscribe(obj, del)` | Subscribes/unsubscribes delegates; pairs with `EventSubscription` ([ManagedTypesAndGC.md](ManagedTypesAndGC.md)) |
 
 - **Must know:** For `Method::Invoke<R>(...)` on an **instance** method, pass the instance (`this`) as the first argument. For a **static** method, pass only the managed parameters. For `TryRuntimeInvoke` / `RuntimeInvoke`, pass `nullptr` as `instance` for static methods.
 
 ### `API/Object.hpp` & `API/Exception.hpp`
 
-`Sx::Object` wraps any managed heap instance for quick dynamic member access and boxing/unboxing. `Sx::Exception` and `Sx::InvokeResult<R>` capture managed C# exceptions returned by `TryRuntimeInvoke`, `TryCall`, `BoundMethod::TryInvoke`, and `MirrorMethod::TryInvoke`.
+`Sx::Object` wraps any managed heap instance for quick dynamic member access and boxing/unboxing. `Sx::Exception` and `Sx::InvokeResult<R>` capture managed C# exceptions returned by `TryRuntimeInvoke`, `TryCall`, `BoundMethod::TryInvoke`, and `MirrorMethod::TryInvoke`. → Full guides: [Sx::Object](features/api/Object.md) · [Sx::Exception](features/api/Exception.md)
 
 ```cpp
 Sx::Object obj = player;
@@ -108,8 +131,8 @@ int32_t unboxed  = boxed.Unbox<int32_t>();
 
 | Header & Type | Key APIs | What it does |
 |---|---|---|
-| `API/Object.hpp` (`Sx::Object`) | `GetClass()`, `Is(cls)`, `Field(name)`, `GetField<T>(name)`, `SetField(name, v)`, `Prop<T>(name)`, `SetProp(name, v)`, `Call<R>(name, ...)`, `TryCall<R>(name, ...)`, `Box<T>(cls, v)`, `Unbox<T>()` | Dynamic reflection and value boxing/unboxing on any `Il2CppObject*` |
-| `API/Exception.hpp` (`Sx::Exception`, `Sx::InvokeResult<R>`) | `Message()`, `StackTrace()`, `Format()`, `AsObjectRaw()` · `Ok()`, `HasException()`, `Value()`, `Exception()` | Inspects managed exceptions without crashing the native thread |
+| `API/Object.hpp` ([Sx::Object](features/api/Object.md)) | `GetClass()`, `Is(cls)`, `Field(name)`, `GetField<T>(name)`, `SetField(name, v)`, `Prop<T>(name)`, `SetProp(name, v)`, `Call<R>(name, ...)`, `TryCall<R>(name, ...)`, `Box<T>(cls, v)`, `Unbox<T>()` | Dynamic reflection and value boxing/unboxing on any `Il2CppObject*` |
+| `API/Exception.hpp` ([Sx::Exception](features/api/Exception.md)) | `Message()`, `StackTrace()`, `Format()`, `AsObjectRaw()` · `InvokeResult<R>`: `Ok()`, `HasException()`, `Value()`, `Exception()` | Inspects managed exceptions without crashing the native thread |
 
 ---
 
@@ -117,7 +140,7 @@ int32_t unboxed  = boxed.Unbox<int32_t>();
 
 ### `API/NameClassifier.hpp` & `API/MetadataIndex.hpp`
 
-`NameClassifier` detects obfuscated names (non-ASCII, BeeByte patterns, `Il1O0o` confusables, custom rules) with zero heap allocations. `MetadataIndex` builds a lazy, compact (`< 4 MiB`) reverse-lookup graph of all loaded classes so inheritance and field-reference queries run fast.
+`NameClassifier` detects obfuscated names (non-ASCII, BeeByte patterns, `Il1O0o` confusables, custom rules) with zero heap allocations. `MetadataIndex` builds a lazy, compact (`< 4 MiB`) reverse-lookup graph of all loaded classes so inheritance and field-reference queries run fast. → Full guides: [Sx::NameClassifier](features/api/NameClassifier.md) · [Sx::MetadataIndex](features/api/MetadataIndex.md)
 
 ```cpp
 // Check if a name is obfuscated & register an optional studio prefix rule
@@ -133,12 +156,12 @@ auto holders = Sx::MetadataIndex::ClassesWithFieldOfType(weaponCls);
 
 | Header & Type | Key APIs | What it does |
 |---|---|---|
-| `API/NameClassifier.hpp` (`Sx::NameClassifier`) | `Classify(name)` (`ObfuscationReason`), `IsLikelyObfuscated(name)`, `SetCustomClassifier(fn, ud)`, `ClearCustomClassifier()`, `SemanticObfTag(cls)` | Detects obfuscated identifiers and tags types (`OBF_CLASS`, `OBF_STRUCT`, `OBF_ENUM`, `OBF_IFACE`, `OBF_DELEGATE`) |
-| `API/MetadataIndex.hpp` (`Sx::MetadataIndex`) | `EnsureBuilt()`, `IsBuilt()`, `Rebuild()`, `Clear()`, `DerivedClasses(parent, transitive)`, `Implementers(iface)`, `ClassesWithFieldOfType(type)`, `NestedClassesOf(decl)`, `AllClasses()`, `ClassCount()`, `ApproxMemoryBytes()` | Reverse class graph accelerating relational `ClassQuery` lookups |
+| `API/NameClassifier.hpp` ([Sx::NameClassifier](features/api/NameClassifier.md)) | `Classify(name)` (`ObfuscationReason`), `IsLikelyObfuscated(name)`, `SetCustomClassifier(fn, ud)`, `ClearCustomClassifier()`, `SemanticObfTag(cls)` | Detects obfuscated identifiers and tags types (`OBF_CLASS`, `OBF_STRUCT`, `OBF_ENUM`, `OBF_IFACE`, `OBF_DELEGATE`) |
+| `API/MetadataIndex.hpp` ([Sx::MetadataIndex](features/api/MetadataIndex.md)) | `EnsureBuilt()`, `IsBuilt()`, `Rebuild()`, `Clear()`, `DerivedClasses(parent, transitive)`, `Implementers(iface)`, `ClassesWithFieldOfType(type)`, `NestedClassesOf(decl)`, `AllClasses()`, `ClassCount()`, `ApproxMemoryBytes()` | Reverse class graph accelerating relational `ClassQuery` lookups |
 
 ### `API/Query.hpp` (`ClassQuery`, `FieldQuery`, `MethodQuery`)
 
-`Query.hpp` lets you find classes, fields, and methods by their structure, inheritance, field order, enum values, or fuzzy score instead of fragile names. It is mainly used to survive BeeByte obfuscation and game updates.
+`Query.hpp` lets you find classes, fields, and methods by their structure, inheritance, field order, enum values, or fuzzy score instead of fragile names. It is mainly used to survive BeeByte obfuscation and game updates. → Full guide: [Query Builders](features/api/Query.md)
 
 ```cpp
 // Find an obfuscated Player class using structure + weighted fuzzy scoring
@@ -168,7 +191,7 @@ Sx::Field ammo = weaponCls.FindField(
 
 ## 5. Typed Game Class Wrappers (`API/Mirror.hpp`)
 
-`Mirror.hpp` lets you declare C++ structs that look and feel like C# classes with cached offsets, direct method calls, inheritance, and zero size overhead (`sizeof == void*`). It is mainly used to write clean, readable mod code that also works directly inside `Sx::List<Enemy>` and `Sx::Array<Enemy>`.
+`Mirror.hpp` lets you declare C++ structs that look and feel like C# classes with cached offsets, direct method calls, inheritance, and zero size overhead (`sizeof == void*`). It is mainly used to write clean, readable mod code that also works directly inside `Sx::List<Enemy>` and `Sx::Array<Enemy>`. → Full guide: [Sx::Mirror](features/api/Mirror.md)
 
 ```cpp
 struct Enemy : Sx::Mirror<Enemy, Sx::Unity::Component> {
@@ -204,7 +227,7 @@ for (Enemy e : enemyList) {               // Works directly with Sx::List<Enemy>
 
 ## 6. Cached Bindings, Fallbacks & Patch-Day Reports (`Core/Bindings.hpp`)
 
-`Bindings.hpp` provides lock-free, 3-state (`BindState::{Unresolved, Resolved, Failed}`) cached handles with fallback chains and startup health reports. It is mainly used when you want standalone global/static bindings with ordered fallbacks and automatic patch-day diagnostics when a game update renames symbols.
+`Bindings.hpp` provides lock-free, 3-state (`BindState::{Unresolved, Resolved, Failed}`) cached handles with fallback chains and startup health reports. It is mainly used when you want standalone global/static bindings with ordered fallbacks and automatic patch-day diagnostics when a game update renames symbols. → Full guide: [Bindings](features/core/Bindings.md)
 
 ```cpp
 static Sx::BoundClass               g_player("Assembly-CSharp.dll", "Game", "Player");

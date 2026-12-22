@@ -7,13 +7,22 @@ Include `#include "./SxIL2CPP_v2/dumper.h"` (or `#include "./SxIL2CPP_v2/include
 > [!TIP]
 > `Sx::Dumper` is 100% standalone — it works with or without `Sx::Init()`, streams through small flat buffers (~6 MiB peak RAM, safe on iOS), and keeps zero mutable global state.
 
-> **See also:** [APIReference.md](APIReference.md) · [ResolverAndPatterns.md](ResolverAndPatterns.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md) · [BinaryAnalysis.md](BinaryAnalysis.md)
+> **See also:** [All 80 Features Index](APIReference.md) · [ResolverAndPatterns.md](ResolverAndPatterns.md) · [DevBridgeAndTooling.md](DevBridgeAndTooling.md) · [BinaryAnalysis.md](BinaryAnalysis.md)
+
+## Feature Guides
+
+Each dumping and offline workflow tool below has its own short guide with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header / Tool | What it covers |
+| --- | --- | --- |
+| [Runtime Dumpers (`Sx::Dumper`)](features/tooling/Dumper.md) | `Dumper/Dumper.hpp`, `Dumper/DumperCommon.hpp` | `Normal`, `Advanced`, `Json`, `StreamJsonToCallback`, and `RunPipeline` |
+| [Offline CLI (`tools/sx_cli.py`)](features/tooling/OfflineCLI.md) | `tools/sx_cli.py` | Zero-pip `diff`, `sdkgen`, `export` (6 RE tools), and `connect` |
 
 ---
 
 ## 1. Runtime Dumpers (`Dumper/Dumper.hpp` & `Dumper/DumperCommon.hpp`)
 
-`Dumper/Dumper.hpp` exposes the 5 dumping entry points and their options structs; `Dumper/DumperCommon.hpp` defines the shared `Result`, `PipelineResult`, `ClassSummary`, and callback types (`LogCallback`, `StreamWriteCallback`, `ClassSummaryCallback`). Use them to dump readable C# headers, machine-readable JSON for `tools/sx_cli.py`, or stream JSON directly over USB with zero disk writes.
+`Dumper/Dumper.hpp` exposes the 5 dumping entry points and their options structs; `Dumper/DumperCommon.hpp` defines the shared `Result`, `PipelineResult`, `ClassSummary`, and callback types (`LogCallback`, `StreamWriteCallback`, `ClassSummaryCallback`). Use them to dump readable C# headers, machine-readable JSON for `tools/sx_cli.py`, or stream JSON directly over USB with zero disk writes. → Full guide: [Runtime Dumpers (`Sx::Dumper`)](features/tooling/Dumper.md)
 
 | Entry point (`Sx::Dumper`) | Output | What it produces |
 | --- | --- | --- |
@@ -110,7 +119,7 @@ std::string CaptureJsonInMemory() {
 
 ## 2. Zero-Pip Offline CLI (`tools/sx_cli.py`)
 
-`tools/sx_cli.py` uses only the Python 3.10+ standard library (no `pip install`). It reads `dump.json` files from `Sx::Dumper::Json` or `DevBridge` and handles update diffing, C++ SDK generation, RE script export, and live remote debugging.
+`tools/sx_cli.py` uses only the Python 3.10+ standard library (no `pip install`). It reads `dump.json` files from `Sx::Dumper::Json` or `DevBridge` and handles update diffing, C++ SDK generation, RE script export, and live remote debugging. → Full guide: [Offline CLI (`tools/sx_cli.py`)](features/tooling/OfflineCLI.md)
 
 | Subcommand | What it does |
 | --- | --- |

@@ -85,7 +85,7 @@ void StartMod() {
 }
 ```
 
-For obfuscated games where names are scrambled, wrap the class with `Sx::Mirror` and `Sx::ClassQuery` — see [ResolverAndPatterns.md](docs/ResolverAndPatterns.md).
+For obfuscated games where names are scrambled, wrap the class with [`Sx::Mirror`](docs/features/api/Mirror.md) and [`Sx::ClassQuery`](docs/features/api/Query.md) — or browse all 80 guides in [APIReference.md](docs/APIReference.md).
 
 ## Opt-In Features (`config.h`)
 
@@ -93,21 +93,24 @@ Core toggles (`SX_ENABLE_LOGGING`, `SX_ENABLE_HOOKS`, `SX_ENABLE_DUMPER`) are `1
 
 | Toggle | Default | Feature | What It Does |
 |---|---|---|---|
-| `SX_ENABLE_DEVBRIDGE` | `0` | `Sx::DevBridge` | Localhost HTTP/WebSocket live explorer, 13 JSON-RPC commands & browser UI (dev only). |
-| `SX_ENABLE_PROFILES` | `0` | `Sx::Profile` | `buildId`-keyed startup binding cache and validated JSON hotfix overrides. |
-| `SX_ENABLE_CRASHGUARD` | `0` | `Sx::CrashGuard` | Writes `sx_last_crash.txt` on fatal crashes (stacks, active hooks, last 64 logs). |
-| `SX_ENABLE_BINARY_ANALYSIS` | `0` | `Sx::Binary` | SIMD IDA & ARM64 pattern scan, XRefs, `global-metadata.dat`, stripped export recovery. |
-| `SX_ENABLE_COROUTINES` | `0` | `Sx::Unity::Coro<T>` | C++20 frame-paced Unity coroutines (`NextFrame`, `WaitSeconds`, `co_await Task`). |
-| `SX_ENABLE_TRACER` | `0` | `Sx::Tracer` | Zero-HW-slot method call profiler exporting Chrome/Perfetto JSON. |
-| `SX_ENABLE_WATCH` | `0` | `Sx::Watch` | Live field-change diffs plus 4-platform hardware/page write traps. |
+| `SX_ENABLE_DEVBRIDGE` | `0` | [`Sx::DevBridge`](docs/features/tooling/DevBridge.md) | Localhost HTTP/WebSocket live explorer, 13 JSON-RPC commands & browser UI (dev only). |
+| `SX_ENABLE_PROFILES` | `0` | [`Sx::Profile`](docs/features/core/Profile.md) | `buildId`-keyed startup binding cache and validated JSON hotfix overrides. |
+| `SX_ENABLE_CRASHGUARD` | `0` | [`Sx::CrashGuard`](docs/features/tooling/CrashGuard.md) | Writes `sx_last_crash.txt` on fatal crashes (stacks, active hooks, last 64 logs). |
+| `SX_ENABLE_BINARY_ANALYSIS` | `0` | [`Sx::Binary`](docs/BinaryAnalysis.md) | SIMD IDA & ARM64 pattern scan, XRefs, `global-metadata.dat`, stripped export recovery. |
+| `SX_ENABLE_COROUTINES` | `0` | [`Sx::Unity::Coro<T>`](docs/features/unity/Coroutine.md) | C++20 frame-paced Unity coroutines (`NextFrame`, `WaitSeconds`, `co_await Task`). |
+| `SX_ENABLE_TRACER` | `0` | [`Sx::Tracer`](docs/features/tooling/Tracer.md) | Zero-HW-slot method call profiler exporting Chrome/Perfetto JSON. |
+| `SX_ENABLE_WATCH` | `0` | [`Sx::Watch`](docs/features/tooling/Watch.md) | Live field-change diffs plus 4-platform hardware/page write traps. |
 
 ## Documentation (`docs/`)
 
-### Master Reference & Feature Guides
+### Start Here: Master Feature Index (`80` Individual Feature Pages)
+
+- **[docs/APIReference.md — All 80 Features (Searchable Index)](docs/APIReference.md):** Press `Ctrl+F` to jump straight to any class, header, macro, or CLI tool — every single feature has its own short guide under `docs/features/` with quick copy-paste examples (for example: [`Sx::String`](docs/features/system/String.md), [`Sx::Dictionary`](docs/features/system/Dictionary.md), [`Sx::Mirror`](docs/features/api/Mirror.md), [`SmartRouter`](docs/features/hooking/SmartRouter.md), [`Lifecycle`](docs/features/unity/Lifecycle.md), [`Dumper`](docs/features/tooling/Dumper.md)).
+
+### Subsystem Overview Guides
 
 | Guide | What It Covers |
 |---|---|
-| [APIReference.md](docs/APIReference.md) | Master directory of all 87 headers, umbrellas, macros, CLI commands, and how features connect. |
 | [GettingStarted.md](docs/GettingStarted.md) | Setup, `include.h` vs modular headers, `config.h`, `Sx::Init`/`InitAsync`, `Result`, `ThreadGuard`, `Log`, `Core/*`. |
 | [Platforms.md](docs/Platforms.md) | Cross-platform builds, CMake targets, `Platform/*` helpers, and OS/emulator quirks. |
 | [ResolverAndPatterns.md](docs/ResolverAndPatterns.md) | `Domain`/`Image`/`Class`/`Field`/`Method`, `Query`, `MetadataIndex`, `NameClassifier`, `Mirror`, and `Bindings`. |
@@ -141,7 +144,11 @@ SxIL2CPP_v2/
 ├── scripts/                     # Dobby prebuild scripts (prebuild_dobby.sh / .ps1)
 ├── build/                       # Android.mk, Application.mk, SxIL2CPP_v2.theos.mk
 ├── tests/                       # Cross-platform mock IL2CPP test suite
-├── docs/                        # Reference guides + per-OS setup guides (docs/setup/)
+├── docs/
+│   ├── APIReference.md          # Searchable master index linking all 80 feature guides
+│   ├── features/                # 80 individual per-feature guides across 7 groups
+│   ├── setup/                   # 4 per-OS setup guides (Windows, Linux, Android, iOS)
+│   └── *.md                     # 9 subsystem overview guides
 └── LICENSE                      # MIT License
 ```
 

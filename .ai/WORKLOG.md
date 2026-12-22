@@ -171,3 +171,19 @@
 - **Verification:**
   - Automated human-documentation verification -> exit code `0` (**0 errors, 0 warnings**): `0` `obsidian` hits across all 15 human docs, `obsidian_vault/` untouched (`105/105` files, `0` git diffs), `87/87` component coverage (`77` `.hpp` + `9` root `*.h` + `tools/sx_cli.py`) in both `docs/APIReference.md` and the 9 `docs/*.md` guides, `659` `Sx::*` chains / `312` `Type::Member` pairs / `288` `SX_*` macros verified against headers, `0` broken relative links/anchors, `0` privacy/secret hits, `0` C++/build files modified.
 - **Open issues:** No C++ code or build files were changed; prior MSBuild/CMake/CTest verification remains valid.
+
+---
+
+### 2026-12-22 — 80 Dedicated Per-Feature Docs, Searchable Master Feature Index & AI Doc-Sync Rule
+- **When:** 2026-12-22
+- **Request:** Split the user documentation so every single feature has its own short, clean, plain-English `.md` file with multiple quick examples (e.g. `docs/features/system/String.md`), build one searchable master index (`docs/APIReference.md`) linking every feature to its own page, and add a mandatory rule to `AI_GUIDELINES.md` requiring per-feature docs and the master index to stay in sync whenever any feature is added, changed, or removed.
+- **Why:** Let human users search one master file (`docs/APIReference.md`) and jump directly to a focused, fast-to-read guide for any individual feature without wading through multi-feature documents or internal AI reference material.
+- **What:**
+  - Created **80 dedicated per-feature `.md` pages** under `docs/features/` (`platform/` 7, `core/` 15, `api/` 15, `system/` 14, `unity/` 9, `hooking/` 7, `tooling/` 13), averaging `81.2` lines (`57–96` lines each) with `243` short multi-situation quick examples (`2–4` per page), compact `## Key APIs` tables, and `## Good to Know` / `## See Also` links.
+  - Rebuilt `docs/APIReference.md` (`191` lines) as the single searchable **Master Feature Index** linking all `80/80` dedicated per-feature pages (`87/87` headers/CLI + `third_party/titanox`) directly to their own files.
+  - Updated `README.md` (preserving line 1 `# SxIL2CPP_v2 (vibecoded)`) and all 9 subsystem overview guides (`docs/*.md`) to link directly to every per-feature page under `docs/features/`.
+  - Added the mandatory per-feature documentation maintenance rule to `AI_GUIDELINES.md`.
+- **How:** Verified every API name, method, overload, macro, and CLI flag across all 95 human docs against all 89 source headers and `tools/sx_cli.py`, catching and fixing 15 subtle symbol/shorthand mismatches (`MulticastDelegate::InvocationList`, `Sx::ClassQuery`, `Sx::Hook::SmartRouter`, `Sx::System::TypeMapTraits<T>`, expanded `SX_LOG_*` / `PlayerPrefs` / `titanox_orig_disarm` names).
+- **Verification:**
+  - Automated per-feature documentation verification -> exit code `0` (**0 errors, 0 warnings**): `80/80` feature pages created (`57–96` lines, `281` code fences), `80/80` linked in `docs/APIReference.md` & across the 9 overview guides, `87/87` component coverage + `third_party/titanox`, `0` `obsidian` hits across all `95` human docs (`obsidian_vault/` untouched `105/105`), `2,021` `Sx`/`titanox` chains / `680` `Type::Member` pairs / `547` macros / `993` member calls / `1,160` API table symbols verified against `89` headers, `963` links & `17` anchors (`0` broken), `0` privacy/secret hits, `0` C++/build files modified.
+- **Open issues:** No C++ code or build files were changed; prior MSBuild/CMake/CTest verification remains valid.

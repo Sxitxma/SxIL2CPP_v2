@@ -7,13 +7,35 @@ Every managed container, string, delegate, nullable, and math struct reads offse
 > [!NOTE]
 > Including [`include.h`](../include.h) adds 22 short aliases into `namespace Sx` (`Sx::byte`, `Sx::String`, `Sx::Array`, `Sx::ByteArray`, `Sx::List`, `Sx::Dictionary`, `Sx::HashSet`, `Sx::Queue`, `Sx::Stack`, `Sx::DateTime`, `Sx::TimeSpan`, `Sx::Guid`, `Sx::Decimal`, `Sx::ValueTuple`, `Sx::NativeArray`, `Sx::Task`, `Sx::AsyncOperation`, `Sx::Delegate`, `Sx::MulticastDelegate`, `Sx::ManagedCallback`, `Sx::EventSubscription`, `Sx::ManagedArg`). Modular builds using [`system.h`](../system.h) use `Sx::System::*`.
 
+## Feature Guides
+
+Each C# type wrapper and GC helper below has its own short guide with quick examples. For the full catalog, see the [All 80 Features Index](APIReference.md).
+
+| Feature Guide | Header | What it covers |
+| --- | --- | --- |
+| [TypeMap (`ToIl2CppClass`)](features/system/TypeMap.md) | `System/TypeMap.hpp` | Map C++ types and custom structs to `Il2CppClass*` |
+| [Sx::ManagedArg](features/system/ManagedArg.md) | `System/ManagedArg.hpp` | C#-style `{ ... }` literals and auto-boxing for calls/dicts |
+| [GcHandle](features/core/GcHandle.md) | `Core/GcHandle.hpp` | `GcRoot`, `GcPinned`, `GcWeakRef`, `GcWriteField` |
+| [Sx::String & SmallCStr](features/system/String.md) | `System/String.hpp` | UTF-16 ↔ UTF-8 strings, zero-alloc compares, stack buffers |
+| [`Sx::Array<T>` & `ByteArray`](features/system/Array.md) | `System/Array.hpp` | Contiguous C# `T[]` arrays and byte buffers |
+| [`Sx::List<T>` & `PinnedListView`](features/system/List.md) | `System/List.hpp` | Dynamic C# `List<T>` with safe pinned iteration |
+| [`Sx::Dictionary<K, V>`](features/system/Dictionary.md) | `System/Dictionary.hpp` | C# `Dictionary<K, V>` with `dict[key]` proxy and `ForEach` |
+| [HashSet, Queue & Stack](features/system/Collections.md) | `System/Collections.hpp` | `HashSet<T>`, `Queue<T>`, and `Stack<T>` across Unity versions |
+| [Sx::Delegate & MulticastDelegate](features/system/Delegate.md) | `System/Delegate.hpp` | Wrap, inspect, combine, and remove C# delegates |
+| [Sx::ManagedCallback & EventSubscription](features/system/ManagedCallback.md) | `System/Delegate.hpp` | Bind C++20 lambdas to C# events and `UnityEvent` (zero JIT) |
+| [Sx::System::Enum](features/system/Enum.md) | `System/Enum.hpp` | Parse and format C# enum names and values |
+| [Nullable, KeyValuePair & Span](features/system/NullableAndSpan.md) | `System/Nullable.hpp` | Layout-safe `Nullable<T>`, `KeyValuePair<K, V>`, `Span<T>` |
+| [Modern .NET & Async Types](features/system/ModernTypes.md) | `System/ModernTypes.hpp` | `DateTime`, `TimeSpan`, `Guid`, `Decimal`, `ValueTuple`, `NativeArray`, `Task`, `AsyncOperation` |
+| [FastStackWalk & StackTrace](features/system/Diagnostics.md) | `System/Diagnostics.hpp` | Zero-alloc managed stack walking and full `StackTrace` capture |
+| [Unity Math Types](features/system/Math.md) | `System/Math.hpp` | `Vector2/3/4`, `Quaternion`, `Color/32`, `Rect`, `Bounds`, `Matrix4x4` |
+
 ---
 
 ## 1. C#-Style Initialization & Raw Managed Pointers
 
 ### `System/TypeMap.hpp` & `System/ManagedArg.hpp`
 
-`TypeMap.hpp` maps C++ types to runtime IL2CPP classes via `Sx::ToIl2CppClass<T>()`. `ManagedArg.hpp` lets you write C#-style `{ ... }` literals for strings, arrays, lists, dictionaries, sets, queues, stacks, and auto-boxed `Sx::Object` values.
+`TypeMap.hpp` maps C++ types to runtime IL2CPP classes via `Sx::ToIl2CppClass<T>()`. `ManagedArg.hpp` lets you write C#-style `{ ... }` literals for strings, arrays, lists, dictionaries, sets, queues, stacks, and auto-boxed `Sx::Object` values. → Full guides: [TypeMap](features/system/TypeMap.md) · [Sx::ManagedArg](features/system/ManagedArg.md)
 
 ```cpp
 Sx::String s = "Hello";                              // Allocates GC-collectible System.String
@@ -61,7 +83,7 @@ Sx::Dictionary<Sx::String, Sx::Array<Sx::byte>> wrapped(rawPtr); // Re-wrap raw 
 
 ## 2. GC Safety, Pinning & Write Barriers (`Core/GcHandle.hpp`)
 
-`GcHandle.hpp` provides RAII garbage-collector handles (`GcRoot`, `GcPinned`, `GcWeakRef`) and the write barrier helper (`GcWriteField`). It is mainly used to stop Unity's Boehm GC from freeing or moving managed objects you store across frames or write into heap fields.
+`GcHandle.hpp` provides RAII garbage-collector handles (`GcRoot`, `GcPinned`, `GcWeakRef`) and the write barrier helper (`GcWriteField`). It is mainly used to stop Unity's Boehm GC from freeing or moving managed objects you store across frames or write into heap fields. → Full guide: [GcHandle](features/core/GcHandle.md)
 
 ```cpp
 static Sx::GcWeakRef<Il2CppObject> g_target;
@@ -92,7 +114,7 @@ void TagIfAlive(Sx::Field tagField) {
 
 ### 3.1 `String` & `SmallCStr<N>` (`System/String.hpp`)
 
-`Sx::String` wraps `Il2CppString*` with UTF-16 ↔ UTF-8 conversion and zero-allocation comparisons. `Sx::System::SmallCStr<N>` is a stack UTF-8 buffer mainly used in hot frame loops and hooks where heap allocations should be avoided.
+`Sx::String` wraps `Il2CppString*` with UTF-16 ↔ UTF-8 conversion and zero-allocation comparisons. `Sx::System::SmallCStr<N>` is a stack UTF-8 buffer mainly used in hot frame loops and hooks where heap allocations should be avoided. → Full guide: [Sx::String & SmallCStr](features/system/String.md)
 
 ```cpp
 void LogIfCamera(Sx::String name) {
@@ -109,7 +131,7 @@ Sx::String interned = Sx::String::Intern("Tag");   // Cached, auto-cleared on Sx
 
 ### 3.2 `Array<T>` & `ByteArray` (`System/Array.hpp`)
 
-`Sx::Array<T>` wraps C# `T[]` (`Sx::ByteArray` is `Array<uint8_t>`). It is mainly used for reading/writing contiguous managed arrays and byte buffers safely across Unity versions.
+`Sx::Array<T>` wraps C# `T[]` (`Sx::ByteArray` is `Array<uint8_t>`). It is mainly used for reading/writing contiguous managed arrays and byte buffers safely across Unity versions. → Full guide: [`Sx::Array<T>` & `ByteArray`](features/system/Array.md)
 
 ```cpp
 Sx::Array<Sx::String> tags = Sx::Array<Sx::String>::New(2);
@@ -123,7 +145,7 @@ std::string text = data.ToString();              // Also: FromBytes(span), FromU
 
 ### 3.3 `List<T>` & `PinnedListView<T>` (`System/List.hpp`)
 
-`Sx::List<T>` wraps `System.Collections.Generic.List<T>` using dynamically probed `_items`/`_size`/`_version` offsets. `Pin()` returns a move-only `PinnedListView<T>` mainly used to iterate safely across heavy work without GC moving the backing array.
+`Sx::List<T>` wraps `System.Collections.Generic.List<T>` using dynamically probed `_items`/`_size`/`_version` offsets. `Pin()` returns a move-only `PinnedListView<T>` mainly used to iterate safely across heavy work without GC moving the backing array. → Full guide: [`Sx::List<T>` & `PinnedListView`](features/system/List.md)
 
 ```cpp
 if (auto pinned = players.Pin()) {               // Pins backing array for this scope
@@ -138,7 +160,7 @@ players.Add(newPlayer);                          // Cached managed List.Add
 
 ### 3.4 `Dictionary<K, V>` (`System/Dictionary.hpp`)
 
-`Sx::Dictionary<K, V>` wraps C# `Dictionary<K, V>` with accurate live counts (`_count - _freeCount`), safe iteration, and `dict[key]` read/write proxy access. It is mainly used to read game lookup tables and build key-value payloads.
+`Sx::Dictionary<K, V>` wraps C# `Dictionary<K, V>` with accurate live counts (`_count - _freeCount`), safe iteration, and `dict[key]` read/write proxy access. It is mainly used to read game lookup tables and build key-value payloads. → Full guide: [`Sx::Dictionary<K, V>`](features/system/Dictionary.md)
 
 ```cpp
 Sx::Dictionary<Sx::String, int32_t> scores = { { "Alice", 10 }, { "Bob", 20 } };
@@ -152,7 +174,7 @@ scores.ForEach([](Sx::String k, int32_t v) { return v < 100; }); // false stops 
 
 ### 3.5 `HashSet<T>`, `Queue<T>` & `Stack<T>` (`System/Collections.hpp`)
 
-`Collections.hpp` wraps `HashSet<T>`, `Queue<T>`, and `Stack<T>` across all Unity 2018–Unity 6+ assemblies with `{ ... }` initialization and full `TypeMap` / `ManagedArg` nesting support.
+`Collections.hpp` wraps `HashSet<T>`, `Queue<T>`, and `Stack<T>` across all Unity 2018–Unity 6+ assemblies with `{ ... }` initialization and full `TypeMap` / `ManagedArg` nesting support. → Full guide: [HashSet, Queue & Stack](features/system/Collections.md)
 
 ```cpp
 Sx::HashSet<Sx::String> seen = { "spawn", "boss" };
@@ -169,7 +191,7 @@ Sx::Stack<int32_t> st = { 9 };   int32_t top   = 0; (void)st.TryPop(top);
 
 ## 4. Delegates, Callbacks & Events (`System/Delegate.hpp`)
 
-`Delegate.hpp` wraps `System.Delegate` and `System.MulticastDelegate`, and provides `Sx::ManagedCallback` and `Sx::EventSubscription`. They are mainly used to bind capturing C++20 lambdas to C# events, `Action`/`Func`, and Unity UI `UnityEvent`s with **zero runtime JIT** (100% iOS W^X and `arm64e` PAC safe).
+`Delegate.hpp` wraps `System.Delegate` and `System.MulticastDelegate`, and provides `Sx::ManagedCallback` and `Sx::EventSubscription`. They are mainly used to bind capturing C++20 lambdas to C# events, `Action`/`Func`, and Unity UI `UnityEvent`s with **zero runtime JIT** (100% iOS W^X and `arm64e` PAC safe). → Full guides: [Sx::Delegate & MulticastDelegate](features/system/Delegate.md) · [Sx::ManagedCallback & EventSubscription](features/system/ManagedCallback.md)
 
 ```cpp
 int hits = 0;
@@ -196,7 +218,7 @@ auto uiSub = Sx::EventSubscription::SubscribeUnityEvent(buttonOnClick, std::move
 
 ### 5.1 `Enum` (`System/Enum.hpp`) & `Nullable` / `Span` (`System/Nullable.hpp`)
 
-`Enum.hpp` converts between C# enum constant names and `int64_t` values. `Nullable.hpp` provides layout-safe `Nullable<T>` (`NullableLayout`, `NullableView`), `KeyValuePair<K, V>`, `Span<T>`, and `ReadOnlySpan<T>` — handling Mono (`{value, hasValue}`) vs. CoreFX/Unity 6 (`{hasValue, value}`) automatically.
+`Enum.hpp` converts between C# enum constant names and `int64_t` values. `Nullable.hpp` provides layout-safe `Nullable<T>` (`NullableLayout`, `NullableView`), `KeyValuePair<K, V>`, `Span<T>`, and `ReadOnlySpan<T>` — handling Mono (`{value, hasValue}`) vs. CoreFX/Unity 6 (`{hasValue, value}`) automatically. → Full guides: [Sx::System::Enum](features/system/Enum.md) · [Nullable, KeyValuePair & Span](features/system/NullableAndSpan.md)
 
 ```cpp
 int64_t val = 0;
@@ -210,7 +232,7 @@ float cd = optCd.ValueOr(0.0f); // Or Nullable<float>::ReadFrom(ptr) / WriteTo(p
 
 ### 5.2 Modern .NET & Async Types (`System/ModernTypes.hpp`)
 
-`ModernTypes.hpp` provides exact-ABI C++ structs for `TimeSpan`, `DateTime` (`DateTimeKind`), `Guid`, `Decimal`, `ValueTuple<Ts...>` (structured bindings!), and `NativeArray<T>`, plus handles for `AsyncOperation` and `Task<T>` (both support `co_await` when `SX_ENABLE_COROUTINES == 1`, [UnityHelpers.md](UnityHelpers.md)).
+`ModernTypes.hpp` provides exact-ABI C++ structs for `TimeSpan`, `DateTime` (`DateTimeKind`), `Guid`, `Decimal`, `ValueTuple<Ts...>` (structured bindings!), and `NativeArray<T>`, plus handles for `AsyncOperation` and `Task<T>` (both support `co_await` when `SX_ENABLE_COROUTINES == 1`, [UnityHelpers.md](UnityHelpers.md)). → Full guide: [Modern .NET & Async Types](features/system/ModernTypes.md)
 
 ```cpp
 auto [id, rate, uuid] = dropTuple; // Sx::ValueTuple<int32_t, float, Sx::Guid>
@@ -227,7 +249,7 @@ if (authTask.TryGetResult(token)) {              // Non-blocking — never deadl
 
 ### 5.3 Managed Stack Walking (`System/Diagnostics.hpp`)
 
-`Diagnostics.hpp` inspects the current managed call stack. `FastStackWalk` does a zero-allocation native walk (safe inside hot hooks), while `StackTrace::Capture()` captures full `StackFrameInfo` including file and line info when available.
+`Diagnostics.hpp` inspects the current managed call stack. `FastStackWalk` does a zero-allocation native walk (safe inside hot hooks), while `StackTrace::Capture()` captures full `StackFrameInfo` including file and line info when available. → Full guide: [FastStackWalk & StackTrace](features/system/Diagnostics.md)
 
 ```cpp
 Sx::System::FastStackWalk::Walk([](Sx::Method m) {
@@ -240,7 +262,7 @@ auto frames = Sx::System::StackTrace::Capture(/*needFileInfo=*/true);
 
 ### 5.4 Unity Math Suite (`System/Math.hpp`)
 
-`Math.hpp` defines all 9 exact-ABI Unity math structs in `Sx::System`: `Vector2` (8B), `Vector3` (12B), `Vector4` (16B), `Quaternion` (16B), `Color` (16B), `Color32` (4B), `Rect` (16B), `Bounds` (24B), and column-major `Matrix4x4` (64B). They are mainly used for positions, rotations, colors, and `WorldToScreen` math.
+`Math.hpp` defines all 9 exact-ABI Unity math structs in `Sx::System`: `Vector2` (8B), `Vector3` (12B), `Vector4` (16B), `Quaternion` (16B), `Color` (16B), `Color32` (4B), `Rect` (16B), `Bounds` (24B), and column-major `Matrix4x4` (64B). They are mainly used for positions, rotations, colors, and `WorldToScreen` math. → Full guide: [Unity Math Types](features/system/Math.md)
 
 ```cpp
 using namespace Sx::System;
