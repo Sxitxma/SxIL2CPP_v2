@@ -56,6 +56,11 @@ Every AI session that modifies code, build scripts, or architecture **MUST** upd
 4. **`.ai/GOTCHAS.md`** — Record every subtle Unity version quirk, IL2CPP ABI trap, platform restriction (e.g., iOS 6-hook hardware breakpoint limit), or compiler edge case discovered.
 5. **`docs/`** — Keep user-facing documentation and examples synchronized with any public API changes.
 
+### Documentation Audience Boundary (Human vs. AI)
+
+- **`obsidian_vault/` is strictly for AI agents.** It holds the deep internal reference, full header/implementation graph, and edge-case catalog. AI sessions may read and update `obsidian_vault/` as an internal knowledge base, but it is **not** meant for human users.
+- **`README.md` and `docs/` are strictly for human users.** Keep them standalone, concise, written in plain everyday English, and example-first. **NEVER link or point `README.md` or any file under `docs/` to `obsidian_vault/`.**
+
 ---
 
 ## 5. Security & Hygiene

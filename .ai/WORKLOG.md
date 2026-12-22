@@ -156,3 +156,18 @@
   - Automated docs & setup verification → exit `0` (**0 errors, 0 warnings**): `15/15` public Markdown files (`README.md` + `10` `docs/*.md` + `4` `docs/setup/*.md`), `1,136` relative Markdown links (`0` broken, `0` case mismatches, `0` raw-space URLs, `0` broken anchors, `0` leaked wikilinks, `0` gitignored); `227` `Sx::*` chains in `docs/setup/*.md` (`1,323` across all `15` docs) verified against `86` public headers (`0` unknown identifiers, `0` unknown `SX_*` macros, `0` hallucinated APIs); `526` repo text files scanned excl. `.git/` (`0` hardcoded local paths/secrets, `0` stray scripts); `0` C++ source/header/build files modified.
   - Automated Obsidian vault verification → exit `0` (**0 errors, 0 warnings**): `105/105` Obsidian vault files (`100` `.md`, `1` `.canvas`, `4` `.obsidian/*.json`), `100/100` canvas coverage, `2,144` wikilinks (`0` broken, `0` orphans), `87/87` header/CLI coverage across vault, `docs/`, and `docs/APIReference.md`.
 - **Open issues:** No C++ code or build definitions were changed; prior MSBuild/CMake/CTest verification remains valid.
+
+---
+
+### 2026-12-22 — Standalone Concise Human Documentation & AI-Only Vault Boundary
+- **When:** 2026-12-22
+- **Request:** Decouple all user-facing documentation (`README.md`, `docs/*.md`, `docs/setup/*.md`) from `obsidian_vault/` (keeping `obsidian_vault/` strictly as a deep AI-only knowledge base), and rewrite all human docs to be concise, easy to read in plain English, leading each feature with what it is and what it is mainly used for, backed by many short copy-paste examples while still covering 100% of features.
+- **Why:** Human developers need fast, scannable, example-first standalone documentation with only the essential must-know details, while AI agents benefit separately from the deep cross-linked `obsidian_vault/` reference without cluttering human navigation.
+- **What:**
+  - Rewrote all 15 human documentation files (`README.md`, `docs/APIReference.md`, all 9 `docs/*.md` guides, and all 4 `docs/setup/*.md` guides), reducing total length from `7,616` lines to `3,534` lines (`-54%`) while removing all `484` `obsidian_vault/` links (`0` remaining) and providing `131` short code blocks (`85` C++20 snippets + `46` CLI/build snippets).
+  - Preserved line 1 of `README.md` (`# SxIL2CPP_v2 (vibecoded)`) and kept `obsidian_vault/` (`105` files) completely intact on disk.
+  - Updated `AI_GUIDELINES.md` to explicitly document the boundary: `obsidian_vault/` is strictly for AI agents, whereas `README.md` and `docs/` are standalone concise human documentation that must never link to `obsidian_vault/`.
+- **How:** Rewrote each guide in plain developer English using a uniform pattern (what the feature is & main use -> short example -> compact API table & must-know rules), cross-linking strictly inside `docs/` and verifying every C++ symbol, macro, and CLI flag against the 89 source headers and `tools/sx_cli.py`.
+- **Verification:**
+  - Automated human-documentation verification -> exit code `0` (**0 errors, 0 warnings**): `0` `obsidian` hits across all 15 human docs, `obsidian_vault/` untouched (`105/105` files, `0` git diffs), `87/87` component coverage (`77` `.hpp` + `9` root `*.h` + `tools/sx_cli.py`) in both `docs/APIReference.md` and the 9 `docs/*.md` guides, `659` `Sx::*` chains / `312` `Type::Member` pairs / `288` `SX_*` macros verified against headers, `0` broken relative links/anchors, `0` privacy/secret hits, `0` C++/build files modified.
+- **Open issues:** No C++ code or build files were changed; prior MSBuild/CMake/CTest verification remains valid.
