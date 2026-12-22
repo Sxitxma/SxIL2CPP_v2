@@ -1,4 +1,4 @@
-# SxIL2CPP_v2
+# SxIL2CPP_v2 (vibecoded)
 
 A modern, cross-platform **C++20 IL2CPP runtime toolkit** engineered for Unity IL2CPP games (Unity 2018 through Unity 6 / 6000+) — including heavily obfuscated (BeeByte / non-ASCII / stripped-export) builds.
 
