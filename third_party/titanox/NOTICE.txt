@@ -1,0 +1,32 @@
+Titanox ARM64 Hardware-Breakpoint & NX Page-Fault Hooking Engine — Attribution Notice
+====================================================================================
+
+This directory (`third_party/titanox/`) contains a standalone C/C++ hooking backend
+for non-jailbroken iOS (`arm64` / `arm64e`), based on the upstream Titanox ARM64
+breakpoint hooking engine with extensions, audit fixes, and optimizations for
+`SxIL2CPP_v2`.
+
+Verified Upstream Attribution (from source headers):
+  - Original ARM64 hardware-breakpoint hooking engine:
+    Saagar Jha / Euclid Jan G. / Titanox
+    (see `include/hook.h` and `src/hook.c`)
+  - Mach exception server stubs (`src/mach_excServer.c`, `src/mach_excServer.h`):
+    MIG-generated from Apple Darwin `bootstrap_cmds` (`bootstrap_cmds-129`,
+    module `mach_exc`)
+
+SxIL2CPP_v2 Modifications & Extensions:
+  - Author: Sxitxma (2026)
+  - Scope:
+    * Unified public C/C++ wrapper (`include/titanox_hook.h`)
+    * Per-thread single-step original-call pass-through (`include/titanox_orig.h`,
+      nested `arm_stack`, `titanox::OrigFn`)
+    * 12 audited reliability/security bugfixes and 5 hot-path optimizations
+      documented in `third_party/titanox/CHANGES.md`
+
+Licensing Note:
+  - No standalone upstream LICENSE file was bundled with the original Titanox
+    sources integrated here. `SxIL2CPP_v2`'s own modifications and integration
+    wrappers are provided under the repository's MIT License (`../../LICENSE`).
+  - Downstream users who redistribute `third_party/titanox/` separately or rely
+    on its upstream components should independently verify upstream Titanox and
+    Apple Darwin `bootstrap_cmds` terms.

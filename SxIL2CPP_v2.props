@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ImportGroup Label="PropertySheets" />
+  <PropertyGroup Label="UserMacros">
+    <SxIL2CPPDir>$(MSBuildThisFileDirectory)</SxIL2CPPDir>
+  </PropertyGroup>
+  <PropertyGroup>
+    <_PropertySheetDisplayName>SxIL2CPP_v2 Consumer Configuration</_PropertySheetDisplayName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(MSBuildThisFileDirectory)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <BuildMacro Include="SxIL2CPPDir">
+      <Value>$(SxIL2CPPDir)</Value>
+    </BuildMacro>
+  </ItemGroup>
+</Project>

@@ -1,0 +1,1284 @@
+{
+  "nodes": [
+    {
+      "id": "9724f0db9de1506f",
+      "type": "group",
+      "x": 0,
+      "y": 0,
+      "width": 540,
+      "height": 340,
+      "color": "5",
+      "label": "00 — Home & Architecture Overview"
+    },
+    {
+      "id": "8d8d879344212398",
+      "type": "file",
+      "file": "00 - Home.md",
+      "x": 36,
+      "y": 64,
+      "width": 468,
+      "height": 112,
+      "color": "5"
+    },
+    {
+      "id": "31fc86e33d939958",
+      "type": "text",
+      "text": "### SxIL2CPP_v2 Architecture\n- **77 headers + 8 umbrellas** (C++20, zero `-I`)\n- **4 Platforms:** Win (x64/x86), Linux, Android, iOS\n- **Zero-HW-Slot-First:** VTable/ICall/Page before 6-slot Titanox\n- **Opt-In Policy:** Heavy tooling defaults `SX_ENABLE_*=0`",
+      "x": 36,
+      "y": 196,
+      "width": 468,
+      "height": 112
+    },
+    {
+      "id": "cd698f744a3a19d2",
+      "type": "group",
+      "x": 600,
+      "y": 0,
+      "width": 1800,
+      "height": 340,
+      "color": "6",
+      "label": "01 — Foundational Concepts"
+    },
+    {
+      "id": "63a7e4abd69566c8",
+      "type": "file",
+      "file": "01 - Concepts/ManagedHandle & GC Safety.md",
+      "x": 636,
+      "y": 64,
+      "width": 417,
+      "height": 112
+    },
+    {
+      "id": "e1a9b18f0e0031e9",
+      "type": "file",
+      "file": "01 - Concepts/C-Sharp Style Ergonomics.md",
+      "x": 1073,
+      "y": 64,
+      "width": 417,
+      "height": 112
+    },
+    {
+      "id": "5c99e25c61b19795",
+      "type": "file",
+      "file": "01 - Concepts/Obfuscation & Pattern Matching.md",
+      "x": 1510,
+      "y": 64,
+      "width": 417,
+      "height": 112
+    },
+    {
+      "id": "f72662373e882cb6",
+      "type": "file",
+      "file": "01 - Concepts/Cross-Platform Architecture.md",
+      "x": 1947,
+      "y": 64,
+      "width": 417,
+      "height": 112
+    },
+    {
+      "id": "57ab0d8c59301b99",
+      "type": "file",
+      "file": "01 - Concepts/Non-JB iOS 6-Hook Budget Strategy.md",
+      "x": 636,
+      "y": 196,
+      "width": 417,
+      "height": 112
+    },
+    {
+      "id": "d404647519888a2b",
+      "type": "file",
+      "file": "01 - Concepts/Threading & Main-Thread Dispatch.md",
+      "x": 1073,
+      "y": 196,
+      "width": 417,
+      "height": 112
+    },
+    {
+      "id": "51109ff9a0941100",
+      "type": "file",
+      "file": "01 - Concepts/Compile-Time & Opt-In Policy.md",
+      "x": 1510,
+      "y": 196,
+      "width": 417,
+      "height": 112
+    },
+    {
+      "id": "88827d40e4506132",
+      "type": "text",
+      "text": "### Core Engineering Guarantees\n- `sizeof(Handle) == sizeof(void*)` + EBO `ManagedHandleTag`\n- Lock-free hot paths & LIFO `CacheRegistry` shutdown\n- Unified `Sx::String` / `Dictionary` / `List` C# ergonomics",
+      "x": 1947,
+      "y": 196,
+      "width": 417,
+      "height": 112,
+      "color": "6"
+    },
+    {
+      "id": "ffb1c8ecb7836542",
+      "type": "group",
+      "x": 0,
+      "y": 440,
+      "width": 2400,
+      "height": 480,
+      "color": "4",
+      "label": "02 — Platform & Core  (core.h  |  SxIL2CPP::Core)"
+    },
+    {
+      "id": "0e41d9ef5cef69cd",
+      "type": "file",
+      "file": "02 - Platform & Core/_Platform & Core MOC.md",
+      "x": 36,
+      "y": 504,
+      "width": 273,
+      "height": 114,
+      "color": "4"
+    },
+    {
+      "id": "d372ecc24eff2309",
+      "type": "file",
+      "file": "02 - Platform & Core/Config & Umbrellas.md",
+      "x": 329,
+      "y": 504,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "bf08ca2c1f38a63b",
+      "type": "file",
+      "file": "02 - Platform & Core/Platform & ABI.md",
+      "x": 622,
+      "y": 504,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "56aced3464c742ce",
+      "type": "file",
+      "file": "02 - Platform & Core/DynLib.md",
+      "x": 915,
+      "y": 504,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "8e750208ed6e6328",
+      "type": "file",
+      "file": "02 - Platform & Core/SafeMem.md",
+      "x": 1208,
+      "y": 504,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "46900e9b8c61b6df",
+      "type": "file",
+      "file": "02 - Platform & Core/Paths.md",
+      "x": 1501,
+      "y": 504,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "433886d3e837c5ad",
+      "type": "file",
+      "file": "02 - Platform & Core/ModuleWatcher.md",
+      "x": 1794,
+      "y": 504,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "8eed351b7c03b069",
+      "type": "file",
+      "file": "02 - Platform & Core/Env.md",
+      "x": 2087,
+      "y": 504,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "e0bb3fedf160f798",
+      "type": "file",
+      "file": "02 - Platform & Core/Types & Handles.md",
+      "x": 36,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "cbd16bc671490db3",
+      "type": "file",
+      "file": "02 - Platform & Core/Exports.md",
+      "x": 329,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "45aaccbd15bb865f",
+      "type": "file",
+      "file": "02 - Platform & Core/Initializer.md",
+      "x": 622,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "c02da4a70d6cb31d",
+      "type": "file",
+      "file": "02 - Platform & Core/RuntimeLayout.md",
+      "x": 915,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "8cb797c2ce7b61d5",
+      "type": "file",
+      "file": "02 - Platform & Core/CacheRegistry.md",
+      "x": 1208,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "b08e60d215afd7b1",
+      "type": "file",
+      "file": "02 - Platform & Core/ThreadGuard.md",
+      "x": 1501,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "fee4a9fc91348a52",
+      "type": "file",
+      "file": "02 - Platform & Core/GcHandle & WriteBarrier.md",
+      "x": 1794,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "6d2104c27b55d1bb",
+      "type": "file",
+      "file": "02 - Platform & Core/Marshal.md",
+      "x": 2087,
+      "y": 638,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "1b1c16694e6ae675",
+      "type": "file",
+      "file": "02 - Platform & Core/Bindings & BindingSet.md",
+      "x": 36,
+      "y": 772,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "cddd26afaf4bae83",
+      "type": "file",
+      "file": "02 - Platform & Core/ICall.md",
+      "x": 329,
+      "y": 772,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "eb2c6031c3c5680a",
+      "type": "file",
+      "file": "02 - Platform & Core/Log.md",
+      "x": 622,
+      "y": 772,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "007730851ffdc5ef",
+      "type": "file",
+      "file": "02 - Platform & Core/Result & Error.md",
+      "x": 915,
+      "y": 772,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "a1b012d5d0446d3b",
+      "type": "file",
+      "file": "02 - Platform & Core/DebugChecks.md",
+      "x": 1208,
+      "y": 772,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "4cee57ca0e2df529",
+      "type": "file",
+      "file": "02 - Platform & Core/UnityDispatcher.md",
+      "x": 1501,
+      "y": 772,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "5c84d14a93c2ebfa",
+      "type": "file",
+      "file": "02 - Platform & Core/Profile.md",
+      "x": 1794,
+      "y": 772,
+      "width": 273,
+      "height": 114
+    },
+    {
+      "id": "8aa9331bfa62c8b5",
+      "type": "text",
+      "text": "### Modular CMake Targets\n- `SxIL2CPP::Core` (Platform+Core+API+System+Unity+Patch)\n- `SxIL2CPP::Hooks` (MinHook / Dobby / Titanox)\n- `SxIL2CPP::Inspector` & standalone `SxIL2CPP::Dumper`",
+      "x": 2087,
+      "y": 772,
+      "width": 273,
+      "height": 114,
+      "color": "4"
+    },
+    {
+      "id": "8caa96423d953925",
+      "type": "group",
+      "x": 0,
+      "y": 1020,
+      "width": 1170,
+      "height": 600,
+      "color": "5",
+      "label": "03 — API & Reflection  (api.h  |  namespace Sx)"
+    },
+    {
+      "id": "97699d4e9322880b",
+      "type": "file",
+      "file": "03 - API & Reflection/_API & Reflection MOC.md",
+      "x": 36,
+      "y": 1084,
+      "width": 259,
+      "height": 111,
+      "color": "5"
+    },
+    {
+      "id": "d7e4bcf0aefd51d2",
+      "type": "file",
+      "file": "03 - API & Reflection/Domain.md",
+      "x": 315,
+      "y": 1084,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "8de67b67896c375c",
+      "type": "file",
+      "file": "03 - API & Reflection/Assembly.md",
+      "x": 594,
+      "y": 1084,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "d7204528bfdb0aa4",
+      "type": "file",
+      "file": "03 - API & Reflection/Image.md",
+      "x": 873,
+      "y": 1084,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "738a960a72087e34",
+      "type": "file",
+      "file": "03 - API & Reflection/Class.md",
+      "x": 36,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "288215734b151472",
+      "type": "file",
+      "file": "03 - API & Reflection/Type.md",
+      "x": 315,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "b3c0b50bb4dd511e",
+      "type": "file",
+      "file": "03 - API & Reflection/Field.md",
+      "x": 594,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "e0aef2a44b95ff5e",
+      "type": "file",
+      "file": "03 - API & Reflection/Method.md",
+      "x": 873,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "779f12392cc57892",
+      "type": "file",
+      "file": "03 - API & Reflection/Property.md",
+      "x": 36,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "5c7ae70b671597b4",
+      "type": "file",
+      "file": "03 - API & Reflection/Event.md",
+      "x": 315,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "1818af03414497ee",
+      "type": "file",
+      "file": "03 - API & Reflection/Object.md",
+      "x": 594,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "4f9eb41f691ca2f8",
+      "type": "file",
+      "file": "03 - API & Reflection/Exception.md",
+      "x": 873,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "13355c3d58131835",
+      "type": "file",
+      "file": "03 - API & Reflection/Query v2.md",
+      "x": 36,
+      "y": 1477,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "8d764c16006292f1",
+      "type": "file",
+      "file": "03 - API & Reflection/MetadataIndex.md",
+      "x": 315,
+      "y": 1477,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "9b654f02b3229425",
+      "type": "file",
+      "file": "03 - API & Reflection/NameClassifier.md",
+      "x": 594,
+      "y": 1477,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "7a2b35f8791b4ce2",
+      "type": "file",
+      "file": "03 - API & Reflection/Mirror.md",
+      "x": 873,
+      "y": 1477,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "cd59b60c06f95243",
+      "type": "group",
+      "x": 1230,
+      "y": 1020,
+      "width": 1170,
+      "height": 600,
+      "color": "3",
+      "label": "04 — System Types  (system.h  |  Sx::System & Sx::*)"
+    },
+    {
+      "id": "d013feb48780736a",
+      "type": "file",
+      "file": "04 - System Types/_System Types MOC.md",
+      "x": 1266,
+      "y": 1084,
+      "width": 259,
+      "height": 111,
+      "color": "3"
+    },
+    {
+      "id": "67467ef7a8cc448c",
+      "type": "file",
+      "file": "04 - System Types/TypeMap.md",
+      "x": 1545,
+      "y": 1084,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "df7e49413c277298",
+      "type": "file",
+      "file": "04 - System Types/ManagedArg.md",
+      "x": 1824,
+      "y": 1084,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "886759ca9a7b23be",
+      "type": "file",
+      "file": "04 - System Types/String & SmallCStr.md",
+      "x": 2103,
+      "y": 1084,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "abf368b65cbe334c",
+      "type": "file",
+      "file": "04 - System Types/Array & ByteArray.md",
+      "x": 1266,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "f266afafdd3f2849",
+      "type": "file",
+      "file": "04 - System Types/List.md",
+      "x": 1545,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "61a802c2fe1fbb00",
+      "type": "file",
+      "file": "04 - System Types/Dictionary.md",
+      "x": 1824,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "82719e905167b277",
+      "type": "file",
+      "file": "04 - System Types/HashSet Queue Stack.md",
+      "x": 2103,
+      "y": 1215,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "1d1389045c4bc17e",
+      "type": "file",
+      "file": "04 - System Types/Delegate & MulticastDelegate.md",
+      "x": 1266,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "fca2a40d7d8d8160",
+      "type": "file",
+      "file": "04 - System Types/Action Func & ManagedCallback.md",
+      "x": 1545,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "3a707a5b3ffa1637",
+      "type": "file",
+      "file": "04 - System Types/Enum.md",
+      "x": 1824,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "d88591af3bb27986",
+      "type": "file",
+      "file": "04 - System Types/Nullable & Span.md",
+      "x": 2103,
+      "y": 1346,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "9197a701fe8229b4",
+      "type": "file",
+      "file": "04 - System Types/ModernTypes.md",
+      "x": 1266,
+      "y": 1477,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "fea6e0d7bd26f1f5",
+      "type": "file",
+      "file": "04 - System Types/Diagnostics & StackWalk.md",
+      "x": 1545,
+      "y": 1477,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "873e1a20f941cabb",
+      "type": "file",
+      "file": "04 - System Types/Math Suite.md",
+      "x": 1824,
+      "y": 1477,
+      "width": 259,
+      "height": 111
+    },
+    {
+      "id": "9e8528ae5a97f81f",
+      "type": "text",
+      "text": "### C#-Style Ergonomics\n`Sx::String s = \"Hello\";`\n`Sx::Dictionary<Sx::String, Sx::Array<Sx::byte>>`\nZero-JIT `ManagedCallback` closures",
+      "x": 2103,
+      "y": 1477,
+      "width": 259,
+      "height": 111,
+      "color": "3"
+    },
+    {
+      "id": "c0453ffb8089ebbd",
+      "type": "group",
+      "x": 0,
+      "y": 1720,
+      "width": 1320,
+      "height": 360,
+      "color": "2",
+      "label": "05 — Unity Engine  (unity.h  |  Sx::Unity)"
+    },
+    {
+      "id": "4a02227230d90865",
+      "type": "file",
+      "file": "05 - Unity Engine/_Unity Engine MOC.md",
+      "x": 36,
+      "y": 1784,
+      "width": 233,
+      "height": 122,
+      "color": "2"
+    },
+    {
+      "id": "0a02899f8a1ffd45",
+      "type": "file",
+      "file": "05 - Unity Engine/UnityObject & UnityObjectPtr.md",
+      "x": 289,
+      "y": 1784,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "6c88076508ca1d88",
+      "type": "file",
+      "file": "05 - Unity Engine/Engine Facades.md",
+      "x": 542,
+      "y": 1784,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "c9c02f731dd47280",
+      "type": "file",
+      "file": "05 - Unity Engine/Lifecycle.md",
+      "x": 795,
+      "y": 1784,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "03d8d6682eaad0d9",
+      "type": "file",
+      "file": "05 - Unity Engine/TripleSnapshot & ObjectCache.md",
+      "x": 1048,
+      "y": 1784,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "6683d58b705c1682",
+      "type": "file",
+      "file": "05 - Unity Engine/Screen & CameraProjection.md",
+      "x": 36,
+      "y": 1926,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "3b8882f4df6d70e6",
+      "type": "file",
+      "file": "05 - Unity Engine/Coroutines.md",
+      "x": 289,
+      "y": 1926,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "eede9281080be314",
+      "type": "file",
+      "file": "05 - Unity Engine/Physics.md",
+      "x": 542,
+      "y": 1926,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "1c272fce4940964f",
+      "type": "file",
+      "file": "05 - Unity Engine/Rendering & Shaders.md",
+      "x": 795,
+      "y": 1926,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "8580d87f62dceeba",
+      "type": "file",
+      "file": "05 - Unity Engine/Unity Services.md",
+      "x": 1048,
+      "y": 1926,
+      "width": 233,
+      "height": 122
+    },
+    {
+      "id": "abd791dbfdf6fc92",
+      "type": "group",
+      "x": 1380,
+      "y": 1720,
+      "width": 1020,
+      "height": 360,
+      "color": "1",
+      "label": "06 — Hooking & Memory  (hooks.h  |  Sx::Hook & Sx::Memory)"
+    },
+    {
+      "id": "153209bf1aeddf42",
+      "type": "file",
+      "file": "06 - Hooking & Memory/_Hooking & Memory MOC.md",
+      "x": 1416,
+      "y": 1784,
+      "width": 222,
+      "height": 122,
+      "color": "1"
+    },
+    {
+      "id": "7fb63eddf914b90e",
+      "type": "file",
+      "file": "06 - Hooking & Memory/Hook & ScopedHook.md",
+      "x": 1658,
+      "y": 1784,
+      "width": 222,
+      "height": 122
+    },
+    {
+      "id": "f809f9669179753d",
+      "type": "file",
+      "file": "06 - Hooking & Memory/VTableHook.md",
+      "x": 1900,
+      "y": 1784,
+      "width": 222,
+      "height": 122
+    },
+    {
+      "id": "5fd6ff86fca5d7f1",
+      "type": "file",
+      "file": "06 - Hooking & Memory/Quiescence.md",
+      "x": 2142,
+      "y": 1784,
+      "width": 222,
+      "height": 122
+    },
+    {
+      "id": "40254a83ddf591e6",
+      "type": "file",
+      "file": "06 - Hooking & Memory/HookHub.md",
+      "x": 1416,
+      "y": 1926,
+      "width": 222,
+      "height": 122
+    },
+    {
+      "id": "2dd228dc1ef3db44",
+      "type": "file",
+      "file": "06 - Hooking & Memory/SmartRouter & ICallHook.md",
+      "x": 1658,
+      "y": 1926,
+      "width": 222,
+      "height": 122
+    },
+    {
+      "id": "4a8d0693e96ebb9b",
+      "type": "file",
+      "file": "06 - Hooking & Memory/Memory Patch.md",
+      "x": 1900,
+      "y": 1926,
+      "width": 222,
+      "height": 122
+    },
+    {
+      "id": "5f4c6b9e63b56b68",
+      "type": "file",
+      "file": "06 - Hooking & Memory/Titanox Non-JB iOS.md",
+      "x": 2142,
+      "y": 1926,
+      "width": 222,
+      "height": 122
+    },
+    {
+      "id": "8659878f6d44bf47",
+      "type": "group",
+      "x": 0,
+      "y": 2180,
+      "width": 1320,
+      "height": 480,
+      "color": "6",
+      "label": "07a — Dumpers, Inspector, DevBridge & Diagnostics  (dumper.h / inspector.h / opt-in)"
+    },
+    {
+      "id": "f0f316ff41cf5804",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/_Dumpers & Tooling MOC.md",
+      "x": 36,
+      "y": 2244,
+      "width": 402,
+      "height": 114,
+      "color": "6"
+    },
+    {
+      "id": "95c3eba2526fe8de",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Dumper Pipeline.md",
+      "x": 458,
+      "y": 2244,
+      "width": 402,
+      "height": 114,
+      "color": "4"
+    },
+    {
+      "id": "a8cb2d517d288377",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Offline CLI (sx_cli).md",
+      "x": 880,
+      "y": 2244,
+      "width": 402,
+      "height": 114
+    },
+    {
+      "id": "1abfb010a5391661",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/ObjectInspector.md",
+      "x": 36,
+      "y": 2378,
+      "width": 402,
+      "height": 114
+    },
+    {
+      "id": "dde1bd6e4f03f5b9",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/ObjectScanner.md",
+      "x": 458,
+      "y": 2378,
+      "width": 402,
+      "height": 114
+    },
+    {
+      "id": "fc724798d237beb4",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/DevBridge.md",
+      "x": 880,
+      "y": 2378,
+      "width": 402,
+      "height": 114
+    },
+    {
+      "id": "b2c44932650dc1a6",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/CrashGuard.md",
+      "x": 36,
+      "y": 2512,
+      "width": 402,
+      "height": 114
+    },
+    {
+      "id": "4400d77ff1acdd88",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Tracer & Perfetto.md",
+      "x": 458,
+      "y": 2512,
+      "width": 402,
+      "height": 114
+    },
+    {
+      "id": "21320bb5b2730eb4",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Watch & FieldWatcher.md",
+      "x": 880,
+      "y": 2512,
+      "width": 402,
+      "height": 114
+    },
+    {
+      "id": "bdd16bfe447f6c57",
+      "type": "group",
+      "x": 1380,
+      "y": 2180,
+      "width": 1020,
+      "height": 480,
+      "color": "1",
+      "label": "07b — Opt-In Binary Analysis  (SX_ENABLE_BINARY_ANALYSIS=1  |  Sx::Binary)"
+    },
+    {
+      "id": "8a5c3e18f444a2f3",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Binary ImageView & FunctionIndex.md",
+      "x": 1416,
+      "y": 2244,
+      "width": 464,
+      "height": 114
+    },
+    {
+      "id": "57b307d28c1f1056",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Binary Pattern & Arm64Pattern.md",
+      "x": 1900,
+      "y": 2244,
+      "width": 464,
+      "height": 114
+    },
+    {
+      "id": "68ab6afa3befef3b",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Binary XRefEngine.md",
+      "x": 1416,
+      "y": 2378,
+      "width": 464,
+      "height": 114
+    },
+    {
+      "id": "2c926e33bff48985",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Binary GlobalMetadata.md",
+      "x": 1900,
+      "y": 2378,
+      "width": 464,
+      "height": 114
+    },
+    {
+      "id": "be1ec796aedf9de6",
+      "type": "file",
+      "file": "07 - Dumpers Binary & Tooling/Binary ExportRecovery.md",
+      "x": 1416,
+      "y": 2512,
+      "width": 464,
+      "height": 114
+    },
+    {
+      "id": "6da4e734b31cb11c",
+      "type": "text",
+      "text": "### Zero-Capstone Binary Suite\n- Defaults `SX_ENABLE_BINARY_ANALYSIS=0` (inline stubs)\n- XOM-safe via `SafeMem::ReadNoFault`\n- Feeds `ExportResolver` into `Sx::Init()`\n- Resolves `Watch::WriteHit::faultingPc` -> `Sx::Method`",
+      "x": 1900,
+      "y": 2512,
+      "width": 464,
+      "height": 114,
+      "color": "1"
+    },
+    {
+      "id": "bda6bfff24103dce",
+      "type": "group",
+      "x": 0,
+      "y": 2760,
+      "width": 2400,
+      "height": 340,
+      "color": "5",
+      "label": "08 — Real-World Production Recipes"
+    },
+    {
+      "id": "34b44d73b22473fd",
+      "type": "file",
+      "file": "08 - Real-World Recipes/_Recipes MOC.md",
+      "x": 36,
+      "y": 2824,
+      "width": 762,
+      "height": 112,
+      "color": "5"
+    },
+    {
+      "id": "65e37d6bc0133f3a",
+      "type": "file",
+      "file": "08 - Real-World Recipes/Recipe - ESP & Aimbot Snapshot Pipeline.md",
+      "x": 818,
+      "y": 2824,
+      "width": 762,
+      "height": 112
+    },
+    {
+      "id": "063055585cd9d321",
+      "type": "file",
+      "file": "08 - Real-World Recipes/Recipe - Surviving BeeByte Obfuscation & Game Updates.md",
+      "x": 1600,
+      "y": 2824,
+      "width": 762,
+      "height": 112
+    },
+    {
+      "id": "752db77424360542",
+      "type": "file",
+      "file": "08 - Real-World Recipes/Recipe - Non-JB iOS Mod Under 6-Hook Limit.md",
+      "x": 36,
+      "y": 2956,
+      "width": 762,
+      "height": 112
+    },
+    {
+      "id": "0915f2e3b1d27ca7",
+      "type": "file",
+      "file": "08 - Real-World Recipes/Recipe - Non-Root Android & BlueStacks Setup.md",
+      "x": 818,
+      "y": 2956,
+      "width": 762,
+      "height": 112
+    },
+    {
+      "id": "df681d91966af427",
+      "type": "file",
+      "file": "08 - Real-World Recipes/Recipe - Mobile Live Debugging with DevBridge & Watch.md",
+      "x": 1600,
+      "y": 2956,
+      "width": 762,
+      "height": 112
+    }
+  ],
+  "edges": [
+    {
+      "id": "cd041882236c4e38",
+      "fromNode": "8d8d879344212398",
+      "fromSide": "right",
+      "toNode": "cd698f744a3a19d2",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Architecture Principles",
+      "color": "5"
+    },
+    {
+      "id": "46c97ca0dede85f6",
+      "fromNode": "9724f0db9de1506f",
+      "fromSide": "bottom",
+      "toNode": "ffb1c8ecb7836542",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Bootstraps Foundation",
+      "color": "5"
+    },
+    {
+      "id": "d659ea4ec236cae8",
+      "fromNode": "cd698f744a3a19d2",
+      "fromSide": "bottom",
+      "toNode": "ffb1c8ecb7836542",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Design Invariants & Opt-In Toggles",
+      "color": "6"
+    },
+    {
+      "id": "08d3abe0ffa4b17d",
+      "fromNode": "ffb1c8ecb7836542",
+      "fromSide": "bottom",
+      "toNode": "8caa96423d953925",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Exports, Types, RuntimeLayout, GcHandle, Marshal",
+      "color": "4"
+    },
+    {
+      "id": "dc61cc43a1c304ed",
+      "fromNode": "ffb1c8ecb7836542",
+      "fromSide": "bottom",
+      "toNode": "cd59b60c06f95243",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "ManagedHandle, GcWriteField, TypeMap, Marshal",
+      "color": "4"
+    },
+    {
+      "id": "275ac09b6fce784c",
+      "fromNode": "ffb1c8ecb7836542",
+      "fromSide": "right",
+      "toNode": "abd791dbfdf6fc92",
+      "toSide": "right",
+      "toEnd": "arrow",
+      "label": "DynLib, SafeMem, ABI, CacheRegistry",
+      "color": "4"
+    },
+    {
+      "id": "1c45b2955e829f22",
+      "fromNode": "8caa96423d953925",
+      "fromSide": "right",
+      "toNode": "cd59b60c06f95243",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Class, Method, Field, Object reflection",
+      "color": "5"
+    },
+    {
+      "id": "5cebfae212dc6f87",
+      "fromNode": "8caa96423d953925",
+      "fromSide": "bottom",
+      "toNode": "c0453ffb8089ebbd",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Mirror, Query v2, Class, Method",
+      "color": "5"
+    },
+    {
+      "id": "b6d316040a1cbbe0",
+      "fromNode": "cd59b60c06f95243",
+      "fromSide": "bottom",
+      "toNode": "c0453ffb8089ebbd",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "String, Array, Math, ManagedCallback",
+      "color": "3"
+    },
+    {
+      "id": "65032339a816136d",
+      "fromNode": "8caa96423d953925",
+      "fromSide": "bottom",
+      "toNode": "abd791dbfdf6fc92",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "MethodInfo*, VTable slots, ICall targets",
+      "color": "5"
+    },
+    {
+      "id": "04b1b5bfe6b02ec5",
+      "fromNode": "c0453ffb8089ebbd",
+      "fromSide": "right",
+      "toNode": "abd791dbfdf6fc92",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Lifecycle uses VTableHook (0 HW slots)",
+      "color": "2"
+    },
+    {
+      "id": "80b44465615d7932",
+      "fromNode": "c0453ffb8089ebbd",
+      "fromSide": "bottom",
+      "toNode": "8659878f6d44bf47",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Scenes, Dispatcher, Lifecycle::OnFrame",
+      "color": "2"
+    },
+    {
+      "id": "69e70badbb8c4403",
+      "fromNode": "abd791dbfdf6fc92",
+      "fromSide": "bottom",
+      "toNode": "8659878f6d44bf47",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Hook telemetry & CrashGuard snapshot",
+      "color": "1"
+    },
+    {
+      "id": "d66bc95cb3cc9a75",
+      "fromNode": "abd791dbfdf6fc92",
+      "fromSide": "bottom",
+      "toNode": "bdd16bfe447f6c57",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Memory::Patch + FunctionIndex inline checks",
+      "color": "1"
+    },
+    {
+      "id": "6931dcca57cb54ec",
+      "fromNode": "95c3eba2526fe8de",
+      "fromSide": "right",
+      "toNode": "a8cb2d517d288377",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Streamed JSON Schema v1 (Standalone: 0 Core Dep)",
+      "color": "4"
+    },
+    {
+      "id": "ecda49e62a799537",
+      "fromNode": "95c3eba2526fe8de",
+      "fromSide": "bottom",
+      "toNode": "fc724798d237beb4",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "StreamJsonToCallback (GET /dump)",
+      "color": "4"
+    },
+    {
+      "id": "79b812aaec4bd275",
+      "fromNode": "fc724798d237beb4",
+      "fromSide": "top",
+      "toNode": "a8cb2d517d288377",
+      "toSide": "bottom",
+      "toEnd": "arrow",
+      "label": "HTTP JSON-RPC 2.0 + WS (sx_cli connect)",
+      "color": "6"
+    },
+    {
+      "id": "eb1cc46aa1afa394",
+      "fromNode": "21320bb5b2730eb4",
+      "fromSide": "right",
+      "toNode": "8a5c3e18f444a2f3",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "WriteHit::faultingPc -> FindMethodContaining()",
+      "color": "1"
+    },
+    {
+      "id": "8552eb06bce5b170",
+      "fromNode": "2c926e33bff48985",
+      "fromSide": "top",
+      "toNode": "68ab6afa3befef3b",
+      "toSide": "bottom",
+      "toEnd": "arrow",
+      "label": "Decrypted string literals -> String XRefs",
+      "color": "1"
+    },
+    {
+      "id": "6a82fa4897861744",
+      "fromNode": "be1ec796aedf9de6",
+      "fromSide": "right",
+      "toNode": "45aaccbd15bb865f",
+      "toSide": "right",
+      "toEnd": "arrow",
+      "label": "CustomExportResolver -> Sx::Init() (stripped bins)",
+      "color": "1"
+    },
+    {
+      "id": "43c8d8d31a5d62e2",
+      "fromNode": "8659878f6d44bf47",
+      "fromSide": "bottom",
+      "toNode": "bda6bfff24103dce",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Live Debugging, Diff/SDKGen & Diagnostics",
+      "color": "6"
+    },
+    {
+      "id": "38a2dde6bd094969",
+      "fromNode": "bdd16bfe447f6c57",
+      "fromSide": "bottom",
+      "toNode": "bda6bfff24103dce",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "Stripped Export Recovery & Writer PC Attribution",
+      "color": "1"
+    }
+  ]
+}

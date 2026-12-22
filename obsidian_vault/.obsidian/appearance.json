@@ -1,0 +1,11 @@
+{
+  "theme": "obsidian",
+  "accentColor": "#89b4fa",
+  "baseFontSize": 16,
+  "showViewHeader": true,
+  "showInlineTitle": true,
+  "translucency": false,
+  "interfaceFontFamily": "",
+  "textFontFamily": "",
+  "monospaceFontFamily": "JetBrains Mono, Cascadia Code, Consolas, monospace"
+}

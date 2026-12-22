@@ -1,0 +1,254 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Platform">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000001}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Core">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000002}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\API">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000003}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\System">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000004}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Unity">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000005}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Inspector">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000006}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Hooking">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000007}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Dumper">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000008}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Diagnostics">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-000000000009}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\DevBridge">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-00000000000A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Memory">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-00000000000B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\Binary">
+      <UniqueIdentifier>{A1000001-1111-4000-8000-00000000000C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Platform">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000001}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Core">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000002}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\API">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000003}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\System">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000004}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Unity">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000005}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Inspector">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000006}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Hooking">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000007}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Dumper">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000008}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Diagnostics">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-000000000009}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\DevBridge">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-00000000000A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Memory">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-00000000000B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Binary">
+      <UniqueIdentifier>{B2000001-1111-4000-8000-00000000000C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ThirdParty\MinHook">
+      <UniqueIdentifier>{C3000001-1111-4000-8000-000000000001}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="config.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="core.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="api.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="system.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="unity.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="hooks.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="inspector.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="dumper.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="include.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Platform\DynLib.hpp"><Filter>Header Files\Platform</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Platform\Env.hpp"><Filter>Header Files\Platform</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Platform\ModuleWatcher.hpp"><Filter>Header Files\Platform</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Platform\Paths.hpp"><Filter>Header Files\Platform</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Platform\Platform.hpp"><Filter>Header Files\Platform</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Platform\SafeMem.hpp"><Filter>Header Files\Platform</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Bindings.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\CacheRegistry.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\DebugChecks.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Exports.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\GcHandle.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\ICall.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Initializer.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Log.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Marshal.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Profile.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Result.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\RuntimeLayout.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\ThreadGuard.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\Types.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Core\UnityDispatcher.hpp"><Filter>Header Files\Core</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Memory\Patch.hpp"><Filter>Header Files\Memory</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Assembly.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Class.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Domain.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Event.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Exception.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Field.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Image.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\MetadataIndex.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Method.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Mirror.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\NameClassifier.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Object.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Property.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Query.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\API\Type.hpp"><Filter>Header Files\API</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Array.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Collections.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Delegate.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Diagnostics.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Dictionary.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Enum.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\List.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\ManagedArg.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Math.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\ModernTypes.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\Nullable.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\String.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\System\TypeMap.hpp"><Filter>Header Files\System</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Coroutine.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Engine.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Lifecycle.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Physics.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Rendering.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Screen.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Services.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\Snapshot.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Unity\UnityObject.hpp"><Filter>Header Files\Unity</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Inspector\ObjectInspector.hpp"><Filter>Header Files\Inspector</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Inspector\ObjectScanner.hpp"><Filter>Header Files\Inspector</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Hooking\Hook.hpp"><Filter>Header Files\Hooking</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Hooking\HookHub.hpp"><Filter>Header Files\Hooking</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Hooking\Quiescence.hpp"><Filter>Header Files\Hooking</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Hooking\SmartRouter.hpp"><Filter>Header Files\Hooking</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Hooking\VTableHook.hpp"><Filter>Header Files\Hooking</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Dumper\Dumper.hpp"><Filter>Header Files\Dumper</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Dumper\DumperCommon.hpp"><Filter>Header Files\Dumper</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Binary\ExportRecovery.hpp"><Filter>Header Files\Binary</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Binary\GlobalMetadata.hpp"><Filter>Header Files\Binary</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Binary\ImageView.hpp"><Filter>Header Files\Binary</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Binary\Pattern.hpp"><Filter>Header Files\Binary</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Binary\XRefEngine.hpp"><Filter>Header Files\Binary</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Diagnostics\CrashGuard.hpp"><Filter>Header Files\Diagnostics</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Diagnostics\Tracer.hpp"><Filter>Header Files\Diagnostics</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\Diagnostics\Watch.hpp"><Filter>Header Files\Diagnostics</Filter></ClInclude>
+    <ClInclude Include="include\SxIL2CPP\DevBridge\DevBridge.hpp"><Filter>Header Files\DevBridge</Filter></ClInclude>
+    <ClInclude Include="src\Dumper\DumperEngine.hpp"><Filter>Source Files\Dumper</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\include\MinHook.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\src\buffer.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\src\trampoline.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\hde32.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\hde64.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\pstdint.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\table32.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\table64.h"><Filter>ThirdParty\MinHook</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\Platform\DynLib.cpp"><Filter>Source Files\Platform</Filter></ClCompile>
+    <ClCompile Include="src\Platform\Env.cpp"><Filter>Source Files\Platform</Filter></ClCompile>
+    <ClCompile Include="src\Platform\ModuleWatcher.cpp"><Filter>Source Files\Platform</Filter></ClCompile>
+    <ClCompile Include="src\Platform\Paths.cpp"><Filter>Source Files\Platform</Filter></ClCompile>
+    <ClCompile Include="src\Platform\SafeMem.cpp"><Filter>Source Files\Platform</Filter></ClCompile>
+    <ClCompile Include="src\Core\Bindings.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\CacheRegistry.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\Exports.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\GcHandle.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\Initializer.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\Log.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\Profile.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\RuntimeLayout.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\ThreadGuard.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Core\UnityDispatcher.cpp"><Filter>Source Files\Core</Filter></ClCompile>
+    <ClCompile Include="src\Memory\Patch.cpp"><Filter>Source Files\Memory</Filter></ClCompile>
+    <ClCompile Include="src\API\Assembly.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Class.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Domain.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Event.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Exception.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Field.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Image.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\MetadataIndex.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Method.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\NameClassifier.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Object.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Property.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Query.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\API\Type.cpp"><Filter>Source Files\API</Filter></ClCompile>
+    <ClCompile Include="src\System\Delegate.cpp"><Filter>Source Files\System</Filter></ClCompile>
+    <ClCompile Include="src\System\Diagnostics.cpp"><Filter>Source Files\System</Filter></ClCompile>
+    <ClCompile Include="src\System\Enum.cpp"><Filter>Source Files\System</Filter></ClCompile>
+    <ClCompile Include="src\System\Math.cpp"><Filter>Source Files\System</Filter></ClCompile>
+    <ClCompile Include="src\System\String.cpp"><Filter>Source Files\System</Filter></ClCompile>
+    <ClCompile Include="src\Unity\Coroutine.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Unity\Engine.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Unity\Lifecycle.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Unity\Physics.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Unity\Rendering.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Unity\Screen.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Unity\Services.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Unity\UnityObject.cpp"><Filter>Source Files\Unity</Filter></ClCompile>
+    <ClCompile Include="src\Inspector\ObjectInspector.cpp"><Filter>Source Files\Inspector</Filter></ClCompile>
+    <ClCompile Include="src\Inspector\ObjectScanner.cpp"><Filter>Source Files\Inspector</Filter></ClCompile>
+    <ClCompile Include="src\Hooking\Hook.cpp"><Filter>Source Files\Hooking</Filter></ClCompile>
+    <ClCompile Include="src\Hooking\HookHub.cpp"><Filter>Source Files\Hooking</Filter></ClCompile>
+    <ClCompile Include="src\Hooking\Quiescence.cpp"><Filter>Source Files\Hooking</Filter></ClCompile>
+    <ClCompile Include="src\Hooking\SmartRouter.cpp"><Filter>Source Files\Hooking</Filter></ClCompile>
+    <ClCompile Include="src\Hooking\VTableHook.cpp"><Filter>Source Files\Hooking</Filter></ClCompile>
+    <ClCompile Include="src\Dumper\AdvancedDumper.cpp"><Filter>Source Files\Dumper</Filter></ClCompile>
+    <ClCompile Include="src\Dumper\DumperEngine.cpp"><Filter>Source Files\Dumper</Filter></ClCompile>
+    <ClCompile Include="src\Dumper\DumperPipeline.cpp"><Filter>Source Files\Dumper</Filter></ClCompile>
+    <ClCompile Include="src\Dumper\JsonDumper.cpp"><Filter>Source Files\Dumper</Filter></ClCompile>
+    <ClCompile Include="src\Dumper\NormalDumper.cpp"><Filter>Source Files\Dumper</Filter></ClCompile>
+    <ClCompile Include="src\Binary\ExportRecovery.cpp"><Filter>Source Files\Binary</Filter></ClCompile>
+    <ClCompile Include="src\Binary\GlobalMetadata.cpp"><Filter>Source Files\Binary</Filter></ClCompile>
+    <ClCompile Include="src\Binary\ImageView.cpp"><Filter>Source Files\Binary</Filter></ClCompile>
+    <ClCompile Include="src\Binary\Pattern.cpp"><Filter>Source Files\Binary</Filter></ClCompile>
+    <ClCompile Include="src\Binary\XRefEngine.cpp"><Filter>Source Files\Binary</Filter></ClCompile>
+    <ClCompile Include="src\Diagnostics\CrashGuard.cpp"><Filter>Source Files\Diagnostics</Filter></ClCompile>
+    <ClCompile Include="src\Diagnostics\Tracer.cpp"><Filter>Source Files\Diagnostics</Filter></ClCompile>
+    <ClCompile Include="src\Diagnostics\Watch.cpp"><Filter>Source Files\Diagnostics</Filter></ClCompile>
+    <ClCompile Include="src\DevBridge\DevBridge.cpp"><Filter>Source Files\DevBridge</Filter></ClCompile>
+    <ClCompile Include="third_party\minhook\src\buffer.c"><Filter>ThirdParty\MinHook</Filter></ClCompile>
+    <ClCompile Include="third_party\minhook\src\hook.c"><Filter>ThirdParty\MinHook</Filter></ClCompile>
+    <ClCompile Include="third_party\minhook\src\trampoline.c"><Filter>ThirdParty\MinHook</Filter></ClCompile>
+    <ClCompile Include="third_party\minhook\src\hde\hde32.c"><Filter>ThirdParty\MinHook</Filter></ClCompile>
+    <ClCompile Include="third_party\minhook\src\hde\hde64.c"><Filter>ThirdParty\MinHook</Filter></ClCompile>
+  </ItemGroup>
+</Project>
