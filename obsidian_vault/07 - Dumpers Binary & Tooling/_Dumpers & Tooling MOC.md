@@ -77,8 +77,8 @@ flowchart TD
 |---|---|---|---|---|---|
 | [Dumper Pipeline](Dumper%20Pipeline.md) | `Sx::Dumper` | `dumper.h` / `SxIL2CPP::Dumper` | `SX_ENABLE_DUMPER=1` | Yes | Standalone `Normal`, `Advanced`, `Json`, `StreamJsonToCallback`, and single-pass `RunPipeline` with Pattern Collision Linter |
 | [Offline CLI (sx_cli)](Offline%20CLI%20%28sx_cli%29.md) | `tools/sx_cli.py` | Python 3.10+ stdlib only | N/A (Host) | N/A | Semantic `diff`, C++20 `Mirror`/`--matrix` `sdkgen`, 6-tool RE `export`, and live `DevBridge` `connect` REPL |
-| [ObjectInspector](ObjectInspector.md) | `Sx::Inspector` | `inspector.h` / `SxIL2CPP::Inspector` | Always on | Yes | Cycle-safe live `DumpObject` & zero-`.cctor` `DumpStaticFields` |
-| [ObjectScanner](ObjectScanner.md) | `Sx::Inspector` | `inspector.h` / `SxIL2CPP::Inspector` | Always on | Yes | `il2cpp_gc_foreach_heap` scanner returning RAII `GcRoot<Il2CppObject>` handles |
+| [ObjectInspector](ObjectInspector.md) | `Sx::Inspector` | `inspector.h` / `SxIL2CPP::Inspector` | Always on | Yes | `SafeMem`-guarded cycle-safe live `DumpObject` & zero-`.cctor` / bounds-checked `DumpStaticFields` |
+| [ObjectScanner](ObjectScanner.md) | `Sx::Inspector` | `inspector.h` / `SxIL2CPP::Inspector` | Always on | Yes | BoehmGC `hblk` chunk scanner (`FindHeapObjects`) & zero-world-stop GCHandle scanner (`FindGCHandleObjects`) returning RAII `GcRoot<Il2CppObject>` handles |
 | [DevBridge](DevBridge.md) | `Sx::DevBridge` | `DevBridge/DevBridge.hpp` (in `include.h`) | `SX_ENABLE_DEVBRIDGE=0` | Yes | Embedded HTTP/1.1 + RFC 6455 WebSocket live explorer, 13 JSON-RPC methods, GC-safe opaque `HandleTable` |
 | [CrashGuard](CrashGuard.md) | `Sx::CrashGuard` | `Diagnostics/CrashGuard.hpp` (in `include.h`) | `SX_ENABLE_CRASHGUARD=0` | Yes | Last-chance VEH/UEF & async-signal-safe POSIX crash reporter writing `sx_last_crash.txt` |
 | [Tracer & Perfetto](Tracer%20&%20Perfetto.md) | `Sx::Tracer` | `Diagnostics/Tracer.hpp` (in `include.h`) | `SX_ENABLE_TRACER=0` | **Yes (0 slots)** | Zero-ASM `MethodInfo::invoker_method` profiler exporting Chrome/Perfetto UI JSON |

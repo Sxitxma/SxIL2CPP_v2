@@ -8,10 +8,10 @@
 namespace Sx {
 
 namespace Detail {
-[[nodiscard]] uint32_t      GcHandleNew(Il2CppObject* obj, bool pinned) noexcept;
-[[nodiscard]] uint32_t      GcHandleNewWeak(Il2CppObject* obj, bool trackResurrection) noexcept;
-[[nodiscard]] Il2CppObject* GcHandleGetTarget(uint32_t handle) noexcept;
-void                        GcHandleFree(uint32_t handle) noexcept;
+[[nodiscard]] Il2CppGCHandle GcHandleNew(Il2CppObject* obj, bool pinned) noexcept;
+[[nodiscard]] Il2CppGCHandle GcHandleNewWeak(Il2CppObject* obj, bool trackResurrection) noexcept;
+[[nodiscard]] Il2CppObject*  GcHandleGetTarget(Il2CppGCHandle handle) noexcept;
+void                         GcHandleFree(Il2CppGCHandle handle) noexcept;
 } // namespace Detail
 
 // GC write-barrier-safe reference field assignment.
@@ -38,12 +38,12 @@ public:
     GcRoot& operator=(const GcRoot&) = delete;
 
     GcRoot(GcRoot&& other) noexcept
-        : handle_(std::exchange(other.handle_, 0u)) {}
+        : handle_(std::exchange(other.handle_, static_cast<Il2CppGCHandle>(0u))) {}
 
     GcRoot& operator=(GcRoot&& other) noexcept {
         if (this != &other) {
             Reset();
-            handle_ = std::exchange(other.handle_, 0u);
+            handle_ = std::exchange(other.handle_, static_cast<Il2CppGCHandle>(0u));
         }
         return *this;
     }
@@ -58,8 +58,8 @@ public:
         }
     }
 
-    [[nodiscard]] uint32_t Release() noexcept {
-        return std::exchange(handle_, 0u);
+    [[nodiscard]] Il2CppGCHandle Release() noexcept {
+        return std::exchange(handle_, static_cast<Il2CppGCHandle>(0u));
     }
 
     [[nodiscard]] T* Get() const noexcept {
@@ -67,12 +67,12 @@ public:
     }
 
     [[nodiscard]] T* operator->() const noexcept { return Get(); }
-    [[nodiscard]] uint32_t Handle() const noexcept { return handle_; }
+    [[nodiscard]] Il2CppGCHandle Handle() const noexcept { return handle_; }
     [[nodiscard]] bool Valid() const noexcept { return handle_ != 0u; }
     [[nodiscard]] explicit operator bool() const noexcept { return Get() != nullptr; }
 
 private:
-    uint32_t handle_ = 0u;
+    Il2CppGCHandle handle_ = 0u;
 };
 
 // -----------------------------------------------------------------------------
@@ -95,12 +95,12 @@ public:
     GcPinned& operator=(const GcPinned&) = delete;
 
     GcPinned(GcPinned&& other) noexcept
-        : handle_(std::exchange(other.handle_, 0u)) {}
+        : handle_(std::exchange(other.handle_, static_cast<Il2CppGCHandle>(0u))) {}
 
     GcPinned& operator=(GcPinned&& other) noexcept {
         if (this != &other) {
             Reset();
-            handle_ = std::exchange(other.handle_, 0u);
+            handle_ = std::exchange(other.handle_, static_cast<Il2CppGCHandle>(0u));
         }
         return *this;
     }
@@ -115,8 +115,8 @@ public:
         }
     }
 
-    [[nodiscard]] uint32_t Release() noexcept {
-        return std::exchange(handle_, 0u);
+    [[nodiscard]] Il2CppGCHandle Release() noexcept {
+        return std::exchange(handle_, static_cast<Il2CppGCHandle>(0u));
     }
 
     [[nodiscard]] T* Get() const noexcept {
@@ -124,12 +124,12 @@ public:
     }
 
     [[nodiscard]] T* operator->() const noexcept { return Get(); }
-    [[nodiscard]] uint32_t Handle() const noexcept { return handle_; }
+    [[nodiscard]] Il2CppGCHandle Handle() const noexcept { return handle_; }
     [[nodiscard]] bool Valid() const noexcept { return handle_ != 0u; }
     [[nodiscard]] explicit operator bool() const noexcept { return Get() != nullptr; }
 
 private:
-    uint32_t handle_ = 0u;
+    Il2CppGCHandle handle_ = 0u;
 };
 
 // -----------------------------------------------------------------------------
@@ -152,12 +152,12 @@ public:
     GcWeakRef& operator=(const GcWeakRef&) = delete;
 
     GcWeakRef(GcWeakRef&& other) noexcept
-        : handle_(std::exchange(other.handle_, 0u)) {}
+        : handle_(std::exchange(other.handle_, static_cast<Il2CppGCHandle>(0u))) {}
 
     GcWeakRef& operator=(GcWeakRef&& other) noexcept {
         if (this != &other) {
             Reset();
-            handle_ = std::exchange(other.handle_, 0u);
+            handle_ = std::exchange(other.handle_, static_cast<Il2CppGCHandle>(0u));
         }
         return *this;
     }
@@ -172,8 +172,8 @@ public:
         }
     }
 
-    [[nodiscard]] uint32_t Release() noexcept {
-        return std::exchange(handle_, 0u);
+    [[nodiscard]] Il2CppGCHandle Release() noexcept {
+        return std::exchange(handle_, static_cast<Il2CppGCHandle>(0u));
     }
 
     [[nodiscard]] T* Get() const noexcept {
@@ -185,12 +185,12 @@ public:
     }
 
     [[nodiscard]] bool IsAlive() const noexcept { return Get() != nullptr; }
-    [[nodiscard]] uint32_t Handle() const noexcept { return handle_; }
+    [[nodiscard]] Il2CppGCHandle Handle() const noexcept { return handle_; }
     [[nodiscard]] bool Valid() const noexcept { return handle_ != 0u; }
     [[nodiscard]] explicit operator bool() const noexcept { return IsAlive(); }
 
 private:
-    uint32_t handle_ = 0u;
+    Il2CppGCHandle handle_ = 0u;
 };
 
 } // namespace Sx

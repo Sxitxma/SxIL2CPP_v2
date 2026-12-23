@@ -57,13 +57,13 @@ void GcWriteField(void* obj, void** fieldSlot, void* value) noexcept;
 
 ### 2. RAII GC Handle Classes (`GcRoot<T>`, `GcPinned<T>`, `GcWeakRef<T>`)
 
-All three class templates default `T = Il2CppObject`, store only a `uint32_t handle_ = 0u`, are **non-copyable and move-only**, and automatically call `il2cpp_gchandle_free(handle_)` on destruction or `Reset()` (guarded by `Sx::IsInitialized()` so teardown after `Sx::Shutdown()` never crashes).
+All three class templates default `T = Il2CppObject`, store only an `Il2CppGCHandle handle_ = 0u` (`uintptr_t`, defined in [Types & Handles](Types%20&%20Handles.md) — ABI-safe for both 32-bit `uint32_t` handles in Unity 2019–2022 and 64-bit `void*` pointer handles in Unity 6 `6000.3+`), are **non-copyable and move-only**, and automatically call `il2cpp_gchandle_free(handle_)` on destruction or `Reset()` (guarded by `Sx::IsInitialized()` so teardown after `Sx::Shutdown()` never crashes).
 
 | Class | Underlying IL2CPP Call | Prevents GC Collection? | Prevents GC Relocation? | Extra Methods |
 |---|---|---|---|---|
 | `Sx::GcRoot<T>` | `il2cpp_gchandle_new(obj, false)` | **Yes** | No | `operator->()` |
 | `Sx::GcPinned<T>` | `il2cpp_gchandle_new(obj, true)` | **Yes** | **Yes** | `operator->()` |
-| `Sx::GcWeakRef<T>` | `il2cpp_gchandle_new_weakref(obj, trackResurrection)` (returns `0` if export unavailable — never silently leaks a strong root!) | **No** | No | `Lock()` → `GcRoot<T>`, `IsAlive()` → `bool` |
+| `Sx::GcWeakRef<T>` | `il2cpp_gchandle_new_weakref(obj, false)` (returns `0` if export unavailable — never silently leaks a strong root; if `trackResurrection == true` is passed, logs `SX_LOG_WARN` and downgrades to `false` to prevent Unity BoehmGC `NotSupported`/`IL2CPP_NOT_IMPLEMENTED` aborts) | **No** | No | `Lock()` → `GcRoot<T>`, `IsAlive()` → `bool` |
 
 #### Common Methods Across All Three Templates
 
@@ -72,9 +72,9 @@ All three class templates default `T = Il2CppObject`, store only a `uint32_t han
 | Constructors | `constexpr Handle() noexcept = default;`<br>`explicit GcRoot/GcPinned(T* obj) noexcept;`<br>`explicit GcWeakRef(T* obj, bool trackResurrection = false) noexcept;` | Default constructs an empty handle (`handle_ == 0`), or allocates a new GC handle for `obj` if non-null. |
 | Move ops | `Handle(Handle&& other) noexcept;`<br>`Handle& operator=(Handle&& other) noexcept;` | Transfers ownership and zeroes `other.handle_`. Move-assignment frees the current handle first. |
 | `Reset` | `void Reset(T* obj = nullptr) noexcept;` (plus `bool trackResurrection = false` on `GcWeakRef`) | Frees any existing handle; if `obj != nullptr`, allocates a fresh handle for `obj`. |
-| `Release` | `uint32_t Release() noexcept` | Relinquishes ownership and returns the raw `uint32_t` IL2CPP GCHandle without freeing it (caller takes responsibility for `il2cpp_gchandle_free`). |
+| `Release` | `Il2CppGCHandle Release() noexcept` | Relinquishes ownership and returns the raw `Il2CppGCHandle` (`uintptr_t`) without freeing it (caller takes responsibility for `il2cpp_gchandle_free`). |
 | `Get` | `T* Get() const noexcept` | Resolves the current managed pointer via `il2cpp_gchandle_get_target(handle_)` (returns `nullptr` if empty or collected). |
-| `Handle` | `uint32_t Handle() const noexcept` | Returns the raw `uint32_t` IL2CPP handle ID (`0` if empty). |
+| `Handle` | `Il2CppGCHandle Handle() const noexcept` | Returns the raw `Il2CppGCHandle` (`uintptr_t`, `0` if empty). |
 | `Valid` | `bool Valid() const noexcept` | Returns `handle_ != 0u` (note: on `GcWeakRef`, `Valid()` can be `true` even after the target object has been collected!). |
 | `operator bool` | `explicit operator bool() const noexcept` | Returns `Get() != nullptr` (on `GcWeakRef`, equivalent to `IsAlive()`). |
 
@@ -141,6 +141,12 @@ bool CopyPacketPayload(Sx::ByteArray managedBuf, uint8_t* dst, size_t maxLen) {
 > [!WARNING]
 > **Check `bool(weakRef)` vs `weakRef.Valid()`**
 > On `GcWeakRef<T>`, `Valid()` only checks whether the GCHandle slot is non-zero (`handle_ != 0`). Always test `if (auto strong = weak.Lock())` or `if (weak)` (`operator bool()` / `IsAlive()`) to check if the managed object is still alive.
+
+> [!WARNING]
+> **Unity 6 (`6000.3+`) 64-Bit Handle Width & BoehmGC `trackResurrection`**
+> - Never truncate `Handle()` or `Release()` to `uint32_t` — Unity 6 (`6000.3+`) changed `Il2CppGCHandle` from `uint32_t` to `void*` (a 64-bit pointer on x64/ARM64). Always preserve the full `Il2CppGCHandle` (`uintptr_t`).
+> - On IL2CPP BoehmGC, `il2cpp_gchandle_new_weakref(obj, true)` triggers `NotSupported` / `IL2CPP_NOT_IMPLEMENTED` on allocation/free; `GcWeakRef` logs a warning and downgrades `trackResurrection = true` to `false`.
+> - Creating GC handles (`il2cpp_gchandle_new` -> `GC_MALLOC_UNCOLLECTABLE`) on an unattached native thread while GC is enabled can trigger a BoehmGC collection abort (`Collecting from unknown thread`); attach via [ThreadGuard](ThreadGuard.md) or create handles on a Unity thread.
 
 > [!TIP]
 > **Keep `GcPinned<T>` Scopes Short**

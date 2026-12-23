@@ -566,6 +566,19 @@ int main() {
     auto resetWbCount       = reinterpret_cast<void (*)()>(LookupSharedSym(mockLib, "mock_reset_gc_wbarrier_count"));
     auto getGcDisableCount  = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_gc_disable_count"));
     auto getGcEnableCount   = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_gc_enable_count"));
+    auto getGcStopWorldCnt  = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_gc_stop_world_count"));
+    auto getGcStartWorldCnt = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_gc_start_world_count"));
+    auto getHeapViolations  = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_heap_walk_violations"));
+    auto getReentrantClass  = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_reentrant_class_for_each_calls"));
+    auto getWeakTrackCalls  = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_weak_track_resurrection_calls"));
+    auto setForceEmptyHeap  = reinterpret_cast<void (*)(bool)>(LookupSharedSym(mockLib, "mock_set_force_empty_heap_walk"));
+    auto getLargeBufObj     = reinterpret_cast<Il2CppObject* (*)()>(LookupSharedSym(mockLib, "mock_get_large_buffer_obj"));
+    auto getExactPageObj    = reinterpret_cast<Il2CppObject* (*)()>(LookupSharedSym(mockLib, "mock_get_exact_page_buffer_obj"));
+    auto getContigExactObj  = reinterpret_cast<Il2CppObject* (*)()>(LookupSharedSym(mockLib, "mock_get_contiguous_exact_page_obj"));
+    auto getContigFreeGhost = reinterpret_cast<Il2CppObject* (*)()>(LookupSharedSym(mockLib, "mock_get_contiguous_free_large_ghost"));
+    auto getTrapPtrs        = reinterpret_cast<void (*)(void**, void**, void**)>(LookupSharedSym(mockLib, "mock_get_trap_ptrs"));
+    auto attachValidMonitor = reinterpret_cast<void (*)(Il2CppObject*)>(LookupSharedSym(mockLib, "mock_attach_valid_monitor"));
+    auto uses64BitGcHandle  = reinterpret_cast<bool (*)()>(LookupSharedSym(mockLib, "mock_uses_64bit_gchandle"));
     auto getWrongCtorCount  = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_wrong_ctor_count"));
     auto setNullableMono    = reinterpret_cast<void (*)(bool)>(LookupSharedSym(mockLib, "mock_set_nullable_mono_layout"));
 
@@ -573,6 +586,12 @@ int main() {
     SX_CHECK(getSubCount != nullptr && getUnsubCount != nullptr);
     SX_CHECK(getWbCount != nullptr && resetWbCount != nullptr);
     SX_CHECK(getGcDisableCount != nullptr && getGcEnableCount != nullptr);
+    SX_CHECK(getGcStopWorldCnt != nullptr && getGcStartWorldCnt != nullptr);
+    SX_CHECK(getHeapViolations != nullptr && getReentrantClass != nullptr);
+    SX_CHECK(getWeakTrackCalls != nullptr && setForceEmptyHeap != nullptr);
+    SX_CHECK(getLargeBufObj != nullptr && getExactPageObj != nullptr);
+    SX_CHECK(getContigExactObj != nullptr && getContigFreeGhost != nullptr);
+    SX_CHECK(getTrapPtrs != nullptr && attachValidMonitor != nullptr && uses64BitGcHandle != nullptr);
     SX_CHECK(getWrongCtorCount != nullptr && setNullableMono != nullptr);
     SX_CHECK(std::string(getProfileName()) == requestedProfile);
     SX_CHECK(hasObfExports() == isObfuscatedProfile);
@@ -856,17 +875,41 @@ int main() {
     }
 
     // -------------------------------------------------------------------------
-    // 8. GcRoot / GcWeakRef / GcWriteField / ThreadGuard / UnityDispatcher
+    // 8. GcRoot / GcPinned / GcWeakRef / 64-bit Unity 6 GCHandle / GcWriteField / ThreadGuard / UnityDispatcher
     // -------------------------------------------------------------------------
-    std::cout << "[8/16] GC Handles, ThreadGuard & UnityDispatcher (incl. Timeout UAF Safety)...\n";
+    std::cout << "[8/16] GC Handles (incl. Unity 6 64-bit GCHandle), ThreadGuard & UnityDispatcher...\n";
     {
+        static_assert(sizeof(Il2CppGCHandle) == sizeof(uintptr_t));
+
         Sx::GcRoot<Il2CppObject> root(player.Raw());
         SX_CHECK(root.Valid() && root.Get() == player.Raw());
+
+        Sx::GcPinned<Il2CppObject> pinned(player.Raw());
+        SX_CHECK(pinned.Valid() && pinned.Get() == player.Raw());
 
         Sx::GcWeakRef<Il2CppObject> weak(player.Raw());
         SX_CHECK(weak.Valid());
         auto locked = weak.Lock();
         SX_CHECK(locked.Valid() && locked.Get() == player.Raw());
+
+        if (uses64BitGcHandle()) {
+            SX_CHECK((static_cast<uint64_t>(root.Handle()) >> 32) == 0x00007FFFull);
+            SX_CHECK((static_cast<uint64_t>(pinned.Handle()) >> 32) == 0x00007FFFull);
+            SX_CHECK((static_cast<uint64_t>(weak.Handle()) >> 32) == 0x00007FFFull);
+        }
+
+        // Verify trackResurrection=true is safely downgraded to false (avoids Unity BoehmGC NotSupported abort)
+        const int trackBefore = getWeakTrackCalls();
+        Sx::GcWeakRef<Il2CppObject> weakTracked(player.Raw(), true);
+        SX_CHECK(weakTracked.Valid() && weakTracked.Get() == player.Raw());
+        SX_CHECK(getWeakTrackCalls() == trackBefore);
+
+        // Verify Release() preserves full pointer-width Il2CppGCHandle without narrowing
+        const Il2CppGCHandle rawHandle = pinned.Release();
+        SX_CHECK(!pinned.Valid() && rawHandle != 0u);
+        SX_CHECK(Sx::GetExports().il2cpp_gchandle_get_target(rawHandle) == player.Raw());
+        Sx::GetExports().il2cpp_gchandle_free(rawHandle);
+        SX_CHECK(Sx::GetExports().il2cpp_gchandle_get_target(rawHandle) == nullptr);
 
         Sx::GcRoot<Il2CppObject> moved = std::move(root);
         SX_CHECK(!root.Valid() && moved.Get() == player.Raw());
@@ -1315,27 +1358,141 @@ int main() {
         fAlly.Set(player, nullptr);
         fAlly.Set(boss, nullptr);
 
-        const int disBefore = getGcDisableCount();
-        const int enBefore  = getGcEnableCount();
+        // Attach a valid native MonitorData* to player to prove valid non-null monitors pass validation
+        attachValidMonitor(player.Raw());
+
+        void* interiorTrapPtr       = nullptr;
+        void* invalidMonitorTrapPtr = nullptr;
+        void* freeHblkGhostPtr      = nullptr;
+        getTrapPtrs(&interiorTrapPtr, &invalidMonitorTrapPtr, &freeHblkGhostPtr);
+        SX_CHECK(interiorTrapPtr != nullptr && invalidMonitorTrapPtr != nullptr && freeHblkGhostPtr != nullptr);
+
+        const int disBefore   = getGcDisableCount();
+        const int enBefore    = getGcEnableCount();
+        const int stopBefore  = getGcStopWorldCnt();
+        const int startBefore = getGcStartWorldCnt();
         auto foundAll = Sx::Inspector::FindHeapObjects(playerCls.Raw(), true, 64);
         SX_CHECK(getGcDisableCount() == disBefore + 1);
         SX_CHECK(getGcEnableCount() == enBefore + 1);
+        SX_CHECK(getGcStopWorldCnt() == stopBefore + 1);
+        SX_CHECK(getGcStartWorldCnt() == startBefore + 1);
+        SX_CHECK(getHeapViolations() == 0);
+        SX_CHECK(getReentrantClass() == 0);
+
         bool sawPlayer = false;
         bool sawBoss   = false;
+        bool sawTrap   = false;
+        std::vector<const void*> seenPtrs;
         for (const auto& r : foundAll) {
-            if (r.Get() == player.Raw()) sawPlayer = true;
-            if (r.Get() == boss.Raw()) sawBoss = true;
+            Il2CppObject* obj = r.Get();
+            SX_CHECK(obj != nullptr);
+            seenPtrs.push_back(obj);
+            if (obj == player.Raw()) sawPlayer = true;
+            if (obj == boss.Raw()) sawBoss = true;
+            if (obj == interiorTrapPtr || obj == invalidMonitorTrapPtr || obj == freeHblkGhostPtr) {
+                sawTrap = true;
+            }
+            Il2CppClass* objCls = Sx::GetExports().il2cpp_object_get_class(obj);
+            SX_CHECK(objCls == playerCls.Raw() || objCls == bossPlayerCls.Raw());
         }
-        SX_CHECK(sawPlayer && sawBoss);
+        SX_CHECK(sawPlayer && sawBoss && !sawTrap);
+        // Verify zero duplicate matches
+        std::sort(seenPtrs.begin(), seenPtrs.end());
+        SX_CHECK(std::unique(seenPtrs.begin(), seenPtrs.end()) == seenPtrs.end());
 
+        // Exact class scan (includeSubclasses = false)
         auto foundExact = Sx::Inspector::FindHeapObjects(playerCls.Raw(), false, 64);
         bool exactSawPlayer = false;
         bool exactSawBoss   = false;
         for (const auto& r : foundExact) {
-            if (r.Get() == player.Raw()) exactSawPlayer = true;
-            if (r.Get() == boss.Raw()) exactSawBoss = true;
+            Il2CppObject* obj = r.Get();
+            SX_CHECK(obj != interiorTrapPtr && obj != invalidMonitorTrapPtr && obj != freeHblkGhostPtr);
+            if (obj == player.Raw()) exactSawPlayer = true;
+            if (obj == boss.Raw()) exactSawBoss = true;
         }
         SX_CHECK(exactSawPlayer && !exactSawBoss);
+
+        // Interface scan (Game.IDamageable -> finds Player + BossPlayer, zero traps)
+        SX_CHECK(iDamageable.Valid() && iDamageable.IsInterface());
+        auto foundIface = Sx::Inspector::FindHeapObjects(iDamageable.Raw(), true, 64);
+        bool ifaceSawPlayer = false;
+        bool ifaceSawBoss   = false;
+        for (const auto& r : foundIface) {
+            Il2CppObject* obj = r.Get();
+            SX_CHECK(obj != interiorTrapPtr && obj != invalidMonitorTrapPtr && obj != freeHblkGhostPtr);
+            if (obj == player.Raw()) ifaceSawPlayer = true;
+            if (obj == boss.Raw()) ifaceSawBoss = true;
+        }
+        SX_CHECK(ifaceSawPlayer && ifaceSawBoss);
+
+        // Large-object hblk (3000B + 1096B slack), exact-4096-multiple large object,
+        // AND contiguous 8KB pair (FREE 4KB w/ stale LargeBuffer followed by live 4KB ExactPageBuffer)
+        Sx::Class largeBufCls = gameImg.Class("Game.LargeBuffer");
+        SX_CHECK(largeBufCls.Valid());
+        auto foundLarge = Sx::Inspector::FindHeapObjects(largeBufCls.Raw(), false, 64);
+        SX_CHECK(foundLarge.size() == 1u && foundLarge[0].Get() == getLargeBufObj());
+        SX_CHECK(foundLarge[0].Get() != getContigFreeGhost());
+
+        Sx::Class exactPageCls = gameImg.Class("Game.ExactPageBuffer");
+        SX_CHECK(exactPageCls.Valid());
+        auto foundExactPage = Sx::Inspector::FindHeapObjects(exactPageCls.Raw(), false, 64);
+        SX_CHECK(foundExactPage.size() == 2u);
+        bool sawExact1 = false;
+        bool sawExact2 = false;
+        for (const auto& r : foundExactPage) {
+            if (r.Get() == getExactPageObj()) sawExact1 = true;
+            if (r.Get() == getContigExactObj()) sawExact2 = true;
+        }
+        SX_CHECK(sawExact1 && sawExact2);
+
+        // maxResults cap enforcement
+        auto foundCapped = Sx::Inspector::FindHeapObjects(playerCls.Raw(), true, 1);
+        SX_CHECK(foundCapped.size() == 1u);
+
+        // GCHandle fallback path (when il2cpp_gc_foreach_heap emits 0 chunks) + FindGCHandleObjects
+        {
+            Sx::GcRoot<Il2CppObject> rootedPlayer(player.Raw());
+            SX_CHECK(rootedPlayer.Valid());
+
+            setForceEmptyHeap(true);
+            auto foundFallback = Sx::Inspector::FindHeapObjects(playerCls.Raw(), true, 64);
+            setForceEmptyHeap(false);
+            SX_CHECK(getHeapViolations() == 0);
+            bool fbSawPlayer = false;
+            for (const auto& r : foundFallback) {
+                if (r.Get() == player.Raw()) fbSawPlayer = true;
+            }
+            SX_CHECK(fbSawPlayer);
+
+            const int stopBeforeGcScan = getGcStopWorldCnt();
+            auto foundDirectGc = Sx::Inspector::FindGCHandleObjects(playerCls.Raw(), true, 64);
+            SX_CHECK(getGcStopWorldCnt() == stopBeforeGcScan);
+            bool directSawPlayer = false;
+            for (const auto& r : foundDirectGc) {
+                if (r.Get() == player.Raw()) directSawPlayer = true;
+            }
+            SX_CHECK(directSawPlayer);
+        }
+
+        // ObjectInspector hardening: HasFieldRVA skip, data_size bounds check & SafeMem invalid-pointer guard
+        {
+            Sx::Class staticProbeCls = gameImg.Class("Game.StaticInspectProbe");
+            SX_CHECK(staticProbeCls.Valid());
+            std::string staticDump = Sx::Inspector::DumpStaticFields(staticProbeCls.Raw());
+            SX_CHECK(staticDump.find("validCount") != std::string::npos);
+            SX_CHECK(staticDump.find("4242") != std::string::npos);
+            SX_CHECK(staticDump.find("rvaBlob = <rva>") != std::string::npos);
+            SX_CHECK(staticDump.find("oobStatic") != std::string::npos);
+            SX_CHECK(staticDump.find("<out-of-bounds>") != std::string::npos);
+
+            auto* badObjPtr = reinterpret_cast<Il2CppObject*>(static_cast<uintptr_t>(0x1000u));
+            std::string badObjDump = Sx::Inspector::DumpObject(badObjPtr);
+            SX_CHECK(badObjDump.find("<unreadable-object") != std::string::npos);
+
+            auto* badClsPtr = reinterpret_cast<Il2CppClass*>(static_cast<uintptr_t>(0x1000u));
+            std::string badClsDump = Sx::Inspector::DumpStaticFields(badClsPtr);
+            SX_CHECK(badClsDump == "<unreadable-class>");
+        }
 
         std::vector<std::string> walked;
         Sx::System::FastStackWalk::Walk([&](Sx::Method m) {

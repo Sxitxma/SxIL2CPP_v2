@@ -27,10 +27,11 @@ platforms:
 
 `ObjectInspector` renders any live IL2CPP managed object graph or class static-field table into a clean, human-readable text tree complete with class names, memory addresses, hexadecimal field offsets, UTF-16→UTF-8 escaped strings, enums, nested structs, and arrays.
 
-Crucially, `ObjectInspector` is engineered to be **completely side-effect-free**:
-- **Cycle-safe & DAG-aware:** Tracks active recursion stack (`visiting` → `<cycle>`) separately from previously visited shared references (`visited` → `<ref 0x...>`), so circular Unity graphs (`GameObject` ↔ `Transform` ↔ parent/child) never infinite-loop.
+Crucially, `ObjectInspector` is engineered to be **completely side-effect-free and fault-tolerant for live render-thread / ImGui inspection**:
+- **`SafeMem`-hardened live reads:** Guards object headers, field slots, inline structs, arrays, static data, and bounded UTF-16 string copies through [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) (`SafeMem::ReadNoFault` / `SafeMem::IsReadable`) so concurrent game-thread mutation or unmapped pointers produce `<unreadable>` instead of crashing.
+- **Cycle-safe & DAG-aware (objects + parent chains):** Tracks active recursion stack (`visiting` → `<cycle>`) separately from previously visited shared references (`visited` → `<ref 0x...>`), and guards class inheritance walks with a depth cap (`64`) and self-cycle check (`next == cur`).
 - **Zero managed allocations:** Calls IL2CPP metadata exports directly without allocating managed strings, boxed values, or reflection objects.
-- **Zero `.cctor` side effects:** `DumpStaticFields()` reads static storage via `il2cpp_class_get_static_field_data` directly — it **never** calls `il2cpp_runtime_class_init`, so inspecting an uninitialized class will never run game static constructors (displaying `<uninitialized>` instead).
+- **Zero `.cctor` side effects & static bounds safety:** `DumpStaticFields()` reads static storage via `il2cpp_class_get_static_field_data` directly (never calling `il2cpp_runtime_class_init`), skips `FieldAttr::HasFieldRVA` fields (`<rva>`), and bounds-checks `offset + elemSize <= il2cpp_class_get_data_size(klass)` (`<out-of-bounds>`).
 
 > [!NOTE]
 > **Umbrella, Toggle & 4-Platform Support**
@@ -83,8 +84,9 @@ struct InspectOptions {
 - **Parameters:** `obj` — raw `Il2CppObject*` (e.g., `player.Raw()`, `go.Raw()`); `options` — formatting and depth limits.
 - **Returns:** Formatted multi-line string dump, `"null"` if `obj == nullptr`, or `"<SxIL2CPP not initialized>"` if exports are missing.
 - **Behavior:**
-  - Directly handles top-level `System.String` (full UTF-16 surrogate pair decoding to valid 4-byte UTF-8) and `SzArray` / `Array`.
-  - Reads unaligned primitive values cleanly via `std::memcpy`, formats enums as `Namespace.EnumName(underlyingValue)`, subtracts `Layout().objectHeaderSize` for inline value-type struct fields, and skips `[ThreadStatic]` (`offset == -1`) and `const` literal fields safely.
+  - Verifies `Sx::IsInitialized()` and required exports before touching runtime metadata.
+  - Directly handles top-level `System.String` (bounded `SafeMem::ReadNoFault` UTF-16 copy + surrogate pair decoding to valid 4-byte UTF-8) and `SzArray` / `Array`.
+  - Reads unaligned primitive values cleanly via `SafeMem::ReadNoFault`, handles `il2cpp_type_is_byref` values safely, formats enums as `Namespace.EnumName(underlyingValue)`, subtracts `Layout().objectHeaderSize` for inline value-type struct fields, and skips `[ThreadStatic]` (`offset == -1`) and `const` literal fields safely.
   - Also powers [DevBridge](DevBridge.md)'s `object.inspect` RPC `dumpText` field.
 
 #### `DumpStaticFields`
@@ -95,7 +97,7 @@ struct InspectOptions {
 
 - **Parameters:** `klass` — raw `Il2CppClass*` (e.g., `cls.Raw()`); `options` — controls `includeInherited`, `includeAddresses`, `includeFieldOffsets`, `maxDepth`, etc.
 - **Returns:** Formatted static-field block (`static Namespace.Class @ 0x... { ... }`), `"<null-class>"` if `klass == nullptr`.
-- **Behavior:** Uses `il2cpp_class_get_static_field_data(klass)` without invoking `.cctor`. Marks literal constants as `<const>`, thread-static slots as `<thread-static>`, and unallocated static blocks as `<uninitialized>`.
+- **Behavior:** Uses `il2cpp_class_get_static_field_data(klass)` without invoking `.cctor`. Marks literal constants as `<const>`, RVA-backed fields (`FieldAttr::HasFieldRVA`) as `<rva>`, thread-static slots as `<thread-static>`, out-of-bounds offsets (`offset + elemSize > il2cpp_class_get_data_size(klass)`) as `<out-of-bounds>`, and unallocated static blocks as `<uninitialized>`. Parent-chain walks are capped at depth `64` with `next == cur` cycle protection.
 
 ---
 
@@ -162,6 +164,6 @@ void InspectGameManagerStatics() {
 - **Companion Heap Scanner:** [ObjectScanner](ObjectScanner.md)
 - **Used By:** [DevBridge](DevBridge.md) (`object.inspect` RPC)
 - **Related Diagnostics:** [Watch & FieldWatcher](Watch%20&%20FieldWatcher.md) · [Log](../02%20-%20Platform%20&%20Core/Log.md)
-- **Core Foundations:** [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md) · [Object](../03%20-%20API%20&%20Reflection/Object.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md)
+- **Core Foundations:** [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md) · [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md) · [Exports](../02%20-%20Platform%20&%20Core/Exports.md) · [GcHandle & WriteBarrier](../02%20-%20Platform%20&%20Core/GcHandle%20&%20WriteBarrier.md) · [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md) · [Object](../03%20-%20API%20&%20Reflection/Object.md) · [Class](../03%20-%20API%20&%20Reflection/Class.md)
 - **Recipes:** [Recipe - Mobile Live Debugging with DevBridge & Watch](../08%20-%20Real-World%20Recipes/Recipe%20-%20Mobile%20Live%20Debugging%20with%20DevBridge%20&%20Watch.md)
 - **Layer MOC:** [_Dumpers & Tooling MOC](_Dumpers%20&%20Tooling%20MOC.md)

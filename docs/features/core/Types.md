@@ -61,7 +61,7 @@ uintptr_t HandleAddress(H handle) noexcept {
 | API | What it does |
 |---|---|
 | `Il2CppDomain`, `Il2CppClass`, `Il2CppObject`, `MethodInfo`, `FieldInfo`, ... | Forward-declared opaque IL2CPP C ABI handles in the global namespace. |
-| `Il2CppChar` / `Il2CppArraySize` / `Il2CppMethodPointer` | Standard IL2CPP typedefs (`char16_t`, `uintptr_t`, `void (*)()`). |
+| `Il2CppChar` / `Il2CppArraySize` / `Il2CppGCHandle` / `Il2CppMethodPointer` | Standard IL2CPP typedefs (`char16_t`, `uintptr_t`, `uintptr_t`, `void (*)()`). |
 | `Sx::ManagedHandleTag` | Empty base tag inherited by all pointer-sized non-owning managed handles (`Sx::Object`, `Sx::String`, `Array<T>`, etc.). |
 | `Sx::ManagedHandle<T>` | C++20 concept matching trivially copyable, `sizeof(void*)` handles derived from `ManagedHandleTag` with `.Raw()`. |
 | `Sx::TypeEnum` | `uint8_t` enum of IL2CPP/ECMA-335 type codes (`Void`, `Boolean`, `I4`, `R4`, `String`, `ValueType`, `Class`, `SzArray`, `GenericInst`, `Enum`, etc.). |

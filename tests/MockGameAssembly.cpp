@@ -43,6 +43,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <mutex>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -123,8 +124,9 @@ static uint64_t GetPortableThreadId() noexcept {
 // -----------------------------------------------------------------------------
 // Portable UTF-8 <-> UTF-16 Converters (handles BMP + 4-byte surrogate pairs)
 // -----------------------------------------------------------------------------
-using Il2CppChar      = char16_t;
-using Il2CppArraySize = uintptr_t;
+using Il2CppChar          = char16_t;
+using Il2CppArraySize     = uintptr_t;
+using Il2CppGCHandle      = uintptr_t;
 using Il2CppMethodPointer = void (*)();
 
 static std::vector<Il2CppChar> Utf8ToUtf16(const char* utf8, size_t byteLen) {
@@ -222,37 +224,40 @@ enum class MockProfileKind : uint8_t {
 };
 
 struct MockProfileConfig {
-    MockProfileKind kind                   = MockProfileKind::Default;
-    std::string     name                   = "default";
-    bool            isPre2021MethodInfo    = false; // true => 4-word MethodInfo + static dummyThis
-    bool            isMonoNullableLayout   = false; // true => value@+0, hasValue@+4
-    bool            isMonoDictionaryNames  = false; // true => buckets/entries/count without '_'
+    MockProfileKind kind                    = MockProfileKind::Default;
+    std::string     name                    = "default";
+    bool            isPre2021MethodInfo     = false; // true => 4-word MethodInfo + static dummyThis
+    bool            isMonoNullableLayout    = false; // true => value@+0, hasValue@+4
+    bool            isMonoDictionaryNames   = false; // true => buckets/entries/count without '_'
     bool            useContiguousUnity6Slab = false; // true => 96B (x64) / 48B (x86) MethodInfo slab
+    bool            use64BitGcHandle        = false; // true => Unity 6000.3+ 64-bit void* GCHandle
 };
 
 static MockProfileConfig DetectProfile() {
     MockProfileConfig cfg{};
     const std::string env = ReadEnvString("SX_MOCK_PROFILE");
     if (env == "unity2019_mono") {
-        cfg.kind                   = MockProfileKind::Unity2019Mono;
-        cfg.name                   = "unity2019_mono";
-        cfg.isPre2021MethodInfo    = true;
-        cfg.isMonoNullableLayout   = true;
-        cfg.isMonoDictionaryNames  = true;
+        cfg.kind                    = MockProfileKind::Unity2019Mono;
+        cfg.name                    = "unity2019_mono";
+        cfg.isPre2021MethodInfo     = true;
+        cfg.isMonoNullableLayout    = true;
+        cfg.isMonoDictionaryNames   = true;
         cfg.useContiguousUnity6Slab = false;
+        cfg.use64BitGcHandle        = false;
     } else if (env == "unity6_obfuscated") {
-        cfg.kind                   = MockProfileKind::Unity6Obfuscated;
-        cfg.name                   = "unity6_obfuscated";
-        cfg.isPre2021MethodInfo    = false;
-        cfg.isMonoNullableLayout   = false;
-        cfg.isMonoDictionaryNames  = false;
+        cfg.kind                    = MockProfileKind::Unity6Obfuscated;
+        cfg.name                    = "unity6_obfuscated";
+        cfg.isPre2021MethodInfo     = false;
+        cfg.isMonoNullableLayout    = false;
+        cfg.isMonoDictionaryNames   = false;
         cfg.useContiguousUnity6Slab = true;
+        cfg.use64BitGcHandle        = (sizeof(void*) == 8u);
     } else if (env == "unity2022_corefx") {
-        cfg.kind                   = MockProfileKind::Unity2022CoreFX;
-        cfg.name                   = "unity2022_corefx";
+        cfg.kind                    = MockProfileKind::Unity2022CoreFX;
+        cfg.name                    = "unity2022_corefx";
     } else {
-        cfg.kind                   = MockProfileKind::Default;
-        cfg.name                   = "default";
+        cfg.kind                    = MockProfileKind::Default;
+        cfg.name                    = "default";
     }
     return cfg;
 }
@@ -306,10 +311,11 @@ enum : uint8_t {
 
 // ECMA-335 FieldAttributes
 enum : int {
-    kFieldPrivate   = 0x0001,
-    kFieldPublic    = 0x0006,
-    kFieldStatic    = 0x0010,
-    kFieldLiteral   = 0x0040,
+    kFieldPrivate     = 0x0001,
+    kFieldPublic      = 0x0006,
+    kFieldStatic      = 0x0010,
+    kFieldLiteral     = 0x0040,
+    kFieldHasFieldRVA = 0x0100,
 };
 
 // ECMA-335 MethodAttributes
@@ -619,6 +625,45 @@ struct MockRuntime {
     MockClass* clsBossPlayer = nullptr;
     MockClass* clsPlayerStats = nullptr;
     MockClass* clsObfClass = nullptr;
+    MockClass* clsLargeBuffer = nullptr;
+    MockClass* clsExactPageBuffer = nullptr;
+    MockClass* clsStaticInspectProbe = nullptr;
+
+    // Exact Unity il2cpp_heap_chunk ABI + 4 KB BoehmGC hblk simulation
+    struct MockHeapChunk {
+        void*    start = nullptr;
+        uint32_t size  = 0u;
+    };
+
+    struct alignas(4096) MockHblk {
+        uint8_t bytes[4096]{};
+    };
+
+    struct MockSmallHblk {
+        MockHblk* page     = nullptr;
+        uint32_t  slotSize = 0u;
+        uint32_t  nextSlot = 0u;
+    };
+
+    struct MockLargeHblk {
+        void*    start     = nullptr;
+        uint32_t usedSize  = 0u;
+        uint32_t totalSize = 0u;
+    };
+
+    std::vector<MockSmallHblk> smallHblks;
+    std::vector<MockLargeHblk> largeHblks;
+    MockHblk*                  trapSmallHblk           = nullptr;
+    MockHblk*                  trapFreeHblk            = nullptr;
+    void*                      contiguous8kPair        = nullptr; // [0..4096): FREE hblk w/ stale LargeBuffer; [4096..8192): live ExactPageBuffer
+    MockObject*                largeBufferObj          = nullptr;
+    MockObject*                exactPageBufferObj      = nullptr;
+    MockObject*                contiguousExactPageObj  = nullptr;
+    MockObject*                contiguousFreeLargeGhost = nullptr;
+    void*                      interiorTrapPtr         = nullptr;
+    void*                      invalidMonitorTrapPtr   = nullptr;
+    void*                      freeHblkGhostPtr        = nullptr;
+    uint64_t                   dummyMonitorData[4]{};
 
     // Track event / GC / overload spies for runtime verification
     int              eventSubscribeCount = 0;
@@ -626,6 +671,17 @@ struct MockRuntime {
     std::atomic<int> gcWriteBarrierCount{0};
     std::atomic<int> gcDisableCount{0};
     std::atomic<int> gcEnableCount{0};
+    std::atomic<int> gcDisableDepth{0};
+    std::atomic<int> gcStopWorldCount{0};
+    std::atomic<int> gcStartWorldCount{0};
+    std::atomic<int> gcWorldStopped{0};
+    std::atomic<int> gcHeapWalkWithoutStopWorld{0};
+    std::atomic<int> gcHeapWalkWithoutDisable{0};
+    std::atomic<int> gcGcHandleForeachWhileStopped{0};
+    std::atomic<int> gcWeakTrackResurrectionCalls{0};
+    std::atomic<bool> inClassForEach{false};
+    std::atomic<int> reentrantClassForEachCalls{0};
+    std::atomic<bool> forceEmptyHeapWalk{false};
     std::atomic<int> wrongCtorCallCount{0};
 
     // Raw non-object BoehmGC junk blocks (GC_malloc_atomic) for ObjectScanner safety testing
@@ -633,6 +689,33 @@ struct MockRuntime {
     uintptr_t gcJunkLowPtr[8]{};
     uint8_t   gcJunkAscii[64]{};
 };
+
+static uint8_t* AllocFromMockHeapLocked(MockRuntime& rt, size_t sz) {
+    constexpr size_t kHblkBytes = 4096u;
+    constexpr size_t kMaxSmall  = 2048u;
+    if (sz < kObjHdr) sz = kObjHdr;
+
+    if (sz <= kMaxSmall) {
+        const uint32_t slotSize = static_cast<uint32_t>(AlignUpConst(sz, 2u * kPtrSize));
+        for (auto& blk : rt.smallHblks) {
+            if (blk.slotSize == slotSize &&
+                static_cast<size_t>(blk.nextSlot + 1u) * static_cast<size_t>(slotSize) <= kHblkBytes) {
+                uint8_t* ptr = blk.page->bytes + static_cast<size_t>(blk.nextSlot) * static_cast<size_t>(slotSize);
+                ++blk.nextSlot;
+                return ptr;
+            }
+        }
+        auto* page = new MockRuntime::MockHblk{};
+        rt.smallHblks.push_back({page, slotSize, 1u});
+        return page->bytes;
+    }
+
+    const size_t totalBytes = AlignUpConst(sz, kHblkBytes);
+    void* mem = ::operator new(totalBytes, std::align_val_t{kHblkBytes});
+    std::memset(mem, 0, totalBytes);
+    rt.largeHblks.push_back({mem, static_cast<uint32_t>(sz), static_cast<uint32_t>(totalBytes)});
+    return static_cast<uint8_t*>(mem);
+}
 
 MockRuntime& RT() {
     static MockRuntime rt;
@@ -2452,6 +2535,145 @@ static void EnsureInitialized() {
     std::memcpy(rt.gcJunkBadPtr, &badKlassPtr, sizeof(badKlassPtr));
     std::memcpy(rt.gcJunkLowPtr, &lowKlassPtr, sizeof(lowKlassPtr));
     std::memcpy(rt.gcJunkAscii, "GC_malloc_atomic_raw_block_no_klass_ptr", 40);
+
+    // Large-object & exact-page classes for BoehmGC hblk scanner tests
+    rt.clsLargeBuffer = MakeClass(&rt.imgGame, "Game", "LargeBuffer", kTypeClass, rt.clsObject);
+    rt.clsLargeBuffer->instanceSize = 3000;
+    AddField(rt.clsLargeBuffer, "tag", &rt.clsInt32->thisType, kObjHdr, kFieldPublic);
+
+    rt.clsExactPageBuffer = MakeClass(&rt.imgGame, "Game", "ExactPageBuffer", kTypeClass, rt.clsObject);
+    rt.clsExactPageBuffer->instanceSize = 4096;
+    AddField(rt.clsExactPageBuffer, "tag", &rt.clsInt32->thisType, kObjHdr, kFieldPublic);
+
+    // Static inspector probe class: normal static, HasFieldRVA static, and OOB static
+    rt.clsStaticInspectProbe = MakeClass(&rt.imgGame, "Game", "StaticInspectProbe", kTypeClass, rt.clsObject);
+    auto* fStaticNormal = AddField(rt.clsStaticInspectProbe, "validCount", &rt.clsInt32->thisType, 0, kFieldPublic | kFieldStatic);
+    const int32_t validStaticVal = 4242;
+    std::memcpy(fStaticNormal->staticStorage, &validStaticVal, sizeof(validStaticVal));
+    std::memcpy(rt.clsStaticInspectProbe->staticData, &validStaticVal, sizeof(validStaticVal));
+    AddField(rt.clsStaticInspectProbe, "rvaBlob", &rt.clsInt32->thisType, 0x007FFF00u, kFieldPublic | kFieldStatic | kFieldHasFieldRVA);
+    AddField(rt.clsStaticInspectProbe, "oobStatic", &rt.clsInt32->thisType, 512u, kFieldPublic | kFieldStatic);
+
+    // Build realistic BoehmGC hblk trap pages:
+    // 1. Small-object hblk (slotSize = 64B) with:
+    //    - Slot 0 (+0x00): ReflectionField-style object with interior clsPlayer at +0x10!
+    //    - Slot 1 (+0x40): Invalid low monitor (0x1234) with clsPlayer at +0x00!
+    //    - Slot 2 (+0x80): Unaligned monitor (0x7FFF00001003 / 0x10003) with clsPlayer at +0x00!
+    //    - Slot 3 (+0xC0): In-chunk monitor (points inside same hblk) with clsPlayer at +0x00!
+    //    - Slot 4 (+0x100): Freed BoehmGC slot (word 0 overwritten with heap link to slot 5)!
+    //    - Slot 5 (+0x140): Raw GC_malloc_atomic junk (0xDEAD0000BEEF)!
+    //    - Slot 6 (+0x180): Raw GC_malloc_atomic ASCII bytes!
+    rt.trapSmallHblk = new MockRuntime::MockHblk{};
+    {
+        uint8_t* p = rt.trapSmallHblk->bytes;
+        // Slot 0: outer System.Object + interior clsPlayer at +kObjHdr (16 on x64, 8 on x86)
+        auto* outerObj = reinterpret_cast<MockObject*>(p);
+        outerObj->klass   = rt.clsObject;
+        outerObj->monitor = nullptr;
+        uint8_t* interior = p + kObjHdr;
+        std::memcpy(interior, &rt.clsPlayer, sizeof(rt.clsPlayer));
+        void* fakeFieldPtr = rt.clsPlayer->fields.empty() ? nullptr : static_cast<void*>(rt.clsPlayer->fields[0]);
+        std::memcpy(interior + kPtrSize, &fakeFieldPtr, sizeof(fakeFieldPtr));
+        rt.interiorTrapPtr = interior;
+
+        // Slot 1 (+64): clsPlayer + invalid low monitor 0x1234
+        auto* lowMonObj = reinterpret_cast<MockObject*>(p + 64u);
+        lowMonObj->klass   = rt.clsPlayer;
+        lowMonObj->monitor = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234u));
+        rt.invalidMonitorTrapPtr = lowMonObj;
+
+        // Slot 2 (+128): clsPlayer + unaligned monitor
+        auto* unalignedMonObj = reinterpret_cast<MockObject*>(p + 128u);
+        unalignedMonObj->klass   = rt.clsPlayer;
+        unalignedMonObj->monitor = reinterpret_cast<void*>(
+            (sizeof(void*) == 8) ? static_cast<uintptr_t>(0x00007FFF00001003ULL)
+                                 : static_cast<uintptr_t>(0x00011003u));
+
+        // Slot 3 (+192): clsPlayer + monitor pointing inside this same hblk
+        auto* inChunkMonObj = reinterpret_cast<MockObject*>(p + 192u);
+        inChunkMonObj->klass   = rt.clsPlayer;
+        inChunkMonObj->monitor = p + 256u;
+
+        // Slot 4 (+256): Freed slot (word 0 = free-list link to slot 5)
+        void* freeLink = p + 320u;
+        std::memcpy(p + 256u, &freeLink, sizeof(freeLink));
+
+        // Slot 5 (+320): Raw bad pointer junk
+        std::memcpy(p + 320u, rt.gcJunkBadPtr, sizeof(rt.gcJunkBadPtr));
+
+        // Slot 6 (+384): Raw ASCII junk
+        std::memcpy(p + 384u, rt.gcJunkAscii, sizeof(rt.gcJunkAscii));
+    }
+
+    // 2. FREE unzeroed hblk (emitted as single unsplit 4096B chunk) containing stale dead Players!
+    rt.trapFreeHblk = new MockRuntime::MockHblk{};
+    {
+        auto* ghost0 = reinterpret_cast<MockObject*>(rt.trapFreeHblk->bytes);
+        ghost0->klass   = rt.clsPlayer;
+        ghost0->monitor = nullptr;
+        auto* ghost1 = reinterpret_cast<MockObject*>(rt.trapFreeHblk->bytes + 64u);
+        ghost1->klass   = rt.clsPlayer;
+        ghost1->monitor = nullptr;
+        rt.freeHblkGhostPtr = ghost0;
+    }
+
+    // 3. Large-object hblk (3000B used + 1096B trailing slack) + fake Players in body & slack!
+    {
+        uint8_t* largeMem = AllocFromMockHeapLocked(rt, 3000u);
+        auto* largeObj = reinterpret_cast<MockObject*>(largeMem);
+        largeObj->klass   = rt.clsLargeBuffer;
+        largeObj->monitor = nullptr;
+        int32_t tagVal = 9001;
+        std::memcpy(largeMem + kObjHdr, &tagVal, sizeof(tagVal));
+        rt.largeBufferObj = largeObj;
+        rt.heapObjects.push_back(largeObj);
+
+        // Plant fake Players in large object's interior (+64) and trailing slack (+3008)
+        auto* fakeInBody = reinterpret_cast<MockObject*>(largeMem + 64u);
+        fakeInBody->klass   = rt.clsPlayer;
+        fakeInBody->monitor = nullptr;
+        auto* fakeInSlack = reinterpret_cast<MockObject*>(largeMem + 3008u);
+        fakeInSlack->klass   = rt.clsPlayer;
+        fakeInSlack->monitor = nullptr;
+    }
+
+    // 4. Exact-4096-multiple large object (emitted as single unsplit 4096B chunk)
+    {
+        uint8_t* pageMem = AllocFromMockHeapLocked(rt, 4096u);
+        auto* pageObj = reinterpret_cast<MockObject*>(pageMem);
+        pageObj->klass   = rt.clsExactPageBuffer;
+        pageObj->monitor = nullptr;
+        int32_t tagVal = 4096;
+        std::memcpy(pageMem + kObjHdr, &tagVal, sizeof(tagVal));
+        rt.exactPageBufferObj = pageObj;
+        rt.heapObjects.push_back(pageObj);
+    }
+
+    // 5. Contiguous 8 KB pair regression block:
+    //    - Page 0 [base, base+4096): unzeroed FREE hblk containing a stale 3000B LargeBuffer!
+    //    - Page 1 [base+4096, base+8192): live 4096B ExactPageBuffer!
+    //    Emitted as two adjacent 4096B chunks; ObjectScanner must NOT mispair them as
+    //    (large object, trailing slack) — page 0 ghost must be skipped and page 1 MUST be found!
+    {
+        void* pairMem = ::operator new(8192u, std::align_val_t{4096u});
+        std::memset(pairMem, 0, 8192u);
+        auto* bytes = static_cast<uint8_t*>(pairMem);
+
+        auto* ghostLarge = reinterpret_cast<MockObject*>(bytes);
+        ghostLarge->klass   = rt.clsLargeBuffer;
+        ghostLarge->monitor = nullptr;
+        rt.contiguousFreeLargeGhost = ghostLarge;
+
+        auto* livePage = reinterpret_cast<MockObject*>(bytes + 4096u);
+        livePage->klass   = rt.clsExactPageBuffer;
+        livePage->monitor = nullptr;
+        int32_t tagVal = 8192;
+        std::memcpy(bytes + 4096u + kObjHdr, &tagVal, sizeof(tagVal));
+        rt.contiguousExactPageObj = livePage;
+        rt.heapObjects.push_back(livePage);
+
+        rt.contiguous8kPair = pairMem;
+    }
 }
 
 static bool IsSubclassOfImpl(MockClass* klass, MockClass* klassc, bool checkInterfaces) {
@@ -2713,9 +2935,11 @@ IL2CPP_EXPORT MockClass* SX_API_FN(il2cpp_class_get_interfaces)(MockClass* klass
 IL2CPP_EXPORT void SX_API_FN(il2cpp_class_for_each)(void (*klassReportFunc)(MockClass*, void*), void* userData) {
     EnsureInitialized();
     if (!klassReportFunc) return;
+    RT().inClassForEach.store(true, std::memory_order_release);
     for (MockClass* c : RT().ownedClasses) {
         klassReportFunc(c, userData);
     }
+    RT().inClassForEach.store(false, std::memory_order_release);
 }
 
 IL2CPP_EXPORT const MockType* SX_API_FN(il2cpp_class_enum_basetype)(MockClass* klass) {
@@ -2727,6 +2951,9 @@ IL2CPP_EXPORT MockClass* SX_API_FN(il2cpp_class_get_element_class)(MockClass* kl
 }
 
 IL2CPP_EXPORT int32_t SX_API_FN(il2cpp_class_instance_size)(MockClass* klass) {
+    if (RT().inClassForEach.load(std::memory_order_acquire)) {
+        RT().reentrantClassForEachCalls.fetch_add(1, std::memory_order_relaxed);
+    }
     return klass ? klass->instanceSize : static_cast<int32_t>(kObjHdr);
 }
 
@@ -2763,15 +2990,25 @@ IL2CPP_EXPORT int SX_API_FN(il2cpp_class_get_rank)(const MockClass* klass) {
     return klass ? klass->rank : 0;
 }
 
+IL2CPP_EXPORT uint32_t SX_API_FN(il2cpp_class_get_data_size)(const MockClass* klass) {
+    return klass ? static_cast<uint32_t>(sizeof(klass->staticData)) : 0u;
+}
+
 IL2CPP_EXPORT void* SX_API_FN(il2cpp_class_get_static_field_data)(const MockClass* klass) {
     return klass ? const_cast<uint8_t*>(klass->staticData) : nullptr;
 }
 
 IL2CPP_EXPORT bool SX_API_FN(il2cpp_class_is_subclass_of)(MockClass* klass, MockClass* klassc, bool checkInterfaces) {
+    if (RT().inClassForEach.load(std::memory_order_acquire)) {
+        RT().reentrantClassForEachCalls.fetch_add(1, std::memory_order_relaxed);
+    }
     return IsSubclassOfImpl(klass, klassc, checkInterfaces);
 }
 
 IL2CPP_EXPORT bool SX_API_FN(il2cpp_class_is_assignable_from)(MockClass* klass, MockClass* oklass) {
+    if (RT().inClassForEach.load(std::memory_order_acquire)) {
+        RT().reentrantClassForEachCalls.fetch_add(1, std::memory_order_relaxed);
+    }
     return IsSubclassOfImpl(oklass, klass, true);
 }
 
@@ -2982,13 +3219,12 @@ IL2CPP_EXPORT MockObject* SX_API_FN(il2cpp_object_new)(const MockClass* klass) {
     const size_t sz = (klass->instanceSize > static_cast<int32_t>(kObjHdr))
                           ? static_cast<size_t>(klass->instanceSize)
                           : kPlayerInstSize;
-    auto* mem = static_cast<uint8_t*>(std::calloc(1, sz));
+    std::lock_guard lock(RT().mutex);
+    uint8_t* mem = AllocFromMockHeapLocked(RT(), sz);
     auto* obj = reinterpret_cast<MockObject*>(mem);
     obj->klass = const_cast<MockClass*>(klass);
-    {
-        std::lock_guard lock(RT().mutex);
-        RT().heapObjects.push_back(obj);
-    }
+    obj->monitor = nullptr;
+    RT().heapObjects.push_back(obj);
     return obj;
 }
 
@@ -3110,34 +3346,82 @@ IL2CPP_EXPORT void SX_API_FN(il2cpp_thread_detach)(MockThread* thread) {
     }
 }
 
-// GC & GCHandle
-IL2CPP_EXPORT uint32_t SX_API_FN(il2cpp_gchandle_new)(MockObject* obj, bool) {
+// GC & GCHandle (supports Unity 2019-2022 32-bit uint32_t AND Unity 6000.3+ 64-bit pointer handles)
+static constexpr Il2CppGCHandle kUnity6HandleHighTag =
+    (sizeof(void*) == 8u) ? static_cast<Il2CppGCHandle>(0x00007FFF00000000ULL) : static_cast<Il2CppGCHandle>(0u);
+
+static Il2CppGCHandle EncodeMockGcHandle(size_t oneBasedSlot) noexcept {
+    const auto base = static_cast<Il2CppGCHandle>(oneBasedSlot);
+    return RT().profile.use64BitGcHandle ? (kUnity6HandleHighTag | base) : base;
+}
+
+static size_t DecodeMockGcHandle(Il2CppGCHandle gchandle) noexcept {
+    if (gchandle == 0u) return 0u;
+    if (RT().profile.use64BitGcHandle) {
+        // Catch 32-bit truncation bugs immediately on Unity 6 x64!
+        if ((gchandle & kUnity6HandleHighTag) != kUnity6HandleHighTag) {
+            return 0u;
+        }
+        return static_cast<size_t>(gchandle & static_cast<Il2CppGCHandle>(0xFFFFFFFFu));
+    }
+    return static_cast<size_t>(gchandle);
+}
+
+IL2CPP_EXPORT Il2CppGCHandle SX_API_FN(il2cpp_gchandle_new)(MockObject* obj, bool) {
+    EnsureInitialized();
     std::lock_guard lock(RT().mutex);
     RT().gcHandles.push_back({obj, false, true});
-    return static_cast<uint32_t>(RT().gcHandles.size());
+    return EncodeMockGcHandle(RT().gcHandles.size());
 }
 
-IL2CPP_EXPORT uint32_t SX_API_FN(il2cpp_gchandle_new_weakref)(MockObject* obj, bool) {
+IL2CPP_EXPORT Il2CppGCHandle SX_API_FN(il2cpp_gchandle_new_weakref)(MockObject* obj, bool trackResurrection) {
+    EnsureInitialized();
+    if (trackResurrection) {
+        RT().gcWeakTrackResurrectionCalls.fetch_add(1, std::memory_order_relaxed);
+    }
     std::lock_guard lock(RT().mutex);
     RT().gcHandles.push_back({obj, true, true});
-    return static_cast<uint32_t>(RT().gcHandles.size());
+    return EncodeMockGcHandle(RT().gcHandles.size());
 }
 
-IL2CPP_EXPORT MockObject* SX_API_FN(il2cpp_gchandle_get_target)(uint32_t gchandle) {
-    if (gchandle == 0) return nullptr;
+IL2CPP_EXPORT MockObject* SX_API_FN(il2cpp_gchandle_get_target)(Il2CppGCHandle gchandle) {
+    const size_t slot = DecodeMockGcHandle(gchandle);
+    if (slot == 0u) return nullptr;
     std::lock_guard lock(RT().mutex);
-    const size_t idx = static_cast<size_t>(gchandle - 1);
+    const size_t idx = slot - 1u;
     if (idx >= RT().gcHandles.size() || !RT().gcHandles[idx].alive) return nullptr;
     return RT().gcHandles[idx].target;
 }
 
-IL2CPP_EXPORT void SX_API_FN(il2cpp_gchandle_free)(uint32_t gchandle) {
-    if (gchandle == 0) return;
+IL2CPP_EXPORT void SX_API_FN(il2cpp_gchandle_free)(Il2CppGCHandle gchandle) {
+    const size_t slot = DecodeMockGcHandle(gchandle);
+    if (slot == 0u) return;
     std::lock_guard lock(RT().mutex);
-    const size_t idx = static_cast<size_t>(gchandle - 1);
+    const size_t idx = slot - 1u;
     if (idx < RT().gcHandles.size()) {
         RT().gcHandles[idx].alive = false;
         RT().gcHandles[idx].target = nullptr;
+    }
+}
+
+IL2CPP_EXPORT void SX_API_FN(il2cpp_gchandle_foreach_get_target)(void (*func)(void*, void*), void* userData) {
+    EnsureInitialized();
+    if (!func) return;
+    if (RT().gcWorldStopped.load(std::memory_order_acquire) != 0) {
+        // Real Unity acquires g_HandlesMutex here — calling while world is stopped can deadlock!
+        RT().gcGcHandleForeachWhileStopped.fetch_add(1, std::memory_order_relaxed);
+    }
+    std::vector<MockObject*> targets;
+    {
+        std::lock_guard lock(RT().mutex);
+        for (const auto& entry : RT().gcHandles) {
+            if (entry.alive && !entry.weak && entry.target != nullptr) {
+                targets.push_back(entry.target);
+            }
+        }
+    }
+    for (MockObject* obj : targets) {
+        func(obj, userData);
     }
 }
 
@@ -3150,10 +3434,22 @@ IL2CPP_EXPORT void SX_API_FN(il2cpp_gc_wbarrier_set_field)(MockObject*, void** t
 
 IL2CPP_EXPORT void SX_API_FN(il2cpp_gc_disable)() {
     RT().gcDisableCount.fetch_add(1, std::memory_order_relaxed);
+    RT().gcDisableDepth.fetch_add(1, std::memory_order_acq_rel);
 }
 
 IL2CPP_EXPORT void SX_API_FN(il2cpp_gc_enable)() {
     RT().gcEnableCount.fetch_add(1, std::memory_order_relaxed);
+    RT().gcDisableDepth.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+IL2CPP_EXPORT void SX_API_FN(il2cpp_stop_gc_world)() {
+    RT().gcStopWorldCount.fetch_add(1, std::memory_order_relaxed);
+    RT().gcWorldStopped.fetch_add(1, std::memory_order_acq_rel);
+}
+
+IL2CPP_EXPORT void SX_API_FN(il2cpp_start_gc_world)() {
+    RT().gcWorldStopped.fetch_sub(1, std::memory_order_acq_rel);
+    RT().gcStartWorldCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 IL2CPP_EXPORT void SX_API_FN(il2cpp_gc_foreach_heap)(void (*func)(void*, void*), void* userData) {
@@ -3161,21 +3457,61 @@ IL2CPP_EXPORT void SX_API_FN(il2cpp_gc_foreach_heap)(void (*func)(void*, void*),
     if (!func) return;
     auto& rt = RT();
 
-    // Emit raw non-object BoehmGC blocks BEFORE real objects to prove ObjectScanner
-    // never dereferences word-0 on GC_malloc_atomic allocations.
-    func(rt.gcJunkBadPtr, userData);
-    func(rt.gcJunkLowPtr, userData);
+    // Real Unity BoehmGC asserts I_HOLD_LOCK() (acquired by il2cpp_stop_gc_world)
+    // and expects GC to be disabled so matched objects stay alive through GcRoot creation.
+    if (rt.gcWorldStopped.load(std::memory_order_acquire) <= 0) {
+        rt.gcHeapWalkWithoutStopWorld.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (rt.gcDisableDepth.load(std::memory_order_acquire) <= 0) {
+        rt.gcHeapWalkWithoutDisable.fetch_add(1, std::memory_order_relaxed);
+    }
 
-    std::vector<MockObject*> snapshot;
+    if (rt.forceEmptyHeapWalk.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    // Build exact Unity BoehmGC il2cpp_heap_chunk stream (bdwgc/heapsections.c:14-75):
+    //   - Small-object hblk: (Chunk A: [base, base+hb_sz), Chunk B: [base+hb_sz, base+4096))
+    //   - Large-object hblk: (Chunk A: [base, base+hb_sz), Chunk B: [base+hb_sz, blockEnd))
+    //   - FREE / exact-4096 hblk: single unsplit 4096-multiple chunk
+    std::vector<MockRuntime::MockHeapChunk> chunks;
     {
         std::lock_guard lock(rt.mutex);
-        snapshot = rt.heapObjects;
-    }
-    for (MockObject* obj : snapshot) {
-        if (obj) func(obj, userData);
+        // 1. Trap small-object hblk (64B slots with interior-klass, bad monitors, freed slot & junk)
+        if (rt.trapSmallHblk) {
+            uint8_t* p = rt.trapSmallHblk->bytes;
+            chunks.push_back({p, 64u});
+            chunks.push_back({p + 64u, 4096u - 64u});
+        }
+        // 2. FREE unzeroed hblk (single unsplit 4096B chunk with stale dead Players!)
+        if (rt.trapFreeHblk) {
+            chunks.push_back({rt.trapFreeHblk->bytes, 4096u});
+        }
+        // 3. Live small-object hblks allocated via il2cpp_object_new
+        for (const auto& blk : rt.smallHblks) {
+            uint8_t* p = blk.page->bytes;
+            chunks.push_back({p, blk.slotSize});
+            chunks.push_back({p + blk.slotSize, 4096u - blk.slotSize});
+        }
+        // 4. Live large-object hblks (including 3000B+1096B slack & exact-4096B page object)
+        for (const auto& blk : rt.largeHblks) {
+            auto* p = static_cast<uint8_t*>(blk.start);
+            chunks.push_back({p, blk.usedSize});
+            if (blk.totalSize > blk.usedSize) {
+                chunks.push_back({p + blk.usedSize, blk.totalSize - blk.usedSize});
+            }
+        }
+        // 5. Contiguous 8 KB pair: [FREE 4KB w/ stale LargeBuffer] immediately followed by [live 4KB ExactPageBuffer]
+        if (rt.contiguous8kPair) {
+            auto* p = static_cast<uint8_t*>(rt.contiguous8kPair);
+            chunks.push_back({p, 4096u});
+            chunks.push_back({p + 4096u, 4096u});
+        }
     }
 
-    func(rt.gcJunkAscii, userData);
+    for (MockRuntime::MockHeapChunk& chunk : chunks) {
+        func(&chunk, userData);
+    }
 }
 
 struct MockStackFrameInfo {
@@ -3216,6 +3552,10 @@ IL2CPP_EXPORT uint32_t SX_API_FN(il2cpp_offset_of_array_bounds_in_array_object_h
 
 IL2CPP_EXPORT uint32_t SX_API_FN(il2cpp_offset_of_array_length_in_array_object_header)() {
     return static_cast<uint32_t>(3u * kPtrSize);
+}
+
+IL2CPP_EXPORT uint32_t SX_API_FN(il2cpp_allocation_granularity)() {
+    return static_cast<uint32_t>(2u * kPtrSize);
 }
 
 // Allocator & ICall
@@ -3260,6 +3600,40 @@ IL2CPP_EXPORT int  mock_get_gc_wbarrier_count()       { return RT().gcWriteBarri
 IL2CPP_EXPORT void mock_reset_gc_wbarrier_count()     { RT().gcWriteBarrierCount.store(0, std::memory_order_relaxed); }
 IL2CPP_EXPORT int  mock_get_gc_disable_count()        { return RT().gcDisableCount.load(std::memory_order_relaxed); }
 IL2CPP_EXPORT int  mock_get_gc_enable_count()         { return RT().gcEnableCount.load(std::memory_order_relaxed); }
+IL2CPP_EXPORT int  mock_get_gc_stop_world_count()     { return RT().gcStopWorldCount.load(std::memory_order_relaxed); }
+IL2CPP_EXPORT int  mock_get_gc_start_world_count()    { return RT().gcStartWorldCount.load(std::memory_order_relaxed); }
+IL2CPP_EXPORT int  mock_get_heap_walk_violations() {
+    return RT().gcHeapWalkWithoutStopWorld.load(std::memory_order_relaxed) +
+           RT().gcHeapWalkWithoutDisable.load(std::memory_order_relaxed) +
+           RT().gcGcHandleForeachWhileStopped.load(std::memory_order_relaxed);
+}
+IL2CPP_EXPORT int  mock_get_reentrant_class_for_each_calls() {
+    return RT().reentrantClassForEachCalls.load(std::memory_order_relaxed);
+}
+IL2CPP_EXPORT int  mock_get_weak_track_resurrection_calls() {
+    return RT().gcWeakTrackResurrectionCalls.load(std::memory_order_relaxed);
+}
+IL2CPP_EXPORT void mock_set_force_empty_heap_walk(bool empty) {
+    RT().forceEmptyHeapWalk.store(empty, std::memory_order_release);
+}
+IL2CPP_EXPORT MockObject* mock_get_large_buffer_obj()           { EnsureInitialized(); return RT().largeBufferObj; }
+IL2CPP_EXPORT MockObject* mock_get_exact_page_buffer_obj()      { EnsureInitialized(); return RT().exactPageBufferObj; }
+IL2CPP_EXPORT MockObject* mock_get_contiguous_exact_page_obj()  { EnsureInitialized(); return RT().contiguousExactPageObj; }
+IL2CPP_EXPORT MockObject* mock_get_contiguous_free_large_ghost() { EnsureInitialized(); return RT().contiguousFreeLargeGhost; }
+IL2CPP_EXPORT void mock_get_trap_ptrs(void** outInterior, void** outInvalidMonitor, void** outFreeGhost) {
+    EnsureInitialized();
+    if (outInterior)       *outInterior       = RT().interiorTrapPtr;
+    if (outInvalidMonitor) *outInvalidMonitor = RT().invalidMonitorTrapPtr;
+    if (outFreeGhost)      *outFreeGhost      = RT().freeHblkGhostPtr;
+}
+IL2CPP_EXPORT void mock_attach_valid_monitor(MockObject* obj) {
+    EnsureInitialized();
+    if (obj) obj->monitor = &RT().dummyMonitorData[0];
+}
+IL2CPP_EXPORT bool mock_uses_64bit_gchandle() {
+    EnsureInitialized();
+    return RT().profile.use64BitGcHandle;
+}
 IL2CPP_EXPORT int  mock_get_wrong_ctor_count()        { return RT().wrongCtorCallCount.load(std::memory_order_relaxed); }
 
 IL2CPP_EXPORT void mock_set_nullable_mono_layout(bool monoLayout) {

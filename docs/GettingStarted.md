@@ -184,7 +184,7 @@ bool isFloat = (f.GetType().Kind() == Sx::TypeEnum::R4);
 
 ### 3.6 Runtime Exports (`Core/Exports.hpp`)
 
-`Exports.hpp` resolves and stores all 166 IL2CPP C-API exports (76 required, 90 optional) in `Sx::GetExports()`. It is mainly used automatically by `Sx::Init()`, and can also accept a custom resolver or auto-recover obfuscated prefixed/suffixed `il2cpp_*` names. → Full guide: [Exports](features/core/Exports.md)
+`Exports.hpp` resolves and stores all 165 IL2CPP C-API exports (76 required, 89 optional) in `Sx::GetExports()`. It is mainly used automatically by `Sx::Init()`, and can also accept a custom resolver or auto-recover obfuscated prefixed/suffixed `il2cpp_*` names. → Full guide: [Exports](features/core/Exports.md)
 
 ```cpp
 const auto& ex = Sx::GetExports();

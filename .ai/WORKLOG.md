@@ -187,3 +187,31 @@
 - **Verification:**
   - Automated per-feature documentation verification -> exit code `0` (**0 errors, 0 warnings**): `80/80` feature pages created (`57–96` lines, `281` code fences), `80/80` linked in `docs/APIReference.md` & across the 9 overview guides, `87/87` component coverage + `third_party/titanox`, `0` `obsidian` hits across all `95` human docs (`obsidian_vault/` untouched `105/105`), `2,021` `Sx`/`titanox` chains / `680` `Type::Member` pairs / `547` macros / `993` member calls / `1,160` API table symbols verified against `89` headers, `963` links & `17` anchors (`0` broken), `0` privacy/secret hits, `0` C++/build files modified.
 - **Open issues:** No C++ code or build files were changed; prior MSBuild/CMake/CTest verification remains valid.
+
+
+---
+
+### 2026-12-23 — Real BoehmGC `ObjectScanner` ABI Rewrite, Unity 6 64-Bit `Il2CppGCHandle`, `ObjectInspector` Hardening & Docs Sync
+- **When:** 2026-12-23
+- **Request:** Audit `ObjectScanner`, `ObjectInspector`, `GcHandle`, and all `Exports.hpp` signatures against real Unity `2022.3` and Unity 6 (`6000.3` / `6000.5`) `libil2cpp` + BoehmGC (`bdwgc`), fix all critical ABI/locking/safety bugs, expand mock + unit test coverage, and synchronize human docs, `obsidian_vault/`, and `.ai/` records.
+- **Why:**
+  - `ObjectScanner` treated `il2cpp_gc_foreach_heap`'s callback argument as `Il2CppObject*` instead of `const il2cpp_heap_chunk*` (`{ void* start; uint32_t size; }`), returning 0 objects on real Unity, called `il2cpp_gc_foreach_heap` without `il2cpp_stop_gc_world`/`il2cpp_start_gc_world` (`GC_ASSERT(I_HOLD_LOCK())` abort / data race), and invoked `ClassMatchesTarget` (`Class::Init`) reentrantly inside `il2cpp_class_for_each`.
+  - Unity 6 (`6000.3+`) widened `Il2CppGCHandle` from `uint32_t` to `void*` (64-bit pointer), causing guaranteed truncation crashes in `GcHandle` and `Exports.hpp` on 64-bit Unity 6; `GcWeakRef(..., trackResurrection=true)` also triggered BoehmGC `NotSupported`/`IL2CPP_NOT_IMPLEMENTED` aborts; and `Exports.hpp` carried an unused phantom export `il2cpp_array_addr_with_size`.
+  - `ObjectInspector` lacked `SafeMem` guards for live ImGui/render-thread reads, missed `FieldAttr::HasFieldRVA` and `il2cpp_class_get_data_size` bounds checks on static fields, and lacked depth-cap/cycle guards on class parent-chain walks.
+- **What:**
+  - **Code & Tests (9 files):**
+    - `include/SxIL2CPP/Core/Types.hpp`, `include/SxIL2CPP/Core/Exports.hpp`, `include/SxIL2CPP/Core/GcHandle.hpp`, `src/Core/GcHandle.cpp`: Introduced `using Il2CppGCHandle = uintptr_t;`, migrated `il2cpp_gchandle_*` and `GcRoot`/`GcPinned`/`GcWeakRef` `.Handle()`/`.Release()` to `Il2CppGCHandle`, downgraded `GcWeakRef(obj, true)` with `SX_LOG_WARN`, and removed phantom `il2cpp_array_addr_with_size` (`165` exports total: `76` REQ + `89` OPT).
+    - `include/SxIL2CPP/Inspector/ObjectScanner.hpp`, `src/Inspector/ObjectScanner.cpp`: Rewrote `FindHeapObjects` with two-phase `PopulateValidClasses`, `ScopedGcDisable` + `ScopedStopGcWorld` (zero allocs/locks/IL2CPP calls while stopped), single-pass BoehmGC 4 KB `hblk` 1-chunk lookbehind (`Il2CppHeapChunk`) + `SafeMem::IsReadable` + `monitor` sanity + automatic `il2cpp_gchandle_foreach_get_target` fallback; added zero-world-stop `FindGCHandleObjects`.
+    - `src/Inspector/ObjectInspector.cpp`: Guarded live object/field/string/array/struct/static reads with `SafeMem::ReadNoFault`/`IsReadable`, added `<rva>` (`FieldAttr::HasFieldRVA`) & `<out-of-bounds>` (`il2cpp_class_get_data_size`) checks, added depth cap (`64`) + cycle guard on parent chains, added `il2cpp_type_is_byref` handling, and standardized init/export checks.
+    - `tests/MockGameAssembly.cpp`, `tests/TestRunner.cpp`: Added 64-bit Unity 6 `Il2CppGCHandle` tests, `GcWeakRef` downgrade tests, realistic 4 KB `hblk` chunk emission (small/large/exact-page/free-block/interior-`klass`/bad-`monitor` traps + `StopWorld`/`GC_disable`/non-reentrant `class_for_each` assertions), `FindGCHandleObjects` tests, and `ObjectInspector` RVA/OOB/`SafeMem` tests.
+  - **Docs, Vault & `.ai/` (15 files):**
+    - Human docs: `docs/features/tooling/ObjectScanner.md`, `docs/features/tooling/ObjectInspector.md`, `docs/features/core/GcHandle.md`, `docs/features/core/Types.md`, `docs/APIReference.md`, `docs/DevBridgeAndTooling.md`, `docs/GettingStarted.md`.
+    - AI vault: `obsidian_vault/07 - Dumpers Binary & Tooling/ObjectScanner.md`, `obsidian_vault/07 - Dumpers Binary & Tooling/ObjectInspector.md`, `obsidian_vault/07 - Dumpers Binary & Tooling/_Dumpers & Tooling MOC.md`, `obsidian_vault/02 - Platform & Core/GcHandle & WriteBarrier.md`, `obsidian_vault/02 - Platform & Core/Exports.md`, `obsidian_vault/02 - Platform & Core/Types & Handles.md`.
+    - `.ai/`: `.ai/GOTCHAS.md`, `.ai/WORKLOG.md`.
+- **How:** Preserved 100% source compatibility for `FindHeapObjects` while adding `FindGCHandleObjects`, using `uintptr_t` for `Il2CppGCHandle` so 32-bit Unity 2019–2022 zero-extends cleanly while 64-bit Unity 6 (`6000.3+`) pointer handles remain intact, and kept human docs strictly decoupled from `obsidian_vault/`.
+- **Verification:**
+  - MSVC x64 Release (`/W4 /WX` + `SX_HEADER_HYGIENE_TESTS=ON`): `4/4` CTest profiles passed (`default`, `unity2022_corefx`, `unity2019_mono`, `unity6_obfuscated`), 0 warnings.
+  - MSVC x64 Release with all 7 opt-in modules enabled (`DEVBRIDGE`, `PROFILES`, `CRASHGUARD`, `BINARY_ANALYSIS`, `COROUTINES`, `TRACER`, `WATCH`) + `SX_HEADER_HYGIENE_TESTS=ON` + `/W4 /WX`: `4/4` CTest profiles passed, 0 warnings.
+  - MSVC Win32 (32-bit) Release (`/W4 /WX`): `4/4` CTest profiles passed, 0 warnings.
+  - Verified doc decoupling (`0` `obsidian_vault` references in `docs/` & `README.md`), `README.md` line 1 intact, zero stale `il2cpp_array_addr_with_size` / `166` export hits, relative link integrity across modified docs, and zero hardcoded local paths or secrets.
+- **Open issues:** Live testing on shipping Unity `2022.3` and Unity 6 (`6000.3+`/`6000.5`) binaries (including `il2cpp_custom_attrs_construct` 2-arg signature on Unity `6000.5` if ever used in `src/`) remains a runtime follow-up.

@@ -26,7 +26,7 @@ platforms:
 
 ## Plain-English Overview
 
-`Core/Exports.hpp` owns the master `SX_IL2CPP_EXPORTS(REQ, OPT)` X-macro table of **115+ IL2CPP C API functions** (split into **required** `REQ` and **optional** `OPT` exports) and implements `SxIL2CPP_v2`'s **two-pass export resolution engine**:
+`Core/Exports.hpp` owns the master `SX_IL2CPP_EXPORTS(REQ, OPT)` X-macro table of **165 IL2CPP C API functions** (`76` required `REQ` + `89` optional `OPT`, with `il2cpp_gchandle_*` typed using pointer-width `Il2CppGCHandle = uintptr_t` for Unity 2019–6000.5 ABI parity) and implements `SxIL2CPP_v2`'s **two-pass export resolution engine**:
 
 1. **Pass 1 (Zero Table Scan Fast Path):** Calls the user's optional `CustomExportResolver` and `Sx::Platform::GetSymbol` directly for each export. On clean builds, initialization finishes with zero export-table scanning.
 2. **Pass 2 (Single-Pass `O(S)` Obfuscated Affix Recovery):** Triggered *only* when any `REQ` export is missing. Walks the module's export table **once** via [EnumerateExports](DynLib.md):
@@ -61,7 +61,7 @@ Every `REQ` entry must resolve for `Sx::Init()` to succeed; every `OPT` entry ma
 | **Property** | `il2cpp_property_get_name`, `il2cpp_property_get_get_method`, `il2cpp_property_get_set_method`, `il2cpp_property_get_flags`, `il2cpp_property_get_parent` | — |
 | **Object & Invoke** | `il2cpp_object_new`, `il2cpp_object_get_class`, `il2cpp_object_unbox`, `il2cpp_value_box`, `il2cpp_runtime_invoke` | `il2cpp_object_get_size`, `il2cpp_object_get_virtual_method`, `il2cpp_runtime_invoke_convert_args`, `il2cpp_runtime_class_init`, `il2cpp_runtime_object_init`, `il2cpp_runtime_object_init_exception` |
 | **String** | `il2cpp_string_new`, `il2cpp_string_new_len`, `il2cpp_string_new_utf16`, `il2cpp_string_length`, `il2cpp_string_chars` | `il2cpp_string_new_wrapper`, `il2cpp_string_intern`, `il2cpp_string_is_interned` |
-| **Array** | `il2cpp_array_new`, `il2cpp_array_length`, `il2cpp_array_class_get` | `il2cpp_array_get_byte_length`, `il2cpp_array_new_specific`, `il2cpp_array_element_size`, `il2cpp_array_addr_with_size` |
+| **Array** | `il2cpp_array_new`, `il2cpp_array_length`, `il2cpp_array_class_get` | `il2cpp_array_get_byte_length`, `il2cpp_array_new_specific`, `il2cpp_array_element_size` |
 | **Thread** | `il2cpp_thread_current`, `il2cpp_thread_attach`, `il2cpp_thread_detach` | `il2cpp_thread_get_all_attached_threads`, `il2cpp_is_vm_thread`, `il2cpp_current_thread_walk_frame_stack` |
 | **GC & GCHandle** | `il2cpp_gchandle_new`, `il2cpp_gchandle_free`, `il2cpp_gchandle_get_target` | `il2cpp_gchandle_new_weakref`, `il2cpp_gchandle_foreach_get_target`, `il2cpp_gc_wbarrier_set_field`, `il2cpp_gc_collect`, `il2cpp_gc_disable`, `il2cpp_gc_enable`, `il2cpp_gc_is_disabled`, `il2cpp_gc_get_used_size`, `il2cpp_gc_get_heap_size`, `il2cpp_gc_foreach_heap`, `il2cpp_stop_gc_world`, `il2cpp_start_gc_world` |
 | **VM Header Helpers** | — | `il2cpp_object_header_size`, `il2cpp_array_object_header_size`, `il2cpp_offset_of_array_length_in_array_object_header`, `il2cpp_offset_of_array_bounds_in_array_object_header`, `il2cpp_allocation_granularity` |

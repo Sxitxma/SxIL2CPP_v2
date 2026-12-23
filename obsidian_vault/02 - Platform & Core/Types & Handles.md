@@ -32,7 +32,7 @@ platforms:
 
 `Core/Types.hpp` defines the ABI-neutral foundation of the entire IL2CPP reflection and managed-object layer:
 1. **Opaque C-ABI Forward Declarations** (`Il2CppDomain`, `Il2CppClass`, `FieldInfo`, `MethodInfo`, `Il2CppObject`, etc.) — keeping SxIL2CPP 100% decoupled from Unity version-specific struct headers.
-2. **Core C-ABI Type Aliases** (`Il2CppChar`, `Il2CppArraySize`, `Il2CppMethodPointer`).
+2. **Core C-ABI Type Aliases** (`Il2CppChar`, `Il2CppArraySize`, `Il2CppGCHandle`, `Il2CppMethodPointer`).
 3. **`Sx::ManagedHandleTag` & the `Sx::ManagedHandle` C++20 Concept** — enforcing pointer-sized, trivially copyable, non-owning GC handle semantics across `API/`, `System/`, `Unity/`, and user `Sx::Mirror` types.
 4. **`Sx::TypeEnum` (`IL2CPP_TYPE_*`)** and **ECMA-335 metadata bitmasks** (`FieldAttr`, `MethodAttr`, `TypeAttr`, `ParamAttr`).
 
@@ -61,6 +61,7 @@ Global type aliases:
 ```cpp
 using Il2CppChar          = char16_t;
 using Il2CppArraySize     = uintptr_t;
+using Il2CppGCHandle      = uintptr_t;
 using Il2CppMethodPointer = void (*)();
 ```
 

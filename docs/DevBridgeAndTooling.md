@@ -33,7 +33,7 @@ Each inspection and diagnostics tool below has its own short guide with quick ex
 | `Sx::Inspector::DumpStaticFields(klass, opts)` | Dumps static fields without running static constructors (`.cctor`) |
 | `InspectOptions` | `maxDepth = 3`, `maxArrayElements = 16`, `maxStringLength = 256`, `includeInherited = true`, `includeStatic = false`, `includeAddresses = true`, `includeFieldOffsets = true` |
 
-**Must know:** Performs zero managed allocations, handles circular object graphs safely (`<cycle>`), and never triggers `.cctor`.
+**Must know:** Performs zero managed allocations, guards live memory reads with `SafeMem` for safe ImGui/render-thread inspection, handles object & parent-chain cycles safely, skips RVA/out-of-bounds static slots (`<rva>` / `<out-of-bounds>`), and never triggers `.cctor`.
 
 ```cpp
 #include "./SxIL2CPP_v2/inspector.h"
@@ -51,13 +51,14 @@ void PrintPlayer(Sx::Object player) {
 
 ## 2. GC Heap Object Scanner (`Inspector/ObjectScanner.hpp`)
 
-`FindHeapObjects` scans IL2CPP's BoehmGC heap for every live instance of a class or interface. Use it to locate pure C# singletons and managers (like `Inventory` or `NetworkClient`) that do not inherit `UnityEngine.Object` and cannot be found with `GameObject::FindObjectsByType`. → Full guide: [ObjectScanner](features/tooling/ObjectScanner.md)
+`FindHeapObjects` scans IL2CPP's BoehmGC heap (`hblk` chunk pairs) for live instances of a class or interface, and `FindGCHandleObjects` scans live strong/pinned GCHandles with zero world-stop. Use them to locate pure C# singletons and managers (like `Inventory` or `NetworkClient`) that do not inherit `UnityEngine.Object` and cannot be found with `GameObject::FindObjectsByType`. → Full guide: [ObjectScanner](features/tooling/ObjectScanner.md)
 
 | API | What it does |
 | --- | --- |
-| `Sx::Inspector::FindHeapObjects(klass, includeSubclasses = true, maxResults = 4096)` | Returns `std::vector<Sx::GcRoot<Il2CppObject>>` of live matching instances |
+| `Sx::Inspector::FindHeapObjects(klass, includeSubclasses = true, maxResults = 4096)` | Walks BoehmGC `hblk` chunks safely (with `il2cpp_gchandle_foreach_get_target` fallback) and returns `std::vector<Sx::GcRoot<Il2CppObject>>` |
+| `Sx::Inspector::FindGCHandleObjects(klass, includeSubclasses = true, maxResults = 4096)` | Scans strong/pinned GCHandles with zero world-stop — great for ImGui menus |
 
-**Must know:** Release the returned `GcRoot` vector once you are done so you don't keep objects pinned across scene unloads. Returns an empty vector cleanly if `il2cpp_gc_foreach_heap` is missing.
+**Must know:** Release the returned `GcRoot` vector promptly so you don't keep objects pinned across scene unloads. `FindHeapObjects` automatically falls back to `il2cpp_gchandle_foreach_get_target` if `il2cpp_gc_foreach_heap` is missing; for `UnityEngine.Object`, also check `m_CachedPtr != nullptr` due to BoehmGC lazy sweeping.
 
 ```cpp
 #include "./SxIL2CPP_v2/inspector.h"

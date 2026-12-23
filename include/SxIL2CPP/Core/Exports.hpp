@@ -156,7 +156,6 @@
     OPT(uint32_t,              il2cpp_array_get_byte_length,                       (Il2CppArray*))                      \
     OPT(Il2CppArray*,          il2cpp_array_new_specific,                          (Il2CppClass*, Il2CppArraySize))     \
     OPT(int,                   il2cpp_array_element_size,                          (const Il2CppClass*))                \
-    OPT(char*,                 il2cpp_array_addr_with_size,                        (Il2CppArray*, int32_t, uintptr_t))  \
                                                                                                                         \
     /* Thread */                                                                                                        \
     REQ(Il2CppThread*,         il2cpp_thread_current,                              ())                                  \
@@ -167,10 +166,10 @@
     OPT(void,                  il2cpp_current_thread_walk_frame_stack,             (void (*)(const void*, void*), void*)) \
                                                                                                                         \
     /* GC & GCHandle */                                                                                                 \
-    REQ(uint32_t,              il2cpp_gchandle_new,                                (Il2CppObject*, bool))               \
-    REQ(void,                  il2cpp_gchandle_free,                               (uint32_t))                          \
-    REQ(Il2CppObject*,         il2cpp_gchandle_get_target,                         (uint32_t))                          \
-    OPT(uint32_t,              il2cpp_gchandle_new_weakref,                        (Il2CppObject*, bool))               \
+    REQ(Il2CppGCHandle,        il2cpp_gchandle_new,                                (Il2CppObject*, bool))               \
+    REQ(void,                  il2cpp_gchandle_free,                               (Il2CppGCHandle))                    \
+    REQ(Il2CppObject*,         il2cpp_gchandle_get_target,                         (Il2CppGCHandle))                    \
+    OPT(Il2CppGCHandle,        il2cpp_gchandle_new_weakref,                        (Il2CppObject*, bool))               \
     OPT(void,                  il2cpp_gchandle_foreach_get_target,                 (void (*)(void*, void*), void*))     \
     OPT(void,                  il2cpp_gc_wbarrier_set_field,                       (Il2CppObject*, void**, void*))      \
     OPT(void,                  il2cpp_gc_collect,                                  (int))                               \

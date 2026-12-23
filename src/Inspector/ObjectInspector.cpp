@@ -1,6 +1,8 @@
 #include "../../include/SxIL2CPP/Inspector/ObjectInspector.hpp"
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
+#include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Core/RuntimeLayout.hpp"
+#include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 
 #include <algorithm>
 #include <cinttypes>
@@ -13,8 +15,10 @@ namespace Sx::Inspector {
 
 namespace {
 
-constexpr size_t kThreadStaticSentinel = static_cast<size_t>(-1);
-constexpr size_t kMaxReasonableOffset  = 0x01000000u;
+constexpr size_t   kThreadStaticSentinel = static_cast<size_t>(-1);
+constexpr size_t   kMaxReasonableOffset  = 0x01000000u;
+constexpr int      kMaxInheritanceDepth  = 64;
+constexpr uint32_t kMaxArraySanityLen    = 100000000u;
 
 struct DumpContext {
     const Exports&                  ex;
@@ -60,7 +64,7 @@ void AppendHexOffset(std::string& out, size_t offset) {
 }
 
 std::string GetClassFullName(const Exports& ex, Il2CppClass* klass) {
-    if (klass == nullptr) {
+    if (klass == nullptr || !Platform::SafeMem::IsReadable(klass, sizeof(void*))) {
         return "<null-class>";
     }
     const char* ns   = ex.il2cpp_class_get_namespace ? ex.il2cpp_class_get_namespace(klass) : nullptr;
@@ -75,23 +79,78 @@ std::string GetClassFullName(const Exports& ex, Il2CppClass* klass) {
 }
 
 template <typename T>
-T ReadUnaligned(const void* addr) noexcept {
-    T val{};
-    std::memcpy(&val, addr, sizeof(T));
-    return val;
+bool SafeRead(const void* addr, T& out) noexcept {
+    return Platform::SafeMem::ReadNoFault(addr, out);
 }
 
-void AppendEscapedUtf16(std::string& out, const Il2CppChar* chars, int32_t len, size_t maxLen) {
+size_t EstimateFieldStorageSize(const Exports& ex, const Il2CppType* type) noexcept {
+    if (type == nullptr || !ex.il2cpp_type_get_type) {
+        return 1u;
+    }
+    if (ex.il2cpp_type_is_byref && ex.il2cpp_type_is_byref(type)) {
+        return sizeof(void*);
+    }
+
+    const auto te = static_cast<TypeEnum>(ex.il2cpp_type_get_type(type));
+    switch (te) {
+        case TypeEnum::Boolean:
+        case TypeEnum::I1:
+        case TypeEnum::U1:
+            return 1u;
+        case TypeEnum::Char:
+        case TypeEnum::I2:
+        case TypeEnum::U2:
+            return 2u;
+        case TypeEnum::I4:
+        case TypeEnum::U4:
+        case TypeEnum::R4:
+            return 4u;
+        case TypeEnum::I8:
+        case TypeEnum::U8:
+        case TypeEnum::R8:
+            return 8u;
+        case TypeEnum::I:
+        case TypeEnum::U:
+        case TypeEnum::Ptr:
+        case TypeEnum::FnPtr:
+        case TypeEnum::String:
+        case TypeEnum::Class:
+        case TypeEnum::Object:
+        case TypeEnum::Array:
+        case TypeEnum::SzArray:
+            return sizeof(void*);
+        case TypeEnum::ValueType:
+        case TypeEnum::GenericInst: {
+            if (ex.il2cpp_class_from_type && ex.il2cpp_class_is_valuetype) {
+                Il2CppClass* klass = ex.il2cpp_class_from_type(type);
+                if (klass != nullptr && ex.il2cpp_class_is_valuetype(klass)) {
+                    if (ex.il2cpp_class_value_size) {
+                        uint32_t align = 0u;
+                        const int32_t vsz = ex.il2cpp_class_value_size(klass, &align);
+                        if (vsz > 0) {
+                            return static_cast<size_t>(vsz);
+                        }
+                    }
+                    return 1u;
+                }
+            }
+            return sizeof(void*);
+        }
+        default:
+            return 1u;
+    }
+}
+
+void AppendEscapedUtf16(std::string& out, const Il2CppChar* chars, size_t totalLen, size_t availLen, size_t maxLen) {
     out.push_back('"');
-    const size_t total = static_cast<size_t>(len);
-    const size_t limit = (std::min)(total, maxLen);
+    const size_t limit = (std::min)(availLen, maxLen);
     for (size_t i = 0; i < limit; ++i) {
         const uint32_t unit = static_cast<uint32_t>(chars[i]);
 
         // Decode UTF-16 surrogate pairs into valid 4-byte UTF-8 (never CESU-8).
         if (unit >= 0xD800u && unit <= 0xDBFFu) {
-            if ((i + 1) < total) {
-                const uint32_t low = static_cast<uint32_t>(chars[i + 1]);
+            if ((i + 1u) < availLen) {
+                const uint32_t low = static_cast<uint32_t>(chars[i + 1u]);
                 if (low >= 0xDC00u && low <= 0xDFFFu) {
                     const uint32_t cp = 0x10000u + (((unit - 0xD800u) << 10u) | (low - 0xDC00u));
                     out.push_back(static_cast<char>(0xF0u | (cp >> 18u)));
@@ -138,7 +197,7 @@ void AppendEscapedUtf16(std::string& out, const Il2CppChar* chars, int32_t len, 
                 break;
         }
     }
-    if (total > maxLen) {
+    if (totalLen > maxLen) {
         out.append("...");
     }
     out.push_back('"');
@@ -155,30 +214,54 @@ void FormatStringObject(DumpContext& ctx, Il2CppString* str) {
         ctx.out.push_back('>');
         return;
     }
+    if (!Platform::SafeMem::IsReadable(str, ctx.layout.objectHeaderSize + sizeof(int32_t))) {
+        ctx.out.append("<unreadable-string>");
+        return;
+    }
 
     const int32_t len = ctx.ex.il2cpp_string_length(str);
     if (len < 0 || len > 10000000) {
         ctx.out.append("<invalid-string>");
         return;
     }
+    if (len == 0) {
+        ctx.out.append("\"\"");
+        return;
+    }
+
     const Il2CppChar* chars = ctx.ex.il2cpp_string_chars(str);
-    if (chars == nullptr && len > 0) {
+    if (chars == nullptr) {
         ctx.out.append("<invalid-string>");
         return;
     }
-    AppendEscapedUtf16(ctx.out, chars, len, ctx.opts.maxStringLength);
+
+    // Copy the bounded UTF-16 slice via ReadNoFault so concurrent game-thread
+    // mutations or unmapped pages cannot fault during ImGui inspection.
+    const size_t totalLen    = static_cast<size_t>(len);
+    const size_t charsToCopy = (ctx.opts.maxStringLength < totalLen)
+                                   ? (ctx.opts.maxStringLength + 1u)
+                                   : totalLen;
+    std::vector<Il2CppChar> localChars(charsToCopy);
+    if (!Platform::SafeMem::ReadNoFault(chars, localChars.data(), charsToCopy * sizeof(Il2CppChar))) {
+        ctx.out.append("<unreadable-string>");
+        return;
+    }
+
+    AppendEscapedUtf16(ctx.out, localChars.data(), totalLen, charsToCopy, ctx.opts.maxStringLength);
 }
 
 void FormatPrimitive(std::string& out, TypeEnum typeEnum, const void* addr) {
     char buf[64];
     switch (typeEnum) {
         case TypeEnum::Boolean: {
-            const uint8_t b = ReadUnaligned<uint8_t>(addr);
-            out.append(b != 0 ? "true" : "false");
+            uint8_t b = 0u;
+            if (!SafeRead(addr, b)) { out.append("<unreadable>"); return; }
+            out.append(b != 0u ? "true" : "false");
             return;
         }
         case TypeEnum::Char: {
-            const uint16_t ch = ReadUnaligned<uint16_t>(addr);
+            uint16_t ch = 0u;
+            if (!SafeRead(addr, ch)) { out.append("<unreadable>"); return; }
             if (ch >= 0x20u && ch < 0x7Fu) {
                 std::snprintf(buf, sizeof(buf), "'%c' (0x%04X)", static_cast<char>(ch), ch);
             } else {
@@ -187,52 +270,85 @@ void FormatPrimitive(std::string& out, TypeEnum typeEnum, const void* addr) {
             out.append(buf);
             return;
         }
-        case TypeEnum::I1:
-            std::snprintf(buf, sizeof(buf), "%" PRId8, ReadUnaligned<int8_t>(addr));
+        case TypeEnum::I1: {
+            int8_t v = 0;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRId8, v);
             out.append(buf);
             return;
-        case TypeEnum::U1:
-            std::snprintf(buf, sizeof(buf), "%" PRIu8, ReadUnaligned<uint8_t>(addr));
+        }
+        case TypeEnum::U1: {
+            uint8_t v = 0u;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRIu8, v);
             out.append(buf);
             return;
-        case TypeEnum::I2:
-            std::snprintf(buf, sizeof(buf), "%" PRId16, ReadUnaligned<int16_t>(addr));
+        }
+        case TypeEnum::I2: {
+            int16_t v = 0;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRId16, v);
             out.append(buf);
             return;
-        case TypeEnum::U2:
-            std::snprintf(buf, sizeof(buf), "%" PRIu16, ReadUnaligned<uint16_t>(addr));
+        }
+        case TypeEnum::U2: {
+            uint16_t v = 0u;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRIu16, v);
             out.append(buf);
             return;
-        case TypeEnum::I4:
-            std::snprintf(buf, sizeof(buf), "%" PRId32, ReadUnaligned<int32_t>(addr));
+        }
+        case TypeEnum::I4: {
+            int32_t v = 0;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRId32, v);
             out.append(buf);
             return;
-        case TypeEnum::U4:
-            std::snprintf(buf, sizeof(buf), "%" PRIu32, ReadUnaligned<uint32_t>(addr));
+        }
+        case TypeEnum::U4: {
+            uint32_t v = 0u;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRIu32, v);
             out.append(buf);
             return;
-        case TypeEnum::I8:
-            std::snprintf(buf, sizeof(buf), "%" PRId64, ReadUnaligned<int64_t>(addr));
+        }
+        case TypeEnum::I8: {
+            int64_t v = 0;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRId64, v);
             out.append(buf);
             return;
-        case TypeEnum::U8:
-            std::snprintf(buf, sizeof(buf), "%" PRIu64, ReadUnaligned<uint64_t>(addr));
+        }
+        case TypeEnum::U8: {
+            uint64_t v = 0u;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%" PRIu64, v);
             out.append(buf);
             return;
-        case TypeEnum::R4:
-            std::snprintf(buf, sizeof(buf), "%.6g", static_cast<double>(ReadUnaligned<float>(addr)));
+        }
+        case TypeEnum::R4: {
+            float v = 0.0f;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%.6g", static_cast<double>(v));
             out.append(buf);
             return;
-        case TypeEnum::R8:
-            std::snprintf(buf, sizeof(buf), "%.12g", ReadUnaligned<double>(addr));
+        }
+        case TypeEnum::R8: {
+            double v = 0.0;
+            if (!SafeRead(addr, v)) { out.append("<unreadable>"); return; }
+            std::snprintf(buf, sizeof(buf), "%.12g", v);
             out.append(buf);
             return;
+        }
         case TypeEnum::I:
         case TypeEnum::U:
         case TypeEnum::Ptr:
-        case TypeEnum::FnPtr:
-            AppendPtr(out, ReadUnaligned<const void*>(addr));
+        case TypeEnum::FnPtr: {
+            const void* p = nullptr;
+            if (!SafeRead(addr, p)) { out.append("<unreadable>"); return; }
+            AppendPtr(out, p);
             return;
+        }
         default:
             out.append("<unsupported>");
             return;
@@ -246,6 +362,10 @@ void DumpStructFields(DumpContext& ctx, Il2CppClass* structClass, const uint8_t*
     ctx.out.append(GetClassFullName(ctx.ex, structClass));
     if (depth >= ctx.opts.maxDepth) {
         ctx.out.append(" { ... }");
+        return;
+    }
+    if (!Platform::SafeMem::IsReadable(structBase, 1u)) {
+        ctx.out.append(" <unreadable>");
         return;
     }
 
@@ -274,7 +394,9 @@ void DumpStructFields(DumpContext& ctx, Il2CppClass* structClass, const uint8_t*
             ctx.out.push_back(')');
         }
         ctx.out.append(" = ");
-        if (fType != nullptr) {
+        if (relOff > kMaxReasonableOffset) {
+            ctx.out.append("<invalid-offset>");
+        } else if (fType != nullptr) {
             DumpValue(ctx, fType, structBase + relOff, depth + 1, indent + 1);
         } else {
             ctx.out.append("<unknown-type>");
@@ -290,9 +412,22 @@ void DumpArrayObject(DumpContext& ctx, Il2CppArray* arr, int depth, int indent) 
         ctx.out.append("null");
         return;
     }
+    if (!Platform::SafeMem::IsReadable(arr, ctx.layout.arrayHeaderSize)) {
+        ctx.out.append("<unreadable-array @ ");
+        AppendPtr(ctx.out, arr);
+        ctx.out.push_back('>');
+        return;
+    }
 
     Il2CppClass* arrClass = ctx.ex.il2cpp_object_get_class(reinterpret_cast<Il2CppObject*>(arr));
-    const uint32_t len    = ctx.ex.il2cpp_array_length ? ctx.ex.il2cpp_array_length(arr) : 0u;
+    if (arrClass == nullptr || !Platform::SafeMem::IsReadable(arrClass, sizeof(void*))) {
+        ctx.out.append("<invalid-array @ ");
+        AppendPtr(ctx.out, arr);
+        ctx.out.push_back('>');
+        return;
+    }
+
+    const uint32_t len = ctx.ex.il2cpp_array_length ? ctx.ex.il2cpp_array_length(arr) : 0u;
 
     ctx.out.append(GetClassFullName(ctx.ex, arrClass));
     char lenBuf[32];
@@ -303,7 +438,7 @@ void DumpArrayObject(DumpContext& ctx, Il2CppArray* arr, int depth, int indent) 
         AppendPtr(ctx.out, arr);
     }
 
-    if (depth >= ctx.opts.maxDepth || len == 0u || !ctx.ex.il2cpp_class_get_element_class) {
+    if (depth >= ctx.opts.maxDepth || len == 0u || len > kMaxArraySanityLen || !ctx.ex.il2cpp_class_get_element_class) {
         return;
     }
 
@@ -320,7 +455,7 @@ void DumpArrayObject(DumpContext& ctx, Il2CppArray* arr, int depth, int indent) 
     VisitingScope visitGuard(ctx, arr);
 
     Il2CppClass* elemClass = ctx.ex.il2cpp_class_get_element_class(arrClass);
-    if (elemClass == nullptr) {
+    if (elemClass == nullptr || !Platform::SafeMem::IsReadable(elemClass, sizeof(void*))) {
         return;
     }
 
@@ -367,6 +502,17 @@ void DumpValue(DumpContext& ctx, const Il2CppType* type, const void* addr, int d
         return;
     }
 
+    if (ctx.ex.il2cpp_type_is_byref && ctx.ex.il2cpp_type_is_byref(type)) {
+        const void* refTarget = nullptr;
+        if (!SafeRead(addr, refTarget)) {
+            ctx.out.append("<unreadable>");
+            return;
+        }
+        ctx.out.append("ref ");
+        AppendPtr(ctx.out, refTarget);
+        return;
+    }
+
     const auto typeEnum = static_cast<TypeEnum>(ctx.ex.il2cpp_type_get_type(type));
     switch (typeEnum) {
         case TypeEnum::Boolean:
@@ -389,14 +535,22 @@ void DumpValue(DumpContext& ctx, const Il2CppType* type, const void* addr, int d
             return;
 
         case TypeEnum::String: {
-            auto* str = ReadUnaligned<Il2CppString*>(addr);
+            Il2CppString* str = nullptr;
+            if (!SafeRead(addr, str)) {
+                ctx.out.append("<unreadable>");
+                return;
+            }
             FormatStringObject(ctx, str);
             return;
         }
 
         case TypeEnum::SzArray:
         case TypeEnum::Array: {
-            auto* arr = ReadUnaligned<Il2CppArray*>(addr);
+            Il2CppArray* arr = nullptr;
+            if (!SafeRead(addr, arr)) {
+                ctx.out.append("<unreadable>");
+                return;
+            }
             DumpArrayObject(ctx, arr, depth, indent);
             return;
         }
@@ -422,14 +576,22 @@ void DumpValue(DumpContext& ctx, const Il2CppType* type, const void* addr, int d
                 return;
             }
             // Reference-type GenericInst falls through to object reference handling.
-            auto* refObj = ReadUnaligned<Il2CppObject*>(addr);
+            Il2CppObject* refObj = nullptr;
+            if (!SafeRead(addr, refObj)) {
+                ctx.out.append("<unreadable>");
+                return;
+            }
             DumpObjectInternal(ctx, refObj, depth, indent);
             return;
         }
 
         case TypeEnum::Class:
         case TypeEnum::Object: {
-            auto* refObj = ReadUnaligned<Il2CppObject*>(addr);
+            Il2CppObject* refObj = nullptr;
+            if (!SafeRead(addr, refObj)) {
+                ctx.out.append("<unreadable>");
+                return;
+            }
             DumpObjectInternal(ctx, refObj, depth, indent);
             return;
         }
@@ -454,8 +616,10 @@ void DumpClassStaticFieldsInternal(DumpContext& ctx, Il2CppClass* klass, int dep
         return;
     }
 
-    const void* staticData = ctx.ex.il2cpp_class_get_static_field_data(klass);
-    void*       iter       = nullptr;
+    const void*    staticData = ctx.ex.il2cpp_class_get_static_field_data(klass);
+    const uint32_t dataSize   = ctx.ex.il2cpp_class_get_data_size ? ctx.ex.il2cpp_class_get_data_size(klass) : 0u;
+
+    void* iter = nullptr;
     while (FieldInfo* field = ctx.ex.il2cpp_class_get_fields(klass, &iter)) {
         const uint32_t flags = static_cast<uint32_t>(ctx.ex.il2cpp_field_get_flags(field));
         if ((flags & FieldAttr::Static) == 0u) {
@@ -472,6 +636,13 @@ void DumpClassStaticFieldsInternal(DumpContext& ctx, Il2CppClass* klass, int dep
 
         if ((flags & FieldAttr::Literal) != 0u) {
             ctx.out.append(" = <const>\n");
+            continue;
+        }
+
+        // FIELD_ATTRIBUTE_HAS_FIELD_RVA (0x0100): static RVA blobs are stored in
+        // metadata/data sections, NOT at offset into klass->static_fields.
+        if ((flags & FieldAttr::HasFieldRVA) != 0u) {
+            ctx.out.append(" = <rva>\n");
             continue;
         }
 
@@ -492,6 +663,13 @@ void DumpClassStaticFieldsInternal(DumpContext& ctx, Il2CppClass* klass, int dep
             continue;
         }
 
+        const size_t elemSize = EstimateFieldStorageSize(ctx.ex, fType);
+        if (dataSize > 0u && (offset > static_cast<size_t>(dataSize) ||
+                              elemSize > static_cast<size_t>(dataSize) - offset)) {
+            ctx.out.append("<out-of-bounds>\n");
+            continue;
+        }
+
         if (fType != nullptr) {
             DumpValue(ctx, fType, static_cast<const uint8_t*>(staticData) + offset, depth + 1, indent);
         } else {
@@ -507,8 +685,15 @@ void DumpObjectInternal(DumpContext& ctx, Il2CppObject* obj, int depth, int inde
         return;
     }
 
+    if (!Platform::SafeMem::IsReadable(obj, ctx.layout.objectHeaderSize)) {
+        ctx.out.append("<unreadable-object @ ");
+        AppendPtr(ctx.out, obj);
+        ctx.out.push_back('>');
+        return;
+    }
+
     Il2CppClass* klass = ctx.ex.il2cpp_object_get_class(obj);
-    if (klass == nullptr) {
+    if (klass == nullptr || !Platform::SafeMem::IsReadable(klass, sizeof(void*))) {
         ctx.out.append("<invalid-object @ ");
         AppendPtr(ctx.out, obj);
         ctx.out.push_back('>');
@@ -553,13 +738,19 @@ void DumpObjectInternal(DumpContext& ctx, Il2CppObject* obj, int depth, int inde
 
     VisitingScope visitGuard(ctx, obj);
 
-    // Collect class hierarchy (derived -> base).
+    // Collect class hierarchy (derived -> base) with depth cap & cycle guard.
     std::vector<Il2CppClass*> chain;
-    for (Il2CppClass* cur = klass; cur != nullptr; cur = ctx.ex.il2cpp_class_get_parent(cur)) {
+    Il2CppClass* cur = klass;
+    for (int step = 0; cur != nullptr && step < kMaxInheritanceDepth; ++step) {
         chain.push_back(cur);
-        if (!ctx.opts.includeInherited) {
+        if (!ctx.opts.includeInherited || !ctx.ex.il2cpp_class_get_parent) {
             break;
         }
+        Il2CppClass* next = ctx.ex.il2cpp_class_get_parent(cur);
+        if (next == cur || (next != nullptr && !Platform::SafeMem::IsReadable(next, sizeof(void*)))) {
+            break;
+        }
+        cur = next;
     }
 
     ctx.out.append(" {\n");
@@ -585,7 +776,9 @@ void DumpObjectInternal(DumpContext& ctx, Il2CppObject* obj, int depth, int inde
                 ctx.out.push_back(')');
             }
             ctx.out.append(" = ");
-            if (fType != nullptr) {
+            if (offset > kMaxReasonableOffset) {
+                ctx.out.append("<invalid-offset>");
+            } else if (fType != nullptr) {
                 DumpValue(ctx, fType, objBytes + offset, depth + 1, indent + 1);
             } else {
                 ctx.out.append("<unknown-type>");
@@ -602,6 +795,21 @@ void DumpObjectInternal(DumpContext& ctx, Il2CppObject* obj, int depth, int inde
     ctx.out.push_back('}');
 }
 
+bool HasRequiredInspectorExports(const Exports& ex) noexcept {
+    return ex.il2cpp_object_get_class &&
+           ex.il2cpp_class_get_parent &&
+           ex.il2cpp_class_get_type &&
+           ex.il2cpp_class_from_type &&
+           ex.il2cpp_class_is_valuetype &&
+           ex.il2cpp_class_is_enum &&
+           ex.il2cpp_class_get_fields &&
+           ex.il2cpp_type_get_type &&
+           ex.il2cpp_field_get_name &&
+           ex.il2cpp_field_get_type &&
+           ex.il2cpp_field_get_offset &&
+           ex.il2cpp_field_get_flags;
+}
+
 } // namespace
 
 std::string DumpObject(Il2CppObject* obj, const InspectOptions& options) {
@@ -609,10 +817,12 @@ std::string DumpObject(Il2CppObject* obj, const InspectOptions& options) {
         return "null";
     }
 
+    if (!IsInitialized()) {
+        return "<SxIL2CPP not initialized>";
+    }
+
     const Exports& ex = GetExports();
-    if (!ex.il2cpp_object_get_class || !ex.il2cpp_class_get_fields ||
-        !ex.il2cpp_field_get_name || !ex.il2cpp_field_get_type ||
-        !ex.il2cpp_field_get_offset || !ex.il2cpp_field_get_flags) {
+    if (!HasRequiredInspectorExports(ex)) {
         return "<SxIL2CPP not initialized>";
     }
 
@@ -627,11 +837,17 @@ std::string DumpStaticFields(Il2CppClass* klass, const InspectOptions& options) 
         return "<null-class>";
     }
 
-    const Exports& ex = GetExports();
-    if (!ex.il2cpp_class_get_fields || !ex.il2cpp_field_get_name ||
-        !ex.il2cpp_field_get_type || !ex.il2cpp_field_get_offset ||
-        !ex.il2cpp_field_get_flags) {
+    if (!IsInitialized()) {
         return "<SxIL2CPP not initialized>";
+    }
+
+    const Exports& ex = GetExports();
+    if (!HasRequiredInspectorExports(ex)) {
+        return "<SxIL2CPP not initialized>";
+    }
+
+    if (!Platform::SafeMem::IsReadable(klass, sizeof(void*))) {
+        return "<unreadable-class>";
     }
 
     DumpContext ctx{ex, Layout(), options, {}, {}, {}};
@@ -644,11 +860,17 @@ std::string DumpStaticFields(Il2CppClass* klass, const InspectOptions& options) 
     }
     ctx.out.append(" {\n");
 
-    for (Il2CppClass* cur = klass; cur != nullptr; cur = ex.il2cpp_class_get_parent(cur)) {
+    Il2CppClass* cur = klass;
+    for (int step = 0; cur != nullptr && step < kMaxInheritanceDepth; ++step) {
         DumpClassStaticFieldsInternal(ctx, cur, 0, 1);
-        if (!options.includeInherited) {
+        if (!options.includeInherited || !ex.il2cpp_class_get_parent) {
             break;
         }
+        Il2CppClass* next = ex.il2cpp_class_get_parent(cur);
+        if (next == cur || (next != nullptr && !Platform::SafeMem::IsReadable(next, sizeof(void*)))) {
+            break;
+        }
+        cur = next;
     }
 
     ctx.out.push_back('}');

@@ -54,8 +54,9 @@ void PrintGameManagerStatics() {
 
 ## Good to Know
 
-- Makes zero managed heap allocations and tracks visited pointers so circular object references never loop infinitely.
-- `DumpStaticFields` never calls `il2cpp_runtime_class_init`, so it will not accidentally trigger C# static constructors (`.cctor`).
+- Guards live object, field, string, array, struct, and static reads with `SafeMem` (`ReadNoFault` / `IsReadable`), making it safe to inspect live objects from an ImGui or render thread even while Unity mutates memory concurrently.
+- Makes zero managed heap allocations, tracks visited object pointers (`<cycle>`), and guards class parent-chain walks against cycles and runaway inheritance depth (capped at 64).
+- `DumpStaticFields` never calls `il2cpp_runtime_class_init` (no `.cctor` side effects), skips RVA-backed fields (`<rva>`), and bounds-checks static offsets against `il2cpp_class_get_data_size` (`<out-of-bounds>`).
 - Pass a lower `maxDepth` (like `1` or `2`) when printing large Unity component trees to keep log output short.
 
 ## See Also

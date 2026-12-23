@@ -69,12 +69,14 @@ void PinAndAssign(Il2CppArray* buf, void* ownerObj, void** fieldSlot, Il2CppObje
 | `Sx::GcRoot<T>` | Move-only strong GC handle that prevents the GC from collecting `T*`. |
 | `Sx::GcPinned<T>` | Move-only pinned GC handle that prevents both collection and memory relocation. |
 | `Sx::GcWeakRef<T>` | Move-only weak GC handle that does not block collection; call `.Lock()` to get a temporary `GcRoot<T>`. |
-| `Reset(obj)` / `Get()` / `Release()` | Replace or free the handle, fetch the current `T*`, or detach the raw `uint32_t` GC handle without freeing. |
-| `Handle()` / `Valid()` / `operator bool()` | Inspect the raw handle ID or check whether the handle points to a live object (`IsAlive()` on `GcWeakRef`). |
+| `Reset(obj)` / `Get()` / `Release()` | Replace or free the handle, fetch the current `T*`, or detach the raw `Il2CppGCHandle` (`uintptr_t`) without freeing. |
+| `Handle()` / `Valid()` / `operator bool()` | Inspect the raw `Il2CppGCHandle` (`uintptr_t`) value or check whether the handle points to a live object (`IsAlive()` on `GcWeakRef`). |
 | `Sx::GcWriteField(obj, fieldSlot, value)` | Assigns a reference field using `il2cpp_gc_wbarrier_set_field` when available (with direct-store fallback). |
 
 ## Good to Know
 
+- `Handle()` and `Release()` use `Il2CppGCHandle` (`uintptr_t`), staying ABI-safe for both 32-bit Unity 2019–2022 handles and 64-bit pointer handles in Unity 6 (`6000.3+`).
+- Passing `trackResurrection = true` to `GcWeakRef<T>` logs a warning and safely downgrades to `false`, avoiding BoehmGC `NotSupported` / `IL2CPP_NOT_IMPLEMENTED` aborts.
 - Never cache a raw `Il2CppObject*`, `Sx::Object`, or `Sx::String` in a global or C++ heap struct without a `GcRoot<T>` or `GcWeakRef<T>` — IL2CPP's garbage collector cannot scan C++ heap memory.
 - Keep `GcPinned<T>` scopes short; long-lived pinned objects hurt GC performance.
 - Destroy or `.Reset()` all global GC handles before calling `Sx::Shutdown()`. For `UnityEngine.Object` subclasses, prefer [`UnityObjectPtr<T>`](../unity/UnityObject.md), which also checks native `m_CachedPtr` destruction.

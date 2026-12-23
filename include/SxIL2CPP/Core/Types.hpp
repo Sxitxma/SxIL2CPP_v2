@@ -34,6 +34,7 @@ struct Il2CppGenericContext;
 
 using Il2CppChar          = char16_t;
 using Il2CppArraySize     = uintptr_t;
+using Il2CppGCHandle      = uintptr_t;
 using Il2CppMethodPointer = void (*)();
 
 namespace Sx {

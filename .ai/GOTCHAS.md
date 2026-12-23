@@ -39,14 +39,22 @@
    - Destroyed `UnityEngine.Object` instances keep non-null managed pointers until GC while native `m_CachedPtr` becomes `nullptr`. Always check `UnityObject::IsAlive()`, `UnityObjectPtr<T>::LockAlive()`, or `UnityObjectCache<T>::ForEachAlive()`.
 6. **Nullable<T> Layout Flip (Mono vs. CoreFX):**
    - Mono/.NET 4.x stores `{ value, hasValue }`; Unity 2021.2+/Unity 6 CoreFX stores `{ hasValue, value }`. Always use `NullableLayout<T>`, `NullableView<T>`, or `Nullable<T>::ReadFrom/WriteTo` honoring `Layout().nullableHasValueFirst`.
-7. **GC Heap Walk (`ObjectScanner`) & `GC_malloc_atomic` Safety:**
-   - Never allocate managed objects or `GCHandle`s inside `il2cpp_gc_foreach_heap`, and NEVER dereference raw word-0 of arbitrary heap blocks (`GC_malloc_atomic` blocks may hold raw data, not valid `Il2CppClass*`).
-   - `ObjectScanner` pre-collects target + subclass `Il2CppClass*` into an open-addressed `FlatPtrSet`, reads word-0 via `std::memcpy`, compares strictly by pointer equality without dereferencing, and brackets `[il2cpp_gc_foreach_heap .. GcRoot]` inside RAII `ScopedGcDisable`.
-8. **Never trigger `.cctor` when inspecting static fields:**
-   - Read static fields via `il2cpp_class_get_static_field_data` (as `ObjectInspector::DumpStaticFields` does), never `il2cpp_runtime_class_init`.
-9. **`UnityDispatcher::RunSync` Timeout Stack-UAF Prevention:**
-   - `RunSync` uses a mutex-protected `TaskState::{Pending, Running, Completed, TimedOut}` machine and `RunSyncResult` heap-allocates `Detail::ResultBox<Ret>` + callable via `std::shared_ptr` so a timed-out caller returning early can never cause stack UAF when `Tick()` runs later.
-10. **IL2CPP `Dictionary<K,V>` Live Count & Free Slots:**
+7. **GC Heap Walk (`ObjectScanner`) — Real `il2cpp_heap_chunk` ABI, `StopWorld`, Two-Phase Class Walk & Lazy Sweep:**
+   - `il2cpp_gc_foreach_heap` invokes its callback with `const il2cpp_heap_chunk*` (`struct { void* start; uint32_t size; }`), **NOT** `Il2CppObject*`, and asserts `GC_ASSERT(I_HOLD_LOCK())` internally without taking `GC_allocate_ml` or stopping mutators!
+   - Required lock/world-stop ordering: `ScopedGcDisable` (`il2cpp_gc_disable` -> `il2cpp_gc_enable`) wrapping `[ScopedStopGcWorld(il2cpp_gc_foreach_heap) .. GcRoot creation]`. Inside `StopWorld..StartWorld`, perform **ZERO** allocations (`malloc`/`new`/`std::vector` growth), **ZERO** locks, **ZERO** logging, and **ZERO** IL2CPP API calls (calling `il2cpp_gc_disable`/`il2cpp_gchandle_new` while stopped re-acquires `GC_allocate_ml` and self-deadlocks!).
+   - Never call `Class::Init` / `il2cpp_class_is_assignable_from` / `il2cpp_class_is_subclass_of` inside `il2cpp_class_for_each` (can rehash internal metadata hash maps being iterated). Collect raw `Il2CppClass*` first, filter after `il2cpp_class_for_each` returns.
+   - Reconstruct BoehmGC 4 KB `hblk` chunk pairs (1-chunk lookbehind) to walk exact `slotSize` strides on small-object blocks, offset 0 only on large-object blocks, and skip unzeroed FREE `hblk`s — avoiding both free-block ghosts and interior-`klass` false positives (e.g., `Il2CppReflectionField::klass` at `+0x10`). Guard chunk reads with `SafeMem::IsReadable`, compare word-0 by pointer equality without dereferencing, and validate word-1 (`monitor`).
+   - Do **not** call `il2cpp_gchandle_foreach_get_target` while the world is stopped (acquires `g_HandlesMutex`). Run the fallback or `FindGCHandleObjects` outside `StopWorld`.
+   - BoehmGC lazy sweeping can occasionally leave recently-dead objects in unswept blocks until the next reclaim; for `UnityEngine.Object` subclasses, also filter on `m_CachedPtr != nullptr`.
+8. **Unity 6 (`6000.3+`) 64-Bit `Il2CppGCHandle` & BoehmGC `trackResurrection=true` Trap:**
+   - Unity `6000.3+` changed `Il2CppGCHandle` from `uint32_t` to `void*` (64-bit pointer on x64/ARM64). Truncating to `uint32_t` causes guaranteed AVs in `il2cpp_gchandle_get_target` / `il2cpp_gchandle_free`. Always use `Il2CppGCHandle = uintptr_t` (`Core/Types.hpp`, `Core/Exports.hpp`, `Core/GcHandle.hpp`).
+   - On IL2CPP BoehmGC, `il2cpp_gchandle_new_weakref(obj, true)` fails with `NotSupported` / `IL2CPP_NOT_IMPLEMENTED`; `GcHandleNewWeak` logs `SX_LOG_WARN` and downgrades `trackResurrection = true` to `false`.
+   - Phantom export `il2cpp_array_addr_with_size` does not exist in `il2cpp-api-functions.h` (only a C macro in `il2cpp-object-internals.h` with reversed arg order) and was removed from `Exports.hpp` (`165` exports total: `76` REQ + `89` OPT).
+9. **Never trigger `.cctor` when inspecting static fields (and guard `HasFieldRVA` / `data_size`):**
+   - Read static fields via `il2cpp_class_get_static_field_data` (as `ObjectInspector::DumpStaticFields` does), never `il2cpp_runtime_class_init`. Always skip `FieldAttr::HasFieldRVA` (`<rva>`) and bounds-check `offset + elemSize <= il2cpp_class_get_data_size(klass)` (`<out-of-bounds>`), and guard live reads with `SafeMem::ReadNoFault` / `IsReadable` for render-thread/ImGui safety.
+10. **`UnityDispatcher::RunSync` Timeout Stack-UAF Prevention:**
+    - `RunSync` uses a mutex-protected `TaskState::{Pending, Running, Completed, TimedOut}` machine and `RunSyncResult` heap-allocates `Detail::ResultBox<Ret>` + callable via `std::shared_ptr` so a timed-out caller returning early can never cause stack UAF when `Tick()` runs later.
+11. **IL2CPP `Dictionary<K,V>` Live Count & Free Slots:**
     - Live count is `_count - _freeCount`, NOT `_count` and NOT `_entries.Length()`. `ForEach` bounds by `min(_count, _entries.Length())` and skips `entry.hashCode < 0`.
 
 ---
