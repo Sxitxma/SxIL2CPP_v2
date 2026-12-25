@@ -154,10 +154,14 @@ ifeq ($(SX_IOS_JAILBROKEN),0)
     SXIL2CPP_SOURCES += \
         $(SXIL2CPP_DIR)/third_party/titanox/src/hook.c \
         $(SXIL2CPP_DIR)/third_party/titanox/src/mach_excServer.c
-    SXIL2CPP_CFLAGS += -I$(SXIL2CPP_DIR)/third_party/titanox/include
+    SXIL2CPP_CFLAGS  += -I$(SXIL2CPP_DIR)/third_party/titanox/include
+    SXIL2CPP_CCFLAGS += -I$(SXIL2CPP_DIR)/third_party/titanox/include
 else
     # Jailbroken iOS: link prebuilt libdobby.a (or Substrate via dlsym when SX_IOS_USE_SUBSTRATE=1)
-    ifdef SX_DOBBY_LIB
+    ifeq ($(SX_IOS_USE_SUBSTRATE),0)
+        ifeq ($(strip $(SX_DOBBY_LIB)),)
+            $(error SxIL2CPP_v2: SX_IOS_JAILBROKEN=1 with SX_IOS_USE_SUBSTRATE=0 requires SX_DOBBY_LIB to point to a prebuilt libdobby.a (or set SX_IOS_USE_SUBSTRATE=1 for Substrate/ElleKit))
+        endif
         SXIL2CPP_LDFLAGS += $(SX_DOBBY_LIB)
     endif
 endif

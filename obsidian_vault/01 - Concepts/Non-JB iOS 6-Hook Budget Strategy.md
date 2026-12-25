@@ -57,10 +57,10 @@ flowchart TD
 
 | Mechanism | HW Slots Used | Best For | Reference |
 |---|---|---|---|
-| **1. `HookTier::ICall` (`ICallHook`)** | **0** | Unity engine `[MethodImpl(InternalCall)]` methods (`Transform`, `Physics`, `Camera`, `Time`) | [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md), [ICall](../02%20-%20Platform%20&%20Core/ICall.md) |
-| **2. `HookTier::VTable` (`VTableHook`)** | **0** | Any virtual or interface method (`MonoBehaviour`, `Damageable.TakeDamage`, `ToString`, `ExecuteTasks`) — propagates across subclasses & signs `arm64e` PAC pointers automatically! | [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md), [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) |
-| **3. `HookHub` Priority Chains** | **0 extra** | Multiple features hooking the **same** method — 32 static zero-JIT stubs per signature in `__TEXT`; subscribers #2..#N share the exact same underlying slot! | [HookHub](../06%20-%20Hooking%20&%20Memory/HookHub.md) |
-| **4. `EngineHint::Page` (`HookTier::PageFault`)** | **0** | Cold or one-shot non-virtual functions (login, purchase, scene init, anti-cheat init) via Titanox NX page faults — avoid on 60 FPS hot paths! | [Titanox Non-JB iOS](../06%20-%20Hooking%20&%20Memory/Titanox%20Non-JB%20iOS.md), [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md) |
+| **1. `HookTier::ICall` (`ICallHook`)** | **0** | Unity engine `[MethodImpl(InternalCall)]` methods (`Transform`, `Physics`, `Camera`, `Time`) — `SmartRouter::InstallICall` tries 0-slot `il2cpp_add_internal_call` first even under default `HookTier::Auto`! | [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md), [ICall](../02%20-%20Platform%20&%20Core/ICall.md) |
+| **2. `HookTier::VTable` (`VTableHook`)** | **0** | Any virtual or interface method (`MonoBehaviour`, `Damageable.TakeDamage`, `ToString`, `ExecuteTasks`) — propagates across subclasses/implementers & signs `arm64e` PAC pointers automatically! | [VTableHook](../06%20-%20Hooking%20&%20Memory/VTableHook.md), [SmartRouter & ICallHook](../06%20-%20Hooking%20&%20Memory/SmartRouter%20&%20ICallHook.md) |
+| **3. `HookHub` Priority Chains** | **0 extra** | Multiple features hooking the **same** method — 32 static zero-JIT stubs per signature in `__TEXT`; subscribers #2..#N share the exact same underlying slot without double-counting `TierBudget`! | [HookHub](../06%20-%20Hooking%20&%20Memory/HookHub.md) |
+| **4. `EngineHint::Page` (`HookTier::PageFault`)** | **0** *(256 total cap)* | Cold or one-shot non-virtual functions on **cold pages only** (login, purchase, scene init) via Titanox NX page faults (up to `TITANOX_MAX_HOOKS = 256` combined Titanox hooks) — avoid on 60 FPS hot paths! | [Titanox Non-JB iOS](../06%20-%20Hooking%20&%20Memory/Titanox%20Non-JB%20iOS.md), [Hook & ScopedHook](../06%20-%20Hooking%20&%20Memory/Hook%20&%20ScopedHook.md) |
 | **5. Zero-HW-Hook `Unity::Lifecycle`** | **0** | Per-frame callbacks (`OnFrame`), `Dispatcher::Tick()`, and scene events — uses `VTableHook` on `UnitySynchronizationContext.ExecuteTasks()`, lazy `PlayerLoop`, or `Application.onBeforeRender`! | [Lifecycle](../05%20-%20Unity%20Engine/Lifecycle.md), [UnityDispatcher](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) |
 
 > [!TIP]
@@ -86,32 +86,34 @@ void LogIosHookBudget() {
         b.activeHwSlots, b.maxHwSlots, b.remainingHwSlots,
         b.slotsSavedByHub);
 
-    const Sx::Hook::Telemetry t = Sx::Hook::GetTelemetry();
+    const Sx::Hook::HookTelemetry t = Sx::Hook::GetTelemetry();
     SX_LOG_INFO("Titanox",
-        "exceptions=%llu stray=%llu foreign=%llu busyMs=%llu",
+        "exceptions=%llu stray=%llu foreign=%llu lastForeignPc=0x%llx busyMs=%llu",
         (unsigned long long)t.exceptionsHandled,
         (unsigned long long)t.strayBreakpoints,
         (unsigned long long)t.foreignBreakpoints,
+        (unsigned long long)t.lastForeignPc,
         (unsigned long long)t.handlerBusyMs);
 }
 ```
 
 ---
 
-## 4. Non-JB iOS Single-Step Safety (`ArmOriginalCall`)
+## 4. Non-JB iOS Single-Step Safety (`OriginalCallGuard` & `CallOriginal`)
 
-Because Titanox intercepts execution at the original function's first instruction (there is no copied inline trampoline in writable memory), calling the original function from inside your detour requires arming a thread-local one-shot single-step pass-through (`ArmOriginalCall(target)`) **immediately before** the indirect call.
+Because Titanox intercepts execution at the original function's first instruction (there is no copied inline trampoline in writable memory), calling the original function from inside your detour requires arming a thread-local tokenized one-shot single-step pass-through (`OriginalCallGuard` / `titanox_orig_arm_token`) **immediately before** the indirect call.
 
-- **`ScopedHook::Original(...)`**, **`HookContext::Original(...)`**, and **`SmartHookHandle::CallMethodOriginal(...)`** all evaluate arguments **first** and invoke `ArmOriginalCall(target)` right before calling the function pointer — zero chance of an argument expression accidentally consuming the single-step window!
-- **Never** cast `Hook::Original(name)` to a raw function pointer and call it directly on Non-JB iOS; always call through `HookContext::Original(...)`, `ScopedHook::Original(...)`, or `SmartHookHandle::CallMethodOriginal(...)`.
+- **`ScopedHook::Original(...)`**, **`HookContext::Original(...)`**, **`SmartHookHandle::CallOriginal<Ret>(...)`** (`CallMethodOriginal`), **`ICallHook::CallOriginal<Fn>(...)`**, and **`Sx::Hook::CallOriginal<Fn>(target, origFn, ...)`** all evaluate arguments **first**, PAC-sign via `SX_SIGN_PAC_FN`, and guard the indirect call with token-based **`OriginalCallGuard`** — safe under nested same-target calls, C++ exceptions, and PAGE RX-window skips!
+- For raw detours using `SmartHookHandle`, prefer race-free in-place **`g_hook.InstallMethod(...)` / `InstallICall(...)` / `Install(...)`** so immediate concurrent hits never observe an empty handle.
+- **Never** cast `*origOut`, `Hook::Original(name)`, `ScopedHook::OriginalFn()`, or `ICallHook::Original<Fn>()` (when `NeedsTitanoxArm()` is true) to a raw function pointer and call it directly on Non-JB iOS — it will infinitely re-trigger the hook!
 
 ---
 
 ## 5. Additional Zero-Slot Tools on Non-JB iOS
 
 - **Call Tracing (`Sx::Tracer`, `SX_ENABLE_TRACER=1`):** Swaps `MethodInfo::invoker_method` — **0 HW slots, 0 `.text` patches**! See [Tracer & Perfetto](../07%20-%20Dumpers%20Binary%20&%20Tooling/Tracer%20&%20Perfetto.md).
-- **Memory Reads (`Sx::Platform::SafeMem`):** `ReadNoFault` uses `mach_vm_read_overwrite`, which **never raises a Mach exception** and therefore never collides with Titanox's Mach exception port. See [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md).
-- **Jailbroken Switch:** When building for jailbroken devices (ElleKit / Dopamine / Palera1n), set `SX_IOS_JAILBROKEN 1` (and optionally `SX_IOS_USE_SUBSTRATE 1`) in `config.h` to unlock unlimited Dobby/Substrate inline hooks while keeping the exact same `SmartRouter` code!
+- **Memory Reads (`Sx::Platform::SafeMem`):** `ReadNoFault` uses `vm_read_overwrite` / `mach_vm_read_overwrite`, which **never raises a Mach exception** and therefore never collides with Titanox's Mach exception port. Titanox itself also chains saved exception ports (`task_swap_exception_ports`) and preserves `__wvr`/`__wcr` hardware watchpoints (`g_owned_hw_mask`). See [SafeMem](../02%20-%20Platform%20&%20Core/SafeMem.md).
+- **Jailbroken Switch:** When building for jailbroken devices (ElleKit / Dopamine / Palera1n), set `SX_IOS_JAILBROKEN 1` (and optionally `SX_IOS_USE_SUBSTRATE 1`; if `0`, pass `SX_DOBBY_LIB` in Theos) in `config.h` / `Makefile` to unlock unlimited Dobby/Substrate inline hooks while keeping the exact same `SmartRouter` code!
 
 ---
 
@@ -119,7 +121,7 @@ Because Titanox intercepts execution at the original function's first instructio
 
 > [!WARNING]
 > **Never Use `EngineHint::Page` / `HookTier::PageFault` on Hot Per-Frame Functions**
-> NX page-fault hooking unprotects/reprotects an entire 16 KB iOS memory page on every hit — including every **unrelated** function sharing that same 16 KB page! Use `HookFreq::Cold` / `HookTier::PageFault` strictly for infrequent functions (startup, shop purchases, matchmaking).
+> NX page-fault hooking unprotects/reprotects an entire 16 KB iOS memory page on every hit — including every **unrelated** function sharing that same 16 KB page — and briefly opens a process-wide `RX` window while another thread steps a neighbor instruction (during which concurrent hits to your hooked function can bypass the hook). Use `HookFreq::Cold` / `HookTier::PageFault` strictly on **cold pages** (startup, shop purchases, matchmaking). Also note ARMv8-A LL/SC prologues (`LDXR`/`LDAXR`/`LDXP`/`LDAXP`) cannot be single-stepped and fail cleanly (`TITANOX_ERR_LLSC_PROLOGUE`).
 
 > [!TIP]
 > **Enforce Zero-Slot Hooks Explicitly Where Required**

@@ -36,9 +36,11 @@ platforms:
 > [!NOTE]
 > **4-Platform & Unity 2018–6000+ Compatibility**
 > - **100% Zero-JIT / W^X / `arm64e` PAC Safe:** Unlike trampoline-generating hook multiplexers that call `mmap(PROT_READ|PROT_WRITE|PROT_EXEC)` (which is **forbidden on Non-JB iOS** and flagged by anti-cheats on Android/Windows), `Detail::SignaturePool<Ret(Args...)>` instantiates 32 compile-time `Stub<0>..Stub<31>` functions directly inside signed `__TEXT` code!
-> - **Non-JB iOS (Titanox 6-Hook Budget):** Massive slot multiplier! Attaching 5 independent features to `Player::Update` consumes **only 1** Titanox slot (`SlotsSaved() == 4`), and `HookContext::Original(args...)` automatically invokes `Detail::ArmOriginalCall(target_)` immediately before calling the original function.
-> - **Zero Mutexes on the Hot Detour Path:** `SignaturePool::Dispatch()` acquires a cache-line-striped [QuiescenceGuard](Quiescence.md) and performs a single `std::atomic::load(memory_order_acquire)` of `const ChainSnapshot*`. Mutating subscribers (`Attach` / `Detach` / `OneShot` cleanup) builds a new sorted `ChainSnapshot`, atomically publishes it, and reclaims retired snapshots only after `WaitForQuiescence` confirms `IsIdle()` (or quarantines a slot if a hung thread times out—zero use-after-free!).
-> - **Android Non-Root, BlueStacks, Windows, Linux, Jailbroken iOS:** Works identically across all 4 platforms and Unity 2018–6000+. Automatically registers `HookHub::Shutdown` *after* `Hook::Init` so LIFO `Sx::Shutdown()` drains `HookHub` cleanly before tearing down the underlying hooking backend.
+> - **Non-JB iOS (Titanox 6-Hook Budget):** Massive slot multiplier! Attaching 5 independent features to `Player::Update` consumes **only 1** Titanox slot (`SlotsSaved() == 4`), `HookContext::Target()` is populated across `VTable`, `ICall`, and `Native` backings, and `HookContext::Original(args...)` automatically guards the indirect call with token-based `OriginalCallGuard` + `SX_SIGN_PAC_FN` (safe under nested same-target calls, C++ exceptions, and `arm64e` PAC).
+> - **Distinct Backings & LIFO Teardown Safety:** `Detail::HubBacking` separates `Native`, `Custom`, `VTable`, and `ICall` so `TargetKey` never collides between `ICall` and `VTable` hooks on the same `MethodInfo*`. `AttachToHub` always calls `Hook::Init()` before registering `HookHub::Shutdown` (even when the first hook is `VTable`/`ICall`), guaranteeing `HookHub::Shutdown` drains before `Hook::Shutdown` tears down Titanox/MinHook/Dobby in LIFO order.
+> - **Zero Mutexes on the Hot Detour Path:** `SignaturePool::Dispatch()` acquires a cache-line-striped [QuiescenceGuard](Quiescence.md) and performs a single `std::atomic::load(memory_order_acquire)` of `const ChainSnapshot*`. Supports non-default-constructible `Ret` cleanly without `-Wreturn-type` warnings (`std::abort()` only if `fn == nullptr` or uninitialized skipped return). Mutating subscribers (`Attach` / `Detach` / `OneShot` cleanup) builds a new sorted `ChainSnapshot`, atomically publishes it, and reclaims retired snapshots only after `WaitForQuiescence` confirms `IsIdle()` (or quarantines a slot if a hung thread times out—zero use-after-free!).
+> - **Pre-Publication & Target-Level Teardown:** `HubAttachParams` supports `earlyOriginalSlotOut` (populated before hook activation so `SmartRouter::HookMethodDirect` and in-place handles avoid activation races), `ownerTag` / `installedEngine` / `needsTitanoxArm` metadata (so shared slots preserve the actual installed tier), and `onTargetTeardown` (so tier budgets release once per target, not per subscriber).
+> - **Android Non-Root, BlueStacks, Windows, Linux, Jailbroken iOS:** Works identically across all 4 platforms and Unity 2018–6000+.
 
 ---
 
@@ -73,10 +75,10 @@ Passed by reference as the first parameter to every subscriber callback (`void(H
 | `bool IsSkipped() const noexcept` | Returns whether any subscriber called `SkipOriginal()`. |
 | `void StopPropagation() noexcept` | Prevents any lower-priority subscribers later in the chain from running for this invocation. |
 | `bool IsStopped() const noexcept` | Returns whether `StopPropagation()` was called. |
-| `void* Target() const noexcept` | Returns target address (for `Original()` arming / identification). |
+| `void* Target() const noexcept` | Returns the hooked target address — populated for **`VTable`**, **`ICall`**, and **`Native`** hooks (pre-published before custom install). |
 | `void* UserData() const noexcept` / `template <typename T> T UserDataAs() const noexcept` | Returns subscriber's per-subscription `userData` pointer (automatically switched before each subscriber in the chain!). |
 | `void* OriginalRaw() const noexcept` | Loads the original/trampoline pointer atomically (with `ResolveHubOriginalSlow` fallback). |
-| `Ret Original(Args... args) const` | Invokes the underlying original function directly from inside your callback (e.g., to inspect or modify its return value, then call `ctx.SkipOriginal(modifiedRet)`). Automatically arms Titanox on Non-JB iOS right before the indirect call! |
+| `Ret Original(Args... args) const` | Invokes the underlying original function directly from inside your callback (e.g., to inspect or modify its return value, then call `ctx.SkipOriginal(modifiedRet)`). Uses token-based `OriginalCallGuard` (Titanox) + `SX_SIGN_PAC_FN` (`arm64e`) with null/non-default-constructible `Ret` guards! |
 
 ---
 
@@ -94,6 +96,7 @@ Move-only RAII subscription handle returned by `HookHub::Attach` / `AttachOneSho
 | `void* Target() const noexcept` | Target pointer passed to `Attach()`. |
 | `int32_t Priority() const noexcept` | Configured priority (`lower` runs first; ties broken by registration order). |
 | `bool SharedExistingSlot() const noexcept` | `true` if this subscription reused an existing hook (spent **0** backend/HW slots!). |
+| `uint8_t OwnerTag() const noexcept` / `EngineHint InstalledEngine() const noexcept` / `bool NeedsTitanoxArm() const noexcept` / `bool AdoptedTargetTeardown() const noexcept` | Inspects the underlying slot's effective owner tier, Titanox engine, arming requirement, and target-level teardown adoption. |
 | `void* OriginalRaw() const noexcept` | Loads current trampoline/original function pointer. |
 | `Detail::OriginalSlot OriginalSlotRef() const noexcept` | Shared atomic original slot reference. |
 

@@ -27,7 +27,7 @@ Each hooking and patching tool below has its own short guide with quick examples
 | Run code every frame or on scene load | [Unity::Lifecycle](features/unity/Lifecycle.md) ([UnityHelpers.md](UnityHelpers.md)) | `0` | Uses VTable hooks automatically |
 | Hook almost any C# method or ICall | [SmartRouter](features/hooking/SmartRouter.md) (`Hooking/SmartRouter.hpp`) | `0` if virtual/ICall/cold, `1` if hot AOT | Picks the cheapest safe tier + shares slots |
 | Hook a virtual C# method directly | [VTableHook](features/hooking/VTableHook.md) (`Hooking/VTableHook.hpp`) | `0` | Swaps pointer slots only, zero `.text` writes |
-| Hook a Unity internal call by name | [`ICallHook`](features/hooking/SmartRouter.md) (`Hooking/SmartRouter.hpp`) | `0` (with `zeroSlotOnly`) | Swaps `MethodInfo` or ICall table entry |
+| Hook a Unity internal call by name | [`ICallHook`](features/hooking/SmartRouter.md) (`Hooking/SmartRouter.hpp`) | `0` (tries `il2cpp_add_internal_call` first) | Swaps `MethodInfo` or ICall table entry |
 | Share one target across multiple features | [HookHub](features/hooking/HookHub.md) (`Hooking/HookHub.hpp`) | `1` total (`0` per extra subscriber) | Priority-ordered callback chain |
 | Hook one native function (`Present`, etc.) | [`ScopedHook<Sig>`](features/hooking/Hook.md) (`Hooking/Hook.hpp`) | `1` | Simple RAII native hook + safe `Original()` |
 | Force a tiny constant return or NOP | [Sx::Memory::Patch](features/hooking/Patch.md) (`Memory/Patch.hpp`) | N/A (data pages only) | Fastest byte/instruction patch with auto-revert |
@@ -51,17 +51,18 @@ Each hooking and patching tool below has its own short guide with quick examples
 | --- | --- |
 | `SmartRouter::HookMethod<Sig>(method, cb, userData, opts)` | Hooks an `Sx::Method` or `MethodInfo*` using a `HookHub` callback |
 | `SmartRouter::HookMethodDirect<Sig>(method, detourFn, opts)` | Hooks with a plain `Ret(*)(Args...)` function while still sharing `HookHub` slots |
-| `SmartRouter::InstallICall<Sig>(icallName, cb, userData, opts)` | Hooks a Unity internal call by name (e.g. `"UnityEngine.Time::get_timeScale"`) |
+| `SmartRouter::InstallICall<Sig>(icallName, cb, userData, opts)` | Hooks a Unity internal call by name (tries 0-slot `il2cpp_add_internal_call` first under default `Auto`) |
 | `SmartRouter::Install<Sig>(addr, cb, userData, opts)` | Hooks a raw native function pointer through the tier waterfall |
+| `SmartHookHandle::InstallMethod` / `InstallMethodDirect` / `InstallICall` / `Install` | Race-free in-place install overloads that pre-publish target/original before activating |
 | `SmartRouter::ResolveTier(method, opts)` / `GetBudget()` / `BudgetSummary()` | Predicts chosen tier and inspects active slots across all tiers |
-| `SmartHookHandle::CallOriginal<Ret>(args...)` / `CallMethodOriginal<Ret>(h, args...)` | Calls original safely (handles trailing `MethodInfo*`, Unity `<2021.2` static dummy `this`, and iOS Titanox) |
-| `ICallHook` (`Install(method\|icallName, detour)`, `Restore`, `Original<Fn>()`) | Move-only RAII hooker dedicated to IL2CPP internal calls |
+| `SmartHookHandle::CallOriginal<Ret>(args...)` / `CallMethodOriginal<Ret>(h, args...)` | Calls original safely (handles trailing `MethodInfo*`, Unity `<2021.2` static dummy `this`, PAC signing, and iOS Titanox) |
+| `ICallHook` (`Install`, `Restore`, `CallOriginal<Fn>()`, `LastStatus`, `NeedsTitanoxArm`) | Move-only RAII hooker dedicated to IL2CPP internal calls (`CallOriginal<Fn>` is always Titanox-safe) |
 
 **Must know:**
 
 - `SmartHookOptions` fields: `tier` (`Auto`, `ZeroSlotOnly`, `ICall`, `VTable`, `PageFault`, `Hardware`, `Inline`), `freq` (`Hot`, `Normal`, `Cold`, `OneShot`), `propagateSubclasses = true`, `priority = 0`.
 - `SmartRouter` never routes a non-virtual AOT C# method to `VTable` automatically, because direct C#-to-C# calls skip `MethodInfo`. Only force `HookTier::VTable` for Unity-invoked messages like `Update` or `Start`.
-- Use `HookFreq::Cold` or `HookFreq::OneShot` for rare functions (like login or level load) — on Non-JB iOS they automatically use `PageFault` (`0` HW slots), and `OneShot` auto-unhooks after its first hit.
+- Use `HookFreq::Cold` or `HookFreq::OneShot` for rare functions (like login or level load) — on Non-JB iOS they automatically use `PageFault` (`0` HW slots). `HookFreq::OneShot` auto-unhooks after its first hit on **typed `HookHub`-backed overloads** (`HookMethod<Sig>`, `HookMethodDirect<Sig>`, `InstallICall<Sig>`, `Install<Sig>`), not raw `void*` `SmartRouter` overloads.
 
 ```cpp
 #include "./SxIL2CPP_v2/hooks.h"
@@ -85,7 +86,9 @@ void HookTakeDamage(Sx::Method takeDamage) {
 ```cpp
 static Sx::Hook::ICallHook g_timeIcall;
 
-float DetourTimeScale() { return g_timeIcall.Original<float(*)()>()() * 1.5f; }
+// Always use CallOriginal<Fn>() — safe on Non-JB iOS even if il2cpp_add_internal_call
+// is absent and ICallHook falls back to Mode::NativeHook (Titanox)!
+float DetourTimeScale() { return g_timeIcall.CallOriginal<float()>() * 1.5f; }
 
 void HookTimeScale() {
     g_timeIcall.Install("UnityEngine.Time::get_timeScale", reinterpret_cast<void*>(&DetourTimeScale),
@@ -171,13 +174,14 @@ void HookVirtualDie(Sx::Class enemyCls, Sx::Method dieMethod) {
 | --- | --- |
 | `ScopedHook<Ret(Args...)>` (`InstallHook`, `Reset`, `Original`, `EnterQuiescence`) | Move-only RAII native hook with safe trampoline + iOS Titanox original calls |
 | `Hook::Install`, `Enable`, `Disable`, `Remove`, `RemoveAll`, `ListHooks` | Named native hook registry (`Disable` returns `Status::Unsupported` on Substrate) |
-| `ActiveBackend()`, `MaxHooks()`, `ActiveHookCount()`, `GetTelemetry()` | Runtime backend info and exception stats |
+| `CallOriginal<Fn>(target, origFn, args...)` / `OriginalCallGuard` | Portable Titanox-safe original invoker and token-based RAII pass-through guard |
+| `ActiveBackend()`, `MaxHooks()`, `ActiveHookCount()`, `GetTelemetry()` | Runtime backend info and `HookTelemetry` exception stats (including `lastForeignPc`) |
 | `QuiescenceSlot`, `QuiescenceGuard`, `WaitForQuiescence`, `WaitForQuiescenceBatch` | Lock-free in-flight detour tracking and timeout drain (default `2000` ms) |
 
 **Must know:**
 
 - Put `auto q = g_hook.EnterQuiescence();` as the **first line** of every manual `ScopedHook` detour (`SmartRouter` and `HookHub` do this automatically). Self-unhooking inside your own detour will not deadlock.
-- On Non-JB iOS, **always** call `g_hook.Original(args...)` — never call `g_hook.OriginalFn()(args...)`, because calling the raw pointer directly re-triggers the breakpoint.
+- On Non-JB iOS, **always** call `g_hook.Original(args...)` or `Sx::Hook::CallOriginal<Fn>(target, origFn, args...)` — never invoke raw `*origOut`, `Hook::Original()`, or `g_hook.OriginalFn()` directly, because calling the raw pointer re-triggers the Titanox breakpoint/page fault in an infinite loop.
 
 ```cpp
 using SwapFn = int(void*, void*);
@@ -234,23 +238,29 @@ On stock sideloaded iOS (`SX_IOS_JAILBROKEN == 0`), Apple forbids writing execut
 | Engine | Capacity | When to use |
 | --- | --- | --- |
 | `TITANOX_ENGINE_HW` (`EngineHint::Hardware`) | **6** typical Apple Silicon HW slots (`titanox::MaxHooks()`) | Fast hot-path hooks on non-virtual AOT functions |
-| `TITANOX_ENGINE_PAGE` (`EngineHint::Page`) | **0 HW slots** (up to 256 combined hooks) | Cold or one-shot functions (strips page execute, single-steps other instructions on that 16 KB page) |
+| `TITANOX_ENGINE_PAGE` (`EngineHint::Page`) | **0 HW slots** (up to **256** combined hooks, `titanox::MaxTotalHooks()`) | **Cold pages only** (strips page execute, single-steps neighbor instructions on that 16 KB page) |
 
 **Must know:**
 
 - **Budget your 6 HW slots:** Use `Unity::Lifecycle`, `VTableHook`, `ICallHook`, `EngineHint::Page`, and `HookHub` sharing first so you stay well under 6 HW slots.
-- **Safe original call:** Because Titanox never builds an executable trampoline, calling the original arms a per-thread one-shot single-step first. Prefer `SmartRouter`, `HookHub`, or `ScopedHook` — if calling Titanox directly, use `titanox::OrigFn<R(Args...)>` (`titanox_hook.h`) or `TITANOX_CALL_ORIG` / `TITANOX_CALL_ORIG_VOID` (`titanox_orig.h`).
+- **Cold-page / 16 KB RX-window & LL/SC notes:** Only place `TITANOX_ENGINE_PAGE` hooks on **cold** pages — while another thread steps an unrelated instruction on the same 16 KB page, the page briefly opens `RX` so concurrent calls to your target can bypass the hook. Functions starting with ARMv8-A exclusive loads (`LDXR`/`LDAXR`/`LDXP`/`LDAXP`) are rejected with `TITANOX_ERR_LLSC_PROLOGUE`.
+- **Safe original call & diagnostics:** Because Titanox never builds an executable trampoline, calling the original arms a token-based per-thread one-shot single-step first. Prefer `SmartRouter`, `HookHub`, `ScopedHook`, or `Sx::Hook::CallOriginal<Fn>` — if calling Titanox directly (`#include "titanox_hook.h"` works directly in both CMake and Theos), use `titanox::OrigFn<R(Args...)>`, `titanox::OrigGuard`, or `TITANOX_CALL_ORIG*`, check `titanox::LastError()` and `titanox::Stats().last_foreign_pc`, and call `titanox::Shutdown()` on teardown.
 
 ```cpp
 #if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
-#include "./SxIL2CPP_v2/third_party/titanox/include/titanox_hook.h"
+#include "titanox_hook.h"
 
 static titanox::OrigFn<int(int)> g_origCalc;
-int MyCalc(int x) { return g_origCalc(x) + 1; } // Evaluates args BEFORE titanox_orig_arm()
+int MyCalc(int x) { return g_origCalc(x) + 1; } // Evaluates args BEFORE arming OrigGuard
 
 void DirectTitanoxExample(void* target) {
+    // Pre-publishes PAC-signed g_origCalc.Target BEFORE arming the hook across threads:
     if (titanox::InstallHook(target, reinterpret_cast<void*>(&MyCalc), &g_origCalc.Target, TITANOX_ENGINE_PAGE)) {
-        SX_LOG_INFO("iOS", "Active hooks=%d, HW=%d/%d", titanox::ActiveHookCount(), titanox::ActiveHwHookCount(), titanox::MaxHooks());
+        auto st = titanox::Stats();
+        SX_LOG_INFO("iOS", "Hooks=%d/%zu, HW=%d/%d, lastForeignPc=0x%llx",
+                    titanox::ActiveHookCount(), titanox::MaxTotalHooks(),
+                    titanox::ActiveHwHookCount(), titanox::MaxHooks(),
+                    static_cast<unsigned long long>(st.last_foreign_pc));
     }
 }
 #endif
@@ -258,6 +268,6 @@ void DirectTitanoxExample(void* target) {
 
 **Summary of SxIL2CPP fixes in `third_party/titanox/CHANGES.md`:**
 
-- **No port leaks or deadlocks:** Fixed per-exception Mach port `urefs` leaks, excluded the exception server thread from hardware breakpoints, and added `arm64e` PAC stripping plus alignment/bounds validation.
-- **Safe single-stepping & NRE passthrough:** Added an 8-deep per-thread arm stack (`titanox::OrigFn`), multi-thread NX page refcounting, mid-step unhook cleanup, and strict fault checks so real IL2CPP `NullReferenceException`s are never swallowed.
-- **Fast & self-contained:** Zero-syscall hot path for HW breakpoint hits when idle, Darwin `os_unfair_lock`, dense lookup tables, and zero Foundation/ObjC dependencies.
+- **No port leaks, deadlocks, or watchpoint clobbers:** Fixed Mach port `urefs` leaks, excluded the exception thread, added `task_swap_exception_ports` chaining (LLDB/crash reporters), preserved `__wvr`/`__wcr` hardware watchpoints, and guarded against `arm64e` FPAC traps (`ptrauth_strip`).
+- **Safe single-stepping & HW/PAGE co-location:** Added token-based `OrigGuard` (`arm_stack[8]`), unhook tombstones, orthogonal HW + PAGE state on shared 16 KB pages, LL/SC prologue rejection, `titanox_shutdown()`, and strict fault checks so IL2CPP `NullReferenceException`s are never swallowed.
+- **Fast, portable & tested:** Zero-syscall HW hot path, `os_unfair_lock`, `<mach/mach.h>` only (no `<mach/mach_vm.h>`), zero Foundation/ObjC dependencies, and standalone host Mach-mock unit test coverage (`tests/TestTitanox.cpp`).

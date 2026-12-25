@@ -60,12 +60,74 @@ void FlushICache(void* addr, size_t size) noexcept {
 }
 
 // -----------------------------------------------------------------------------
+// Portable Lock-Free Atomic Primitives (Apple Clang 14-18 libc++ lacks std::atomic_ref)
+// -----------------------------------------------------------------------------
+template <typename T>
+constexpr bool IsAtomicWidthLockFree() noexcept {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    return std::atomic_ref<T>::is_always_lock_free;
+#elif SX_COMPILER_CLANG || SX_COMPILER_GCC
+    return __atomic_always_lock_free(sizeof(T), nullptr);
+#else
+    return sizeof(T) <= sizeof(void*);
+#endif
+}
+
+template <typename T>
+T AtomicLoadAcquire(T* ptr) noexcept {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    return std::atomic_ref<T>(*ptr).load(std::memory_order_acquire);
+#elif SX_COMPILER_CLANG || SX_COMPILER_GCC
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+#else
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    const T val = *ptr;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return val;
+#endif
+}
+
+template <typename T>
+void AtomicExchangeSeqCst(T* ptr, T val) noexcept {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    (void)std::atomic_ref<T>(*ptr).exchange(val, std::memory_order_seq_cst);
+#elif SX_COMPILER_CLANG || SX_COMPILER_GCC
+    (void)__atomic_exchange_n(ptr, val, __ATOMIC_SEQ_CST);
+#else
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    *ptr = val;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
+}
+
+template <typename T>
+bool AtomicCompareExchangeWeak(T* ptr, T& expected, T desired) noexcept {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    return std::atomic_ref<T>(*ptr).compare_exchange_weak(
+        expected, desired, std::memory_order_seq_cst, std::memory_order_acquire);
+#elif SX_COMPILER_CLANG || SX_COMPILER_GCC
+    return __atomic_compare_exchange_n(
+        ptr, &expected, desired, true, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE);
+#else
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (*ptr == expected) {
+        *ptr = desired;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return true;
+    }
+    expected = *ptr;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return false;
+#endif
+}
+
+// -----------------------------------------------------------------------------
 // Atomic Write Range Calculation & Tear-Free <=8B Exchange
 // -----------------------------------------------------------------------------
 struct AtomicWritePlan {
     uintptr_t protectStart = 0u;
     size_t    protectLen   = 0u;
-    uint8_t   atomicWidth  = 0u; // 0 = memcpy fallback, 1/2/4/8 = aligned atomic_ref exchange
+    uint8_t   atomicWidth  = 0u; // 0 = memcpy fallback, 1/2/4/8 = aligned atomic exchange
     size_t    laneOffset   = 0u;
 };
 
@@ -96,7 +158,7 @@ AtomicWritePlan BuildAtomicWritePlan(void* addr, size_t size) noexcept {
         return plan;
     }
 
-    if constexpr (std::atomic_ref<uint64_t>::is_always_lock_free) {
+    if constexpr (IsAtomicWidthLockFree<uint64_t>()) {
         if (size == 8u && (uAddr & 7u) == 0u) {
             plan.atomicWidth = 8u;
             return plan;
@@ -116,7 +178,7 @@ AtomicWritePlan BuildAtomicWritePlan(void* addr, size_t size) noexcept {
 
     // Sub-word or unaligned patch fitting wholly inside one aligned 8B word
     // (guaranteed same OS page because 8 divides page size).
-    if constexpr (std::atomic_ref<uint64_t>::is_always_lock_free) {
+    if constexpr (IsAtomicWidthLockFree<uint64_t>()) {
         const size_t off8 = static_cast<size_t>(uAddr & 7u);
         if (off8 + size <= 8u) {
             plan.protectStart = uAddr & ~static_cast<uintptr_t>(7u);
@@ -133,7 +195,7 @@ AtomicWritePlan BuildAtomicWritePlan(void* addr, size_t size) noexcept {
 void WriteBytesAtomic(void* addr, std::span<const uint8_t> bytes, const AtomicWritePlan& plan) noexcept {
     if (plan.atomicWidth == 1u) {
         auto* p = static_cast<uint8_t*>(addr);
-        std::atomic_ref<uint8_t>(*p).exchange(bytes[0], std::memory_order_seq_cst);
+        AtomicExchangeSeqCst(p, bytes[0]);
         return;
     }
 
@@ -141,23 +203,22 @@ void WriteBytesAtomic(void* addr, std::span<const uint8_t> bytes, const AtomicWr
         uint16_t val = 0u;
         std::memcpy(&val, bytes.data(), sizeof(val));
         auto* p = static_cast<uint16_t*>(addr);
-        std::atomic_ref<uint16_t>(*p).exchange(val, std::memory_order_seq_cst);
+        AtomicExchangeSeqCst(p, val);
         return;
     }
 
     if (plan.atomicWidth == 4u) {
         auto* p = reinterpret_cast<uint32_t*>(plan.protectStart);
-        std::atomic_ref<uint32_t> ref(*p);
         if (bytes.size() == 4u && plan.laneOffset == 0u) {
             uint32_t val = 0u;
             std::memcpy(&val, bytes.data(), sizeof(val));
-            (void)ref.exchange(val, std::memory_order_seq_cst);
+            AtomicExchangeSeqCst(p, val);
         } else {
-            uint32_t cur = ref.load(std::memory_order_acquire);
+            uint32_t cur = AtomicLoadAcquire(p);
             for (;;) {
                 uint32_t next = cur;
                 std::memcpy(reinterpret_cast<uint8_t*>(&next) + plan.laneOffset, bytes.data(), bytes.size());
-                if (ref.compare_exchange_weak(cur, next, std::memory_order_seq_cst, std::memory_order_acquire)) {
+                if (AtomicCompareExchangeWeak(p, cur, next)) {
                     break;
                 }
             }
@@ -165,20 +226,19 @@ void WriteBytesAtomic(void* addr, std::span<const uint8_t> bytes, const AtomicWr
         return;
     }
 
-    if constexpr (std::atomic_ref<uint64_t>::is_always_lock_free) {
+    if constexpr (IsAtomicWidthLockFree<uint64_t>()) {
         if (plan.atomicWidth == 8u) {
             auto* p = reinterpret_cast<uint64_t*>(plan.protectStart);
-            std::atomic_ref<uint64_t> ref(*p);
             if (bytes.size() == 8u && plan.laneOffset == 0u) {
                 uint64_t val = 0u;
                 std::memcpy(&val, bytes.data(), sizeof(val));
-                (void)ref.exchange(val, std::memory_order_seq_cst);
+                AtomicExchangeSeqCst(p, val);
             } else {
-                uint64_t cur = ref.load(std::memory_order_acquire);
+                uint64_t cur = AtomicLoadAcquire(p);
                 for (;;) {
                     uint64_t next = cur;
                     std::memcpy(reinterpret_cast<uint8_t*>(&next) + plan.laneOffset, bytes.data(), bytes.size());
-                    if (ref.compare_exchange_weak(cur, next, std::memory_order_seq_cst, std::memory_order_acquire)) {
+                    if (AtomicCompareExchangeWeak(p, cur, next)) {
                         break;
                     }
                 }
@@ -604,10 +664,15 @@ PatchStatus ApplyPatchPlatform(void* addr, std::span<const uint8_t> bytes) noexc
     }
 
 #if !SX_IOS_JAILBROKEN
-    // Non-jailbroken iOS: never attempt to make executable code pages writable
-    // (causes immediate SIGBUS / codesign kill). Writable data pages remain supported.
+    // Non-jailbroken iOS: never attempt to make signed/executable code pages writable
+    // (causes immediate SIGBUS / codesign kill). Check both curProt and maxProt so
+    // __TEXT pages whose VM_PROT_EXECUTE was temporarily stripped by Titanox
+    // TITANOX_ENGINE_PAGE (leaving curProt == VM_PROT_READ, maxProt == RX) still
+    // report CodesignForbidden instead of failing vm_protect with ProtectFailed.
     for (const IosRegionInfo& r : regions) {
-        if ((r.curProt & VM_PROT_EXECUTE) != 0) {
+        if ((r.curProt & VM_PROT_EXECUTE) != 0 ||
+            (r.maxProt & VM_PROT_EXECUTE) != 0 ||
+            (r.maxProt & VM_PROT_WRITE) == 0) {
             return PatchStatus::CodesignForbidden;
         }
     }

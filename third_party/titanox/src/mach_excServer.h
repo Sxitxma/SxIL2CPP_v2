@@ -1,8 +1,8 @@
 #if defined(__APPLE__) && defined(__aarch64__)
-#ifndef	_mach_exc_server_
-#define	_mach_exc_server_
+#ifndef _titanox_mach_exc_server_
+#define _titanox_mach_exc_server_
 
-/* Module mach_exc */
+/* Module mach_exc (Titanox-prefixed, hidden-visibility server stubs) */
 
 #include <string.h>
 #include <mach/ndr.h>
@@ -35,7 +35,7 @@ extern boolean_t voucher_mach_msg_set(mach_msg_header_t * msg) __attribute__((we
 }
 #endif
 #endif // __VOUCHER_FORWARD_TYPE_DECLS__
-#endif // __has_include(<mach/mach_voucher_types.h>)
+#endif // __has_include(<mach/mig_voucher_support.h>)
 #endif // __has_include
 #endif // !KERNEL
 
@@ -80,13 +80,12 @@ typedef function_table_entry   *function_table_t;
 #endif /* FUNCTION_PTR_T */
 #endif /* AUTOTEST */
 
-#ifndef	mach_exc_MSG_COUNT
-#define	mach_exc_MSG_COUNT	5
-#endif	/* mach_exc_MSG_COUNT */
+#ifndef mach_exc_MSG_COUNT
+#define mach_exc_MSG_COUNT 5
+#endif /* mach_exc_MSG_COUNT */
 
 #include <Availability.h>
 #include <mach/std_types.h>
-#include <mach/mig.h>
 #include <mach/mig.h>
 #include <mach/mach_types.h>
 
@@ -98,15 +97,26 @@ __BeforeMigServerHeader
 #define MIG_SERVER_ROUTINE
 #endif
 
+#ifndef TITANOX_MIG_HIDDEN
+#if defined(__GNUC__) || defined(__clang__)
+#define TITANOX_MIG_HIDDEN __attribute__((visibility("hidden")))
+#else
+#define TITANOX_MIG_HIDDEN
+#endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Routine mach_exception_raise */
-#ifdef	mig_external
+#ifdef mig_external
 mig_external
 #else
 extern
-#endif	/* mig_external */
-MIG_SERVER_ROUTINE
-kern_return_t catch_mach_exception_raise
+#endif /* mig_external */
+TITANOX_MIG_HIDDEN MIG_SERVER_ROUTINE
+kern_return_t titanox_catch_mach_exception_raise
  (
   mach_port_t exception_port,
   mach_port_t thread,
@@ -117,13 +127,13 @@ kern_return_t catch_mach_exception_raise
   );
 
 /* Routine mach_exception_raise_state */
-#ifdef	mig_external
+#ifdef mig_external
 mig_external
 #else
 extern
-#endif	/* mig_external */
-MIG_SERVER_ROUTINE
-kern_return_t catch_mach_exception_raise_state
+#endif /* mig_external */
+TITANOX_MIG_HIDDEN MIG_SERVER_ROUTINE
+kern_return_t titanox_catch_mach_exception_raise_state
  (
   mach_port_t exception_port,
   exception_type_t exception,
@@ -137,13 +147,13 @@ kern_return_t catch_mach_exception_raise_state
   );
 
 /* Routine mach_exception_raise_state_identity */
-#ifdef	mig_external
+#ifdef mig_external
 mig_external
 #else
 extern
-#endif	/* mig_external */
-MIG_SERVER_ROUTINE
-kern_return_t catch_mach_exception_raise_state_identity
+#endif /* mig_external */
+TITANOX_MIG_HIDDEN MIG_SERVER_ROUTINE
+kern_return_t titanox_catch_mach_exception_raise_state_identity
  (
   mach_port_t exception_port,
   mach_port_t thread,
@@ -158,41 +168,41 @@ kern_return_t catch_mach_exception_raise_state_identity
   mach_msg_type_number_t *new_stateCnt
   );
 
-#ifdef	mig_external
+#ifdef mig_external
 mig_external
 #else
 extern
-#endif	/* mig_external */
-boolean_t mach_exc_server(
+#endif /* mig_external */
+TITANOX_MIG_HIDDEN boolean_t titanox_mach_exc_server(
                           mach_msg_header_t *InHeadP,
                           mach_msg_header_t *OutHeadP);
 
-#ifdef	mig_external
+#ifdef mig_external
 mig_external
 #else
 extern
-#endif	/* mig_external */
-mig_routine_t mach_exc_server_routine(
+#endif /* mig_external */
+TITANOX_MIG_HIDDEN mig_routine_t titanox_mach_exc_server_routine(
                                       mach_msg_header_t *InHeadP);
 
 
 /* Description of this subsystem, for use in direct RPC */
-extern const struct catch_mach_exc_subsystem {
-    mig_server_routine_t	server;	/* Server routine */
-    mach_msg_id_t	start;	/* Min routine number */
-    mach_msg_id_t	end;	/* Max routine number + 1 */
-    unsigned int	maxsize;	/* Max msg size */
-    vm_address_t	reserved;	/* Reserved */
-    struct routine_descriptor	/* Array of routine descriptors */
+extern TITANOX_MIG_HIDDEN const struct titanox_catch_mach_exc_subsystem {
+    mig_server_routine_t        server;   /* Server routine */
+    mach_msg_id_t               start;    /* Min routine number */
+    mach_msg_id_t               end;      /* Max routine number + 1 */
+    unsigned int                maxsize;  /* Max msg size */
+    vm_address_t                reserved; /* Reserved */
+    struct routine_descriptor             /* Array of routine descriptors */
     routine[5];
-} catch_mach_exc_subsystem;
+} titanox_catch_mach_exc_subsystem;
 
 /* typedefs for all requests */
 
 #ifndef __Request__mach_exc_subsystem__defined
 #define __Request__mach_exc_subsystem__defined
 
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(push, 4)
 #endif
 typedef struct {
@@ -207,11 +217,11 @@ typedef struct {
     mach_msg_type_number_t codeCnt;
     int64_t code[2];
 } __Request__mach_exception_raise_t __attribute__((unused));
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(pop)
 #endif
 
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(push, 4)
 #endif
 typedef struct {
@@ -224,11 +234,11 @@ typedef struct {
     mach_msg_type_number_t old_stateCnt;
     natural_t old_state[1296];
 } __Request__mach_exception_raise_state_t __attribute__((unused));
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(pop)
 #endif
 
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(push, 4)
 #endif
 typedef struct {
@@ -246,7 +256,7 @@ typedef struct {
     mach_msg_type_number_t old_stateCnt;
     natural_t old_state[1296];
 } __Request__mach_exception_raise_state_identity_t __attribute__((unused));
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(pop)
 #endif
 #endif /* !__Request__mach_exc_subsystem__defined */
@@ -254,20 +264,21 @@ typedef struct {
 
 /* union of all requests */
 
-#ifndef __RequestUnion__catch_mach_exc_subsystem__defined
-#define __RequestUnion__catch_mach_exc_subsystem__defined
-union __RequestUnion__catch_mach_exc_subsystem {
+#ifndef __RequestUnion__titanox_catch_mach_exc_subsystem__defined
+#define __RequestUnion__titanox_catch_mach_exc_subsystem__defined
+union __RequestUnion__titanox_catch_mach_exc_subsystem {
     __Request__mach_exception_raise_t Request_mach_exception_raise;
     __Request__mach_exception_raise_state_t Request_mach_exception_raise_state;
     __Request__mach_exception_raise_state_identity_t Request_mach_exception_raise_state_identity;
 };
-#endif /* __RequestUnion__catch_mach_exc_subsystem__defined */
+#endif /* __RequestUnion__titanox_catch_mach_exc_subsystem__defined */
+
 /* typedefs for all replies */
 
 #ifndef __Reply__mach_exc_subsystem__defined
 #define __Reply__mach_exc_subsystem__defined
 
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(push, 4)
 #endif
 typedef struct {
@@ -275,11 +286,11 @@ typedef struct {
     NDR_record_t NDR;
     kern_return_t RetCode;
 } __Reply__mach_exception_raise_t __attribute__((unused));
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(pop)
 #endif
 
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(push, 4)
 #endif
 typedef struct {
@@ -290,11 +301,11 @@ typedef struct {
     mach_msg_type_number_t new_stateCnt;
     natural_t new_state[1296];
 } __Reply__mach_exception_raise_state_t __attribute__((unused));
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(pop)
 #endif
 
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(push, 4)
 #endif
 typedef struct {
@@ -305,7 +316,7 @@ typedef struct {
     mach_msg_type_number_t new_stateCnt;
     natural_t new_state[1296];
 } __Reply__mach_exception_raise_state_identity_t __attribute__((unused));
-#ifdef  __MigPackStructs
+#ifdef __MigPackStructs
 #pragma pack(pop)
 #endif
 #endif /* !__Reply__mach_exc_subsystem__defined */
@@ -313,14 +324,14 @@ typedef struct {
 
 /* union of all replies */
 
-#ifndef __ReplyUnion__catch_mach_exc_subsystem__defined
-#define __ReplyUnion__catch_mach_exc_subsystem__defined
-union __ReplyUnion__catch_mach_exc_subsystem {
+#ifndef __ReplyUnion__titanox_catch_mach_exc_subsystem__defined
+#define __ReplyUnion__titanox_catch_mach_exc_subsystem__defined
+union __ReplyUnion__titanox_catch_mach_exc_subsystem {
     __Reply__mach_exception_raise_t Reply_mach_exception_raise;
     __Reply__mach_exception_raise_state_t Reply_mach_exception_raise_state;
     __Reply__mach_exception_raise_state_identity_t Reply_mach_exception_raise_state_identity;
 };
-#endif /* __ReplyUnion__catch_mach_exc_subsystem__defined */
+#endif /* __ReplyUnion__titanox_catch_mach_exc_subsystem__defined */
 
 #ifndef subsystem_to_name_map_mach_exc
 #define subsystem_to_name_map_mach_exc \
@@ -329,10 +340,14 @@ union __ReplyUnion__catch_mach_exc_subsystem {
 { "mach_exception_raise_state_identity", 2407 }
 #endif
 
+#ifdef __cplusplus
+}
+#endif
+
 #ifdef __AfterMigServerHeader
 __AfterMigServerHeader
 #endif /* __AfterMigServerHeader */
 
-#endif	 /* _mach_exc_server_ */
+#endif /* _titanox_mach_exc_server_ */
 
 #endif /* defined(__APPLE__) && defined(__aarch64__) */

@@ -15,7 +15,7 @@ Stock iPhones forbid changing executable code (`__TEXT`) at runtime, while jailb
 | --- | --- | --- |
 | **How You Install It** | `.dylib` injected into a decrypted `.ipa` (Sideloadly, AltStore, SideStore, Feather, TrollStore) | `.deb` tweak over SSH / Sileo (**Rootless** iOS 15–16+ or **Rootful** older JB) |
 | **Hooking Engine** | Built-in static **Titanox** (`third_party/titanox/`): ARM64 HW breakpoints + NX page faults | Static **Dobby** (`SX_IOS_USE_SUBSTRATE=0`) **or** **ElleKit / Substrate** (`SX_IOS_USE_SUBSTRATE=1`) |
-| **Native Hook Limit** | **Max 6 HW breakpoints** + unlimited zero-slot hooks (`SmartRouter`, `VTableHook`, `ICallHook`, `HookHub`, `Lifecycle`) | **Unlimited** inline hooks |
+| **Native Hook Limit** | **Max 6 HW breakpoints** + up to **256** combined Titanox hooks (`PageFault`) + unlimited zero-slot hooks (`SmartRouter`, `VTableHook`, `ICallHook`, `HookHub`, `Lifecycle`) | **Unlimited** inline hooks |
 | **`Sx::Memory::Patch` on `__TEXT`** | Safely returns `PatchStatus::CodesignForbidden` (writable data pages still work) | Supported (`vm_protect` + `mach_vm_remap` CoW bypass) |
 | **Target Module / Data Dir** | `UnityFramework` (fallback: main binary) · `$HOME/Documents` via `Paths::WritableDir()` | Same |
 
@@ -45,7 +45,7 @@ echo "$THEOS" && ls "$THEOS/sdks" && clang --version && which ldid
 ```
 
 > [!TIP]
-> Always use `TARGET := iphone:clang:latest:14.0` (iOS 14.0+ minimum). Older iOS targets lack C++20 `libc++` symbols.
+> Always use `TARGET := iphone:clang:latest:14.0` (iOS 14.0+ minimum). Older iOS targets lack C++20 `libc++` symbols. **Clang 14+ and `iPhoneOS16.5.sdk` work out of the box** — `SxIL2CPP_v2` no longer requires `std::atomic_ref` (uses Clang/GCC `__atomic_*` fallbacks automatically) and Titanox uses standard `<mach/mach.h>` (no missing `<mach/mach_vm.h>` header).
 
 Create a `MyIosMod/` folder containing `Makefile`, `control`, `src/Tweak.mm`, and `SxIL2CPP_v2/`. Theos also requires a minimal `control` file:
 
@@ -107,14 +107,14 @@ Apple Silicon only has **6 hardware breakpoint registers** (`DBGBVR0–5`). Save
 | `Sx::Unity::Lifecycle` (`OnFrame`, `OnSceneLoaded`) | **0** | Per-frame loops & scene events (uses `VTableHook`). |
 | `ManagedCallback` / `EventSubscription` | **0** | C# events & Unity UI buttons (zero JIT). |
 | `SmartRouter::HookMethod` (virtuals) / `VTableHook` | **0** | Virtual & interface C# methods (PAC-signed). |
-| `SmartRouter::InstallICall` / `ICallHook` | **0** | Unity engine `[InternalCall]` methods (`Time`, `Camera`, `Physics`). |
-| `HookTier::PageFault` (`HookFreq::Cold` / `OneShot`) | **0** | Infrequent non-virtual methods (avoid on 60 FPS hot paths). |
+| `SmartRouter::InstallICall` / `ICallHook` | **0** *(default)* | Unity engine `[InternalCall]` methods (`Time`, `Camera`, `Physics`) — tries 0-slot `il2cpp_add_internal_call` first even under `HookTier::Auto` (only falls back to `PageFault`/`Hardware` if `il2cpp_add_internal_call` is absent). |
+| `HookTier::PageFault` (`HookFreq::Cold` / `OneShot`) | **0** | Infrequent non-virtual methods on **cold pages only** (up to 256 combined Titanox hooks; avoid on 60 FPS hot paths). |
 | `HookHub` + `SmartRouter` / `Sx::Tracer` | **0 extra** | Sharing one target across multiple features / method profiling. |
 
 > [!WARNING]
 > **3 Non-JB Rules You MUST Follow:**
-> 1. **Never attach Xcode / LLDB while testing Titanox!** LLDB steals the `EXC_MASK_BREAKPOINT` Mach port and freezes or crashes your app. Disconnect Xcode and launch the app by tapping its icon on your iPhone.
-> 2. **Never call raw `Sx::Hook::Original()` directly!** Titanox needs thread-local single-step arming so you don't re-trigger your own breakpoint in an infinite loop. Always call **`ctx.Original(...)`**, **`handle.CallOriginal<Ret>(...)`**, or **`scopedHook.Original(...)`**.
+> 1. **Avoid attaching Xcode / LLDB while testing Titanox!** Although Titanox chains unknown breakpoints to saved exception ports, LLDB can still contend for `EXC_MASK_BREAKPOINT` and stall stepping. Disconnect Xcode, launch the app from your iPhone Home Screen, and debug via `iproxy` + `DevBridge`.
+> 2. **Never call raw `Sx::Hook::Original()`, `*origOut`, `ScopedHook::OriginalFn()`, or `ICallHook::Original<Fn>()` directly!** Titanox needs token-based single-step arming so you don't re-trigger your own hook in an infinite loop. Always call **`ctx.Original(...)`**, **`handle.CallOriginal<Ret>(...)`**, **`scopedHook.Original(...)`**, **`icallHook.CallOriginal<Fn>(...)`**, **`Sx::Hook::CallOriginal<Fn>(...)`**, or guard manual calls with **`Sx::Hook::OriginalCallGuard`**.
 > 3. **Never patch `__TEXT` with `Sx::Memory::Patch`:** It safely returns `PatchStatus::CodesignForbidden` on Non-JB iOS — use hooks or edit C# fields instead.
 
 ### A3. Sideloading Into a Decrypted `.ipa`
@@ -148,7 +148,7 @@ Use this track on jailbroken devices for **unlimited inline hooks**, `__TEXT` pa
 
 **Choose your JB backend:**
 - **ElleKit / Cydia Substrate (`SX_IOS_USE_SUBSTRATE := 1` — easiest, works on Linux/WSL2 too):** Uses `MSHookFunction` via `dlsym` — zero prebuilding needed! *(Note: `Hook::Disable()` returns `Status::Unsupported` on Substrate.)*
-- **Static Dobby (`SX_IOS_USE_SUBSTRATE := 0` — full `Enable`/`Disable`/`Remove`):** Prebuild `libdobby.a` once on macOS and pass `SX_DOBBY_LIB`:
+- **Static Dobby (`SX_IOS_USE_SUBSTRATE := 0` — full `Enable`/`Disable`/`Remove`):** Prebuild `libdobby.a` once on macOS and **set `SX_DOBBY_LIB`** (required — `SxIL2CPP_v2.theos.mk` fails fast with an explicit error if `SX_IOS_JAILBROKEN=1 && SX_IOS_USE_SUBSTRATE=0` without `SX_DOBBY_LIB`):
 
 ```bash
 cmake -S ./SxIL2CPP_v2/third_party/dobby -B ./build_dobby_ios \
@@ -284,7 +284,7 @@ python3 SxIL2CPP_v2/tools/sx_cli.py connect 127.0.0.1:9229 --dump-out ios_dump.j
 | --- | --- | --- |
 | App freezes/crashes on Non-JB when started from Xcode/LLDB | LLDB hijacks `EXC_MASK_BREAKPOINT` from Titanox. | Disconnect Xcode and launch the app directly on your iPhone; debug with `iproxy` + `DevBridge`. |
 | 7th hook returns `Status::LimitReached` on Non-JB | Apple Silicon only has 6 HW breakpoint registers (`DBGBVR0–5`). | Use `Lifecycle`, `ManagedCallback`, `SmartRouter` (`VTable`/`ICall`/`HookFreq::Cold`), and `HookHub`. Print `BudgetSummary()`. |
-| App hangs / infinite loop calling original on Non-JB | Called raw `Sx::Hook::Original()` without arming single-step pass-through. | Always call `ctx.Original(...)`, `handle.CallOriginal<Ret>(...)`, or `scopedHook.Original(...)`. |
+| App hangs / infinite loop calling original on Non-JB | Called raw `Sx::Hook::Original()`, `*origOut`, or `ICallHook::Original<Fn>()` without arming single-step pass-through. | Always call `ctx.Original(...)`, `handle.CallOriginal<Ret>(...)`, `scopedHook.Original(...)`, `icallHook.CallOriginal<Fn>(...)`, or `Sx::Hook::CallOriginal<Fn>(...)`. |
 | `InitResult::ModuleNotFound` (`UnityFramework`) | Called blocking `Sx::Init()` inside `__attribute__((constructor))`. | Use `Sx::InitAsync(...)` inside the constructor ([Section 6](#6-minimal-universal-srctweakmm-starter-works-on-both-non-jb--jb)). |
 | `EXC_BAD_ACCESS` on `arm64e` function pointers | Upper bits hold PAC signature on `arm64e`. | Strip with `SX_STRIP_PAC(ptr)` before reading bytes; sign with `SX_SIGN_PAC_FN(ptr)` before calling. |
 | Missing SDK, C++20 errors, or missing `libc++` symbols | Empty `$THEOS/sdks/`, missing `-std=c++20`, or iOS target `< 14.0`. | Put a patched `iPhoneOS*.sdk` in `$THEOS/sdks/`, keep `$(SXIL2CPP_CCFLAGS)`, set `TARGET := iphone:clang:latest:14.0`. |

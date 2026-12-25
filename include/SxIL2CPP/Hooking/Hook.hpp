@@ -6,10 +6,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -62,8 +64,11 @@ struct Telemetry {
     uint64_t exceptionsHandled  = 0;
     uint64_t strayBreakpoints   = 0;
     uint64_t foreignBreakpoints = 0;
+    uint64_t lastForeignPc      = 0;
     uint64_t handlerBusyMs      = 0;
 };
+
+using HookTelemetry = Telemetry;
 
 [[nodiscard]] Backend   ActiveBackend() noexcept;
 [[nodiscard]] size_t    MaxHooks() noexcept;
@@ -73,6 +78,12 @@ struct Telemetry {
 Status Init();
 void   Shutdown();
 
+// Install a named hook.
+// NOTE: On non-jailbroken iOS (Titanox), `*originalOut` and `Original(name)` point
+// to `target` without a rewritten trampoline. NEVER invoke raw original pointers
+// directly on Titanox (doing so infinitely re-triggers the breakpoint/page fault);
+// use `Sx::Hook::CallOriginal<Fn>(target, origFn, args...)`, `OriginalCallGuard`,
+// `ScopedHook::Original(...)`, `HookHub`, or `SmartRouter::CallMethodOriginal`.
 Status Install(std::string_view name,
                void*            target,
                void*            detour,
@@ -110,8 +121,21 @@ using QuiescenceSlotPtr = std::shared_ptr<QuiescenceSlot>;
 
 // On non-jailbroken iOS (Titanox), arms a one-shot single-step pass-through for
 // the target on the current thread so calling original does not re-trigger the
-// hardware breakpoint. No-op on all other backends.
-void ArmOriginalCall(void* target) noexcept;
+// hardware breakpoint or NX page fault. Returns a unique non-zero token (0 if
+// invalid, not hooked, stack full, or on non-Titanox backends).
+[[nodiscard]] uint64_t ArmOriginalCallToken(void* target) noexcept;
+
+// Cancels ONLY the specific armed frame identified by `token` on the current
+// thread (safe under nested same-target calls; no-op if already consumed or 0).
+void DisarmOriginalCallToken(uint64_t token) noexcept;
+
+// Convenience boolean wrapper around ArmOriginalCallToken().
+bool ArmOriginalCall(void* target) noexcept;
+
+// Cancels the most recent unconsumed ArmOriginalCall(target) frame on the
+// current thread. Prefer OriginalCallGuard / DisarmOriginalCallToken for
+// nested same-target safety. No-op on non-Titanox backends.
+void DisarmOriginalCall(void* target) noexcept;
 
 // Slow-path fallback used only if a detour fires during the brief Dobby/Substrate
 // install window before the trampoline pointer is stored into the shared slot.
@@ -135,7 +159,113 @@ Status InstallWithSlot(std::string_view   name,
                        QuiescenceSlotPtr& quiescenceInOut,
                        EngineHint         engine = EngineHint::Auto);
 
+template <typename T>
+struct FunctionPointerTraits {
+    using FnPtr = T;
+};
+
+template <typename R, typename... A>
+struct FunctionPointerTraits<R(A...)> {
+    using FnPtr = R (*)(A...);
+};
+
+template <typename R, typename... A>
+struct FunctionPointerTraits<R(A..., ...)> {
+    using FnPtr = R (*)(A..., ...);
+};
+
+template <typename Fn>
+struct ReturnTypeOf;
+
+template <typename R, typename... A>
+struct ReturnTypeOf<R (*)(A...)> {
+    using Type = R;
+};
+
+template <typename R, typename... A>
+struct ReturnTypeOf<R (*)(A..., ...)> {
+    using Type = R;
+};
+
 } // namespace Detail
+
+// -----------------------------------------------------------------------------
+// OriginalCallGuard: RAII single-step pass-through guard for Titanox detours
+// -----------------------------------------------------------------------------
+// Arms Titanox single-step pass-through with a unique per-frame token in the
+// constructor and disarms ONLY that exact token in the destructor (safe under
+// nested same-target calls, C++ exceptions, and Titanox PAGE RX-window skips).
+// Zero-overhead no-op on non-Titanox backends.
+class OriginalCallGuard {
+public:
+    explicit OriginalCallGuard(void* target) noexcept
+        : token_(target != nullptr ? Detail::ArmOriginalCallToken(target) : 0u) {}
+
+    ~OriginalCallGuard() noexcept {
+        if (token_ != 0u) {
+            Detail::DisarmOriginalCallToken(token_);
+        }
+    }
+
+    OriginalCallGuard(const OriginalCallGuard&)            = delete;
+    OriginalCallGuard& operator=(const OriginalCallGuard&) = delete;
+
+    OriginalCallGuard(OriginalCallGuard&& other) noexcept
+        : token_(std::exchange(other.token_, uint64_t{0})) {}
+
+    OriginalCallGuard& operator=(OriginalCallGuard&& other) noexcept {
+        if (this != &other) {
+            if (token_ != 0u) {
+                Detail::DisarmOriginalCallToken(token_);
+            }
+            token_ = std::exchange(other.token_, uint64_t{0});
+        }
+        return *this;
+    }
+
+    [[nodiscard]] bool IsArmed() const noexcept { return token_ != 0u; }
+
+private:
+    uint64_t token_ = 0u;
+};
+
+// -----------------------------------------------------------------------------
+// CallOriginal<Fn>(target, origFn, args...): Portable Safe Original Invoker
+// -----------------------------------------------------------------------------
+// Accepts either a function pointer type `Ret(*)(Args...)` or function type
+// `Ret(Args...)`. Arguments are evaluated BEFORE entering CallOriginal so
+// Titanox single-step arming executes immediately prior to the indirect call
+// with PAC signing on arm64e and RAII OriginalCallGuard cleanup.
+template <typename Fn, typename... Args>
+auto CallOriginal(void* target, void* origFn, Args&&... args)
+    -> typename Detail::ReturnTypeOf<typename Detail::FunctionPointerTraits<Fn>::FnPtr>::Type {
+    using FnPtr = typename Detail::FunctionPointerTraits<Fn>::FnPtr;
+    using Ret   = typename Detail::ReturnTypeOf<FnPtr>::Type;
+
+    void* fn = origFn;
+#if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+    if (fn == nullptr) {
+        fn = target;
+    }
+#endif
+    if (fn == nullptr) {
+        if constexpr (std::is_void_v<Ret>) {
+            return;
+        } else if constexpr (std::is_default_constructible_v<Ret>) {
+            return Ret{};
+        } else {
+            std::abort();
+        }
+    }
+
+    fn = SX_SIGN_PAC_FN(fn);
+#if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+    OriginalCallGuard guard(target != nullptr ? target : fn);
+#else
+    (void)target;
+#endif
+    return reinterpret_cast<FnPtr>(reinterpret_cast<uintptr_t>(fn))(std::forward<Args>(args)...);
+}
 
 // -----------------------------------------------------------------------------
 // ScopedHook<Ret(Args...)>: Move-only RAII typed hook wrapper
@@ -224,22 +354,32 @@ public:
     }
 
     // Invokes the original function. Arguments are evaluated before entering
-    // Original() so Titanox single-step arming runs immediately before the
-    // indirect call with zero intervening user code.
+    // Original() so Titanox single-step arming (via RAII OriginalCallGuard) runs
+    // immediately before the indirect call with zero intervening user code.
     Ret Original(Args... args) const {
         void* fn = originalSlot_ ? originalSlot_->load(std::memory_order_acquire) : nullptr;
         if (fn == nullptr && originalSlot_) {
             fn = Detail::ResolveOriginalSlow(originalSlot_);
         }
 #if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
-        Detail::ArmOriginalCall(target_);
         if (fn == nullptr) {
             fn = target_;
         }
-        return reinterpret_cast<FnPtr>(fn)(std::forward<Args>(args)...);
-#else
-        return reinterpret_cast<FnPtr>(fn)(std::forward<Args>(args)...);
 #endif
+        if (fn == nullptr) {
+            if constexpr (std::is_void_v<Ret>) {
+                return;
+            } else if constexpr (std::is_default_constructible_v<Ret>) {
+                return Ret{};
+            } else {
+                std::abort();
+            }
+        }
+        fn = SX_SIGN_PAC_FN(fn);
+#if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+        OriginalCallGuard guard(target_ != nullptr ? target_ : fn);
+#endif
+        return reinterpret_cast<FnPtr>(reinterpret_cast<uintptr_t>(fn))(std::forward<Args>(args)...);
     }
 
     [[nodiscard]] bool             IsActive() const noexcept { return active_; }
@@ -249,8 +389,10 @@ public:
     [[nodiscard]] void*            OriginalPtr() const noexcept {
         return originalSlot_ ? originalSlot_->load(std::memory_order_acquire) : nullptr;
     }
+    // WARNING: On non-jailbroken iOS (Titanox), do NOT invoke OriginalFn() directly
+    // without an active OriginalCallGuard(Target()); prefer Original(args...) instead.
     [[nodiscard]] FnPtr OriginalFn() const noexcept {
-        return reinterpret_cast<FnPtr>(OriginalPtr());
+        return reinterpret_cast<FnPtr>(reinterpret_cast<uintptr_t>(SX_SIGN_PAC_FN(OriginalPtr())));
     }
     [[nodiscard]] QuiescenceGuard EnterQuiescence() const noexcept {
         return QuiescenceGuard(quiescenceSlot_.get());

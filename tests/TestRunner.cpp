@@ -42,6 +42,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -177,6 +178,14 @@ int32_t DetourTakeDamage(Il2CppObject* self, int32_t amount, const MethodInfo* m
     return g_origTakeDamage(self, amount / 2, method);
 }
 
+TakeDamageFn g_origTakeDamageReinstall = nullptr;
+std::atomic<int> g_vtableReinstallCalls{0};
+
+int32_t DetourTakeDamageReinstall(Il2CppObject* self, int32_t amount, const MethodInfo* method) {
+    g_vtableReinstallCalls.fetch_add(1, std::memory_order_relaxed);
+    return g_origTakeDamageReinstall(self, amount + 5, method);
+}
+
 // -----------------------------------------------------------------------------
 // Phase 2 Declarative Mirrors & HookHub / SmartRouter Test Helpers
 // -----------------------------------------------------------------------------
@@ -244,7 +253,8 @@ void HubSubP20(Sx::Hook::HookContext<int(int, int)>& ctx, int, int) {
 }
 
 struct SmartVTableCtx {
-    int calls = 0;
+    int   calls      = 0;
+    void* seenTarget = nullptr;
 };
 
 void SmartVTableTakeDamageCb(
@@ -253,15 +263,163 @@ void SmartVTableTakeDamageCb(
     int32_t amount,
     const MethodInfo* method) {
     auto* c = ctx.UserDataAs<SmartVTableCtx*>();
-    if (c) ++c->calls;
+    if (c) {
+        ++c->calls;
+        c->seenTarget = ctx.Target();
+    }
     // Double incoming damage through the SmartRouter VTable chain!
     ctx.SkipOriginal(ctx.Original(self, amount * 2, method));
 }
 
+struct SmartInlineCtx {
+    std::atomic<int> calls{0};
+    void*            seenTarget = nullptr;
+};
+
 void SmartInlineTargetMulCb(Sx::Hook::HookContext<int(int, int)>& ctx, int a, int b) {
+    auto* c = ctx.UserDataAs<SmartInlineCtx*>();
+    if (c) {
+        c->calls.fetch_add(1, std::memory_order_relaxed);
+        c->seenTarget = ctx.Target();
+    }
+    ctx.SkipOriginal(ctx.Original(a, b) + 100);
+}
+
+void SmartInlineTargetMulExtraCb(Sx::Hook::HookContext<int(int, int)>& ctx, int a, int b) {
     auto* calls = ctx.UserDataAs<std::atomic<int>*>();
     if (calls) calls->fetch_add(1, std::memory_order_relaxed);
-    ctx.SkipOriginal(ctx.Original(a, b) + 100);
+    if (!ctx.IsSkipped()) {
+        ctx.SkipOriginal(ctx.Original(a, b) + 200);
+    }
+}
+
+// Raw Sx::Hook::CallOriginal + OriginalCallGuard test target & detour
+SX_NOINLINE int TargetRawCallOrig(int a, int b) {
+    volatile int x = a;
+    volatile int y = b;
+    volatile int s = x * 2 + y;
+    return s;
+}
+
+void*            g_rawCallOrigPtr = nullptr;
+std::atomic<int> g_rawCallOrigHits{0};
+
+int DetourRawCallOrig(int a, int b) {
+    g_rawCallOrigHits.fetch_add(1, std::memory_order_relaxed);
+    return Sx::Hook::CallOriginal<int(*)(int, int)>(
+               reinterpret_cast<void*>(&TargetRawCallOrig), g_rawCallOrigPtr, a, b) + 1000;
+}
+
+// Non-default-constructible Ret test for HookHub (verifies zero -Wreturn-type warnings & runtime)
+struct NonDefaultRet {
+    int value;
+    NonDefaultRet() = delete;
+    explicit NonDefaultRet(int v) noexcept : value(v) {}
+};
+
+SX_NOINLINE NonDefaultRet TargetNonDefault(int x) {
+    volatile int v = x;
+    volatile int r = v * 5 + 1;
+    return NonDefaultRet(r);
+}
+
+struct NonDefaultHubCtx {
+    int   calls      = 0;
+    bool  skip       = false;
+    void* seenTarget = nullptr;
+};
+
+void NonDefaultHubCb(Sx::Hook::HookContext<NonDefaultRet(int)>& ctx, int x) {
+    auto* c = ctx.UserDataAs<NonDefaultHubCtx*>();
+    if (c) {
+        ++c->calls;
+        c->seenTarget = ctx.Target();
+        if (c->skip) {
+            ctx.SkipOriginal(NonDefaultRet(999));
+            return;
+        }
+    }
+    (void)x;
+}
+
+// In-place SmartHookHandle test helpers
+Sx::Hook::SmartHookHandle g_inPlaceMulHandle;
+std::atomic<int>          g_inPlaceMulHits{0};
+
+int DetourInPlaceMul(int a, int b) {
+    g_inPlaceMulHits.fetch_add(1, std::memory_order_relaxed);
+    return Sx::Hook::CallMethodOriginal<int>(g_inPlaceMulHandle, a, b) + 50;
+}
+
+Sx::Hook::SmartHookHandle g_inPlaceDirectDmgHandle;
+std::atomic<int>          g_inPlaceDirectDmgHits{0};
+
+int32_t DetourInPlaceDirectTakeDmg(Il2CppObject* self, int32_t amount, const MethodInfo* method) {
+    g_inPlaceDirectDmgHits.fetch_add(1, std::memory_order_relaxed);
+    return g_inPlaceDirectDmgHandle.CallOriginal<int32_t>(self, amount + 1, method);
+}
+
+// Custom mock ICall table (injected via InitOptions::customExportResolver in Section 18)
+std::unordered_map<std::string, Il2CppMethodPointer> g_mockICallTable;
+
+SX_NOINLINE int MockCustomICallFn(int x) {
+    volatile int a = x;
+    volatile int b = a * 3;
+    volatile int c = b + 7;
+    return c;
+}
+
+Il2CppMethodPointer MockResolveICallExport(const char* name) {
+    if (name == nullptr) return nullptr;
+    auto it = g_mockICallTable.find(name);
+    return (it != g_mockICallTable.end()) ? it->second : nullptr;
+}
+
+void MockAddInternalCallExport(const char* name, Il2CppMethodPointer fn) {
+    if (name == nullptr) return;
+    g_mockICallTable[name] = fn;
+}
+
+struct ICallHubTestCtx {
+    std::vector<int> order;
+    void*            seenTarget = nullptr;
+};
+
+void ICallHubCb1(Sx::Hook::HookContext<int(int)>& ctx, int x) {
+    auto* c = ctx.UserDataAs<ICallHubTestCtx*>();
+    if (c) {
+        c->order.push_back(1);
+        c->seenTarget = ctx.Target();
+    }
+    ctx.SkipOriginal(ctx.Original(x) + 10);
+}
+
+void ICallHubCb2(Sx::Hook::HookContext<int(int)>& ctx, int x) {
+    auto* c = ctx.UserDataAs<ICallHubTestCtx*>();
+    if (c) {
+        c->order.push_back(2);
+        c->seenTarget = ctx.Target();
+    }
+    if (!ctx.IsSkipped()) {
+        ctx.SetReturnValue(ctx.Original(x) + 20);
+        ctx.SkipOriginal();
+    }
+}
+
+Sx::Hook::ICallHook g_testICallHook;
+std::atomic<int>    g_testICallHookCalls{0};
+
+int DetourCustomICallHook(int x) {
+    g_testICallHookCalls.fetch_add(1, std::memory_order_relaxed);
+    return g_testICallHook.CallOriginal<int(*)(int)>(x) + 100;
+}
+
+Sx::Hook::SmartHookHandle g_rawICallSmartHandle;
+std::atomic<int>          g_rawICallSmartCalls{0};
+
+int DetourRawICallSmart(int x) {
+    g_rawICallSmartCalls.fetch_add(1, std::memory_order_relaxed);
+    return g_rawICallSmartHandle.CallOriginal<int>(x) + 200;
 }
 #endif
 
@@ -1283,8 +1441,9 @@ int main() {
     #endif
     SX_CHECK(TargetAdd(2, 3) == 6);
 
-    const Sx::Hook::Telemetry telBefore = Sx::Hook::GetTelemetry();
+    const Sx::Hook::HookTelemetry telBefore = Sx::Hook::GetTelemetry();
     SX_CHECK(telBefore.activeHooks == 0u);
+    SX_CHECK(telBefore.lastForeignPc == 0u);
 
     SX_CHECK(g_addHook.InstallHook("TargetAdd", reinterpret_cast<void*>(&TargetAdd),
                                    reinterpret_cast<void*>(&DetourAdd)) == Sx::Hook::Status::Ok);
@@ -1292,6 +1451,7 @@ int main() {
     SX_CHECK(Sx::Hook::IsHooked("TargetAdd"));
     const Sx::Hook::Telemetry telActive = Sx::Hook::GetTelemetry();
     SX_CHECK(telActive.activeHooks == 1u);
+    SX_CHECK(telActive.lastForeignPc == 0u);
 
     SX_CHECK(TargetAdd(2, 3) == 60);
     SX_CHECK(g_detourCalls.load() == 1);
@@ -1299,6 +1459,11 @@ int main() {
     SX_CHECK(Sx::Hook::Disable("TargetAdd") == Sx::Hook::Status::Ok);
     SX_CHECK(TargetAdd(2, 3) == 6);
     SX_CHECK(g_detourCalls.load() == 1);
+
+    // Duplicate target on a currently-disabled hook must still be rejected as AlreadyHooked!
+    SX_CHECK(Sx::Hook::Install("TargetAddDupWhileDisabled",
+                               reinterpret_cast<void*>(&TargetAdd),
+                               reinterpret_cast<void*>(&DetourAdd)) == Sx::Hook::Status::AlreadyHooked);
 
     SX_CHECK(Sx::Hook::Enable("TargetAdd") == Sx::Hook::Status::Ok);
     SX_CHECK(TargetAdd(2, 3) == 60);
@@ -1308,6 +1473,39 @@ int main() {
     SX_CHECK(!Sx::Hook::IsHooked("TargetAdd"));
     SX_CHECK(Sx::Hook::GetTelemetry().activeHooks == 0u);
     SX_CHECK(TargetAdd(2, 3) == 6);
+
+    // Calling Original() on an inactive/moved-from ScopedHook must not crash (returns Ret{}).
+    {
+        Sx::Hook::ScopedHook<int(int, int)> emptyScoped;
+        SX_CHECK(emptyScoped.Original(2, 3) == 0);
+    }
+
+    // Sx::Hook::OriginalCallGuard + Sx::Hook::CallOriginal<FnPtr> & CallOriginal<Sig>
+    {
+        Sx::Hook::OriginalCallGuard nullGuard(nullptr);
+        SX_CHECK(!nullGuard.IsArmed());
+        Sx::Hook::OriginalCallGuard validGuard(reinterpret_cast<void*>(&TargetRawCallOrig));
+        SX_CHECK(!validGuard.IsArmed()); // Non-Titanox backend is a safe no-op
+        Sx::Hook::OriginalCallGuard movedGuard(std::move(validGuard));
+        SX_CHECK(!movedGuard.IsArmed());
+
+        SX_CHECK(Sx::Hook::CallOriginal<int(*)(int, int)>(nullptr, nullptr, 4, 5) == 0);
+        SX_CHECK(Sx::Hook::CallOriginal<int(int, int)>(
+                     reinterpret_cast<void*>(&TargetRawCallOrig),
+                     reinterpret_cast<void*>(&TargetRawCallOrig), 4, 5) == 13);
+
+        g_rawCallOrigPtr = nullptr;
+        g_rawCallOrigHits.store(0, std::memory_order_relaxed);
+        SX_CHECK(Sx::Hook::Install("RawCallOrigTest",
+                                   reinterpret_cast<void*>(&TargetRawCallOrig),
+                                   reinterpret_cast<void*>(&DetourRawCallOrig),
+                                   &g_rawCallOrigPtr) == Sx::Hook::Status::Ok);
+        SX_CHECK(g_rawCallOrigPtr != nullptr);
+        SX_CHECK(TargetRawCallOrig(4, 5) == 1013);
+        SX_CHECK(g_rawCallOrigHits.load() == 1);
+        SX_CHECK(Sx::Hook::Remove("RawCallOrigTest") == Sx::Hook::Status::Ok);
+        SX_CHECK(TargetRawCallOrig(4, 5) == 13);
+    }
 #else
     SX_CHECK(Sx::Hook::ActiveBackend() == Sx::Hook::Backend::None);
 #endif
@@ -1320,15 +1518,33 @@ int main() {
         SX_CHECK(vhook.HasVTablePatch());
         SX_CHECK(vhook.PatchedVTableSlotCount() == 2u); // Player + BossPlayer!
         g_origTakeDamage = vhook.Original<TakeDamageFn>();
-        SX_CHECK(g_origTakeDamage != nullptr);
+        void* const firstOrigPtr = vhook.OriginalPtr();
+        SX_CHECK(g_origTakeDamage != nullptr && firstOrigPtr != nullptr);
 
         player.SetField<int32_t>("health", 100);
         auto res = mTakeDmg.TryRuntimeInvoke<int32_t>(player, 40);
         SX_CHECK(res.Ok() && res.Value() == 80);
         SX_CHECK(g_vtableDetourCalls.load() == 1);
+
+        // Re-installing on an already-active VTableHook MUST Restore() BEFORE probing
+        // so the saved original pointer remains the real function (never DetourTakeDamage!).
+        g_vtableReinstallCalls.store(0, std::memory_order_relaxed);
+        SX_CHECK(vhook.Install(playerCls.Raw(), mTakeDmg.Raw(),
+                               reinterpret_cast<void*>(&DetourTakeDamageReinstall), true));
+        SX_CHECK(vhook.IsInstalled());
+        SX_CHECK(vhook.OriginalPtr() == firstOrigPtr);
+        SX_CHECK(vhook.PatchedVTableSlotCount() == 2u);
+        g_origTakeDamageReinstall = vhook.Original<TakeDamageFn>();
+
+        player.SetField<int32_t>("health", 100);
+        auto resRe = mTakeDmg.TryRuntimeInvoke<int32_t>(player, 10);
+        SX_CHECK(resRe.Ok() && resRe.Value() == 85); // 100 - (10 + 5)
+        SX_CHECK(g_vtableReinstallCalls.load() == 1);
+        SX_CHECK(g_vtableDetourCalls.load() == 1); // Old detour must NOT have been chained!
     }
+    player.SetField<int32_t>("health", 100);
     auto resAfterRestore = mTakeDmg.TryRuntimeInvoke<int32_t>(player, 40);
-    SX_CHECK(resAfterRestore.Ok() && resAfterRestore.Value() == 40);
+    SX_CHECK(resAfterRestore.Ok() && resAfterRestore.Value() == 60);
     SX_CHECK(g_vtableDetourCalls.load() == 1);
 
     // -------------------------------------------------------------------------
@@ -1973,7 +2189,24 @@ int main() {
         SX_CHECK(!Sx::Hook::HookHub::IsTargetHooked(reinterpret_cast<void*>(&TargetMul)));
         SX_CHECK(TargetMul(3, 4) == 14);
 
-        // SmartRouter zero-slot-first waterfall + BudgetSummary()
+        // HookHub non-default-constructible Ret (verifies 0 -Wreturn-type warnings & runtime!)
+        {
+            NonDefaultHubCtx ndCtx{};
+            auto hNd = Sx::Hook::HookHub::Attach<NonDefaultRet(int)>(
+                reinterpret_cast<void*>(&TargetNonDefault), 0, &NonDefaultHubCb, &ndCtx);
+            SX_CHECK(hNd.IsActive());
+            const NonDefaultRet r1 = TargetNonDefault(4);
+            SX_CHECK(r1.value == 21 && ndCtx.calls == 1);
+            SX_CHECK(ndCtx.seenTarget == reinterpret_cast<void*>(&TargetNonDefault));
+
+            ndCtx.skip = true;
+            const NonDefaultRet r2 = TargetNonDefault(4);
+            SX_CHECK(r2.value == 999 && ndCtx.calls == 2);
+            hNd.Reset();
+            SX_CHECK(TargetNonDefault(4).value == 21);
+        }
+
+        // SmartRouter zero-slot-first waterfall + BudgetSummary() + shared-slot non-double-counting
         Sx::Method mGetName = playerCls.Method("get_Name", 0);
         SX_CHECK(mGetName.Valid());
         SX_CHECK(Sx::Hook::SmartRouter::ResolveTier(mTakeDmg) == Sx::Hook::HookTier::VTable);
@@ -1985,34 +2218,78 @@ int main() {
             mGetName, reinterpret_cast<void*>(&TargetMul), zeroSlotOpts);
         SX_CHECK(!rejectedNonVirt.IsActive() && rejectedNonVirt.GetStatus() == Sx::Hook::Status::Unsupported);
 
+        // Raw SmartRouter::InstallICall with HookTier::ICall without il2cpp_add_internal_call -> Unsupported
+        Sx::Hook::SmartHookOptions explicitICallOpts{};
+        explicitICallOpts.tier = Sx::Hook::HookTier::ICall;
+        auto rejectedRawICall = Sx::Hook::SmartRouter::InstallICall(
+            "Game.Player::ComputeBonus", reinterpret_cast<void*>(&TargetMul), explicitICallOpts);
+        SX_CHECK(!rejectedRawICall.IsActive() && rejectedRawICall.GetStatus() == Sx::Hook::Status::Unsupported);
+
         SmartVTableCtx vCtx{};
         auto smartVirt = Sx::Hook::SmartRouter::HookMethod<int32_t(Il2CppObject*, int32_t, const MethodInfo*)>(
             mTakeDmg, &SmartVTableTakeDamageCb, &vCtx);
         SX_CHECK(smartVirt.IsActive() && smartVirt.ActiveTier() == Sx::Hook::HookTier::VTable);
 
-        std::atomic<int> smartInlineCalls{0};
+        SmartInlineCtx smartInlineCtx{};
         auto smartInline = Sx::Hook::SmartRouter::Install<int(int, int)>(
-            reinterpret_cast<void*>(&TargetMul), &SmartInlineTargetMulCb, &smartInlineCalls);
+            reinterpret_cast<void*>(&TargetMul), &SmartInlineTargetMulCb, &smartInlineCtx);
         SX_CHECK(smartInline.IsActive() && smartInline.ActiveTier() == Sx::Hook::HookTier::Inline);
+
+        // Attach a 2nd SmartRouter subscriber to the SAME native target: must NOT double-count budget!
+        std::atomic<int> smartInlineExtraCalls{0};
+        Sx::Hook::SmartHookOptions extraOpts{};
+        extraOpts.priority = 10;
+        auto smartInline2 = Sx::Hook::SmartRouter::Install<int(int, int)>(
+            reinterpret_cast<void*>(&TargetMul), &SmartInlineTargetMulExtraCb, &smartInlineExtraCalls, extraOpts);
+        SX_CHECK(smartInline2.IsActive() && smartInline2.ActiveTier() == Sx::Hook::HookTier::Inline);
 
         player.SetField<int32_t>("health", 100);
         auto vSmartRes = mTakeDmg.TryRuntimeInvoke<int32_t>(player, 15);
         SX_CHECK(vSmartRes.Ok() && vSmartRes.Value() == 70 && vCtx.calls == 1);
-        SX_CHECK(TargetMul(3, 4) == 114 && smartInlineCalls.load() == 1);
+        SX_CHECK(vCtx.seenTarget != nullptr); // HookContext::Target() must return real target for VTable!
+
+        SX_CHECK(TargetMul(3, 4) == 114 && smartInlineCtx.calls.load() == 1);
+        SX_CHECK(smartInlineCtx.seenTarget == reinterpret_cast<void*>(&TargetMul));
+        SX_CHECK(smartInlineExtraCalls.load() == 1);
 
         const Sx::Hook::TierBudget budget = Sx::Hook::SmartRouter::GetBudget();
         SX_CHECK(budget.activeVTable == 1u && budget.activeInline == 1u);
         SX_CHECK(budget.zeroSlotHooks == 1u && budget.totalSmartHooks == 2u);
+        SX_CHECK(budget.slotsSavedByHub >= 1u);
         const std::string budgetStr = Sx::Hook::SmartRouter::BudgetSummary();
         SX_CHECK(!budgetStr.empty());
         SX_CHECK(budgetStr.find("VTable=1") != std::string::npos);
         SX_CHECK(budgetStr.find("Inline=1") != std::string::npos);
         SX_CHECK(budgetStr.find("Zero-Slot: 1") != std::string::npos);
 
-        smartVirt.Reset();
+        // Detaching subscriber #1 must keep activeInline == 1 while subscriber #2 remains active!
         smartInline.Reset();
+        SX_CHECK(Sx::Hook::SmartRouter::GetBudget().activeInline == 1u);
+        SX_CHECK(TargetMul(3, 4) == 214 && smartInlineExtraCalls.load() == 2);
+
+        smartVirt.Reset();
+        smartInline2.Reset();
         SX_CHECK(Sx::Hook::SmartRouter::GetBudget().totalSmartHooks == 0u);
         SX_CHECK(TargetMul(3, 4) == 14);
+
+        // In-place SmartHookHandle::Install & InstallMethodDirect (pre-published before activation!)
+        g_inPlaceMulHits.store(0, std::memory_order_relaxed);
+        SX_CHECK(g_inPlaceMulHandle.Install(
+                     reinterpret_cast<void*>(&TargetMul),
+                     reinterpret_cast<void*>(&DetourInPlaceMul)) == Sx::Hook::Status::Ok);
+        SX_CHECK(g_inPlaceMulHandle.IsActive());
+        SX_CHECK(TargetMul(3, 4) == 64 && g_inPlaceMulHits.load() == 1);
+        g_inPlaceMulHandle.Reset();
+        SX_CHECK(TargetMul(3, 4) == 14);
+
+        g_inPlaceDirectDmgHits.store(0, std::memory_order_relaxed);
+        SX_CHECK(g_inPlaceDirectDmgHandle.InstallMethodDirect<int32_t(Il2CppObject*, int32_t, const MethodInfo*)>(
+                     mTakeDmg, &DetourInPlaceDirectTakeDmg) == Sx::Hook::Status::Ok);
+        SX_CHECK(g_inPlaceDirectDmgHandle.IsActive());
+        player.SetField<int32_t>("health", 100);
+        auto directRes = mTakeDmg.TryRuntimeInvoke<int32_t>(player, 10);
+        SX_CHECK(directRes.Ok() && directRes.Value() == 89 && g_inPlaceDirectDmgHits.load() == 1);
+        g_inPlaceDirectDmgHandle.Reset();
     }
 #endif
 
@@ -2867,6 +3144,170 @@ int main() {
     setNullableMono(isMonoProfile);
     Sx::Shutdown();
     SX_CHECK(!Sx::IsInitialized());
+
+#if SX_ENABLE_HOOKS
+    // -------------------------------------------------------------------------
+    // 19. ICallHook::CallOriginal, Default 0-Slot InstallICall Routing,
+    //     Double-Attach InstallICall<Sig> Sharing (No UAF), & Hub Key Isolation
+    // -------------------------------------------------------------------------
+    std::cout << "[19/19] SmartRouter ICall 0-Slot Routing, Double-Attach Sharing & ICallHook::CallOriginal...\n";
+    {
+        using CustomICallFn = int (*)(int);
+        g_mockICallTable.clear();
+        g_mockICallTable["Game.Test::CustomICall"] =
+            reinterpret_cast<Il2CppMethodPointer>(&MockCustomICallFn);
+
+        // 19a. With il2cpp_add_internal_call present: Auto + Normal routes to 0-slot ICall!
+        Sx::InitOptions icallOpts = opts;
+        icallOpts.customExportResolver = [](std::string_view sym) -> void* {
+            if (sym == "il2cpp_resolve_icall") {
+                return reinterpret_cast<void*>(&MockResolveICallExport);
+            }
+            if (sym == "il2cpp_add_internal_call") {
+                return reinterpret_cast<void*>(&MockAddInternalCallExport);
+            }
+            return nullptr;
+        };
+        SX_CHECK(Sx::Init(icallOpts) == Sx::InitResult::Ok);
+        SX_CHECK(Sx::GetExports().il2cpp_add_internal_call != nullptr);
+
+        // Default SmartHookOptions (HookTier::Auto, HookFreq::Normal) MUST pick 0-slot HookTier::ICall!
+        ICallHubTestCtx icallCtx{};
+        auto hICall1 = Sx::Hook::SmartRouter::InstallICall<int(int)>(
+            "Game.Test::CustomICall", &ICallHubCb1, &icallCtx);
+        SX_CHECK(hICall1.IsActive() && hICall1.ActiveTier() == Sx::Hook::HookTier::ICall);
+
+        void* const stubAfter1 = Sx::ResolveICallRaw("Game.Test::CustomICall");
+        SX_CHECK(stubAfter1 != nullptr &&
+                 stubAfter1 != reinterpret_cast<void*>(&MockCustomICallFn));
+        SX_CHECK(Sx::Hook::SmartRouter::GetBudget().activeICall == 1u);
+        SX_CHECK(Sx::Hook::SmartRouter::GetBudget().activeInline == 0u);
+
+        auto invokeICall = [](int x) -> int {
+            void* fn = Sx::ResolveICallRaw("Game.Test::CustomICall");
+            return reinterpret_cast<CustomICallFn>(reinterpret_cast<uintptr_t>(fn))(x);
+        };
+        SX_CHECK(invokeICall(5) == 32); // 5*3+7 + 10
+        SX_CHECK(icallCtx.order.size() == 1u && icallCtx.order[0] == 1);
+        SX_CHECK(icallCtx.seenTarget == reinterpret_cast<void*>(&MockCustomICallFn));
+
+        // Double-attach on the SAME icall name: MUST reuse canonical original target & shared HookHub slot!
+        Sx::Hook::SmartHookOptions hiPrioOpts{};
+        hiPrioOpts.priority = -10;
+        auto hICall2 = Sx::Hook::SmartRouter::InstallICall<int(int)>(
+            "Game.Test::CustomICall", &ICallHubCb2, &icallCtx, hiPrioOpts);
+        SX_CHECK(hICall2.IsActive() && hICall2.ActiveTier() == Sx::Hook::HookTier::ICall);
+        SX_CHECK(Sx::ResolveICallRaw("Game.Test::CustomICall") == stubAfter1); // Same stub, NOT chained!
+        {
+            const Sx::Hook::TierBudget b = Sx::Hook::SmartRouter::GetBudget();
+            SX_CHECK(b.activeICall == 1u && b.hubTargets == 1u &&
+                     b.hubSubscribers == 2u && b.slotsSavedByHub >= 1u);
+        }
+
+        icallCtx.order.clear();
+        SX_CHECK(invokeICall(5) == 32); // hICall2 runs first (sets 42), hICall1 overrides to 32
+        SX_CHECK(icallCtx.order.size() == 2u && icallCtx.order[0] == 2 && icallCtx.order[1] == 1);
+
+        // Destroy Handle 1 FIRST: must NOT restore origTarget or recycle stub1 while Handle 2 is live!
+        hICall1.Reset();
+        SX_CHECK(!hICall1.IsActive() && hICall2.IsActive());
+        SX_CHECK(Sx::ResolveICallRaw("Game.Test::CustomICall") == stubAfter1);
+        SX_CHECK(Sx::Hook::SmartRouter::GetBudget().activeICall == 1u);
+
+        icallCtx.order.clear();
+        SX_CHECK(invokeICall(5) == 42); // 5*3+7 + 20 (zero UAF!)
+        SX_CHECK(icallCtx.order.size() == 1u && icallCtx.order[0] == 2);
+
+        // Destroy Handle 2: icall table cleanly restored to MockCustomICallFn!
+        hICall2.Reset();
+        SX_CHECK(Sx::ResolveICallRaw("Game.Test::CustomICall") ==
+                 reinterpret_cast<void*>(&MockCustomICallFn));
+        SX_CHECK(Sx::Hook::SmartRouter::GetBudget().totalSmartHooks == 0u);
+        SX_CHECK(invokeICall(5) == 22);
+
+        // Raw SmartRouter::InstallICall default Auto -> 0-slot HookTier::ICall + CallOriginal
+        g_rawICallSmartCalls.store(0, std::memory_order_relaxed);
+        SX_CHECK(g_rawICallSmartHandle.InstallICall(
+                     "Game.Test::CustomICall",
+                     reinterpret_cast<void*>(&DetourRawICallSmart)) == Sx::Hook::Status::Ok);
+        SX_CHECK(g_rawICallSmartHandle.ActiveTier() == Sx::Hook::HookTier::ICall);
+        SX_CHECK(invokeICall(5) == 222 && g_rawICallSmartCalls.load() == 1);
+        g_rawICallSmartHandle.Reset();
+        SX_CHECK(Sx::ResolveICallRaw("Game.Test::CustomICall") ==
+                 reinterpret_cast<void*>(&MockCustomICallFn));
+
+        // Explicit HookTier::Inline on raw InstallICall must NOT be silently redirected to ICallTable!
+        g_rawICallSmartCalls.store(0, std::memory_order_relaxed);
+        {
+            Sx::Hook::SmartHookOptions explicitInlineOpts{};
+            explicitInlineOpts.tier = Sx::Hook::HookTier::Inline;
+            SX_CHECK(g_rawICallSmartHandle.InstallICall(
+                         "Game.Test::CustomICall",
+                         reinterpret_cast<void*>(&DetourRawICallSmart),
+                         explicitInlineOpts) == Sx::Hook::Status::Ok);
+            SX_CHECK(g_rawICallSmartHandle.ActiveTier() == Sx::Hook::HookTier::Inline);
+            SX_CHECK(MockCustomICallFn(5) == 222 && g_rawICallSmartCalls.load() == 1);
+            g_rawICallSmartHandle.Reset();
+            SX_CHECK(MockCustomICallFn(5) == 22);
+        }
+
+        // Standalone ICallHook::CallOriginal in Mode::ICallTable
+        g_testICallHookCalls.store(0, std::memory_order_relaxed);
+        SX_CHECK(g_testICallHook.Install("Game.Test::CustomICall",
+                                         reinterpret_cast<void*>(&DetourCustomICallHook)));
+        SX_CHECK(g_testICallHook.ActiveTier() == Sx::Hook::HookTier::ICall);
+        SX_CHECK(invokeICall(5) == 122 && g_testICallHookCalls.load() == 1);
+        g_testICallHook.Restore();
+        SX_CHECK(invokeICall(5) == 22);
+
+        // Separate HookHub TargetKey backing for HubBacking::ICall vs HubBacking::VTable on same MethodInfo*!
+        Sx::Class playerCls2 = Sx::Image::Find("Assembly-CSharp.dll").Class("Game.Player");
+        Sx::Method mTakeDmg2 = playerCls2.Method("TakeDamage", 1);
+        SX_CHECK(mTakeDmg2.Valid());
+        {
+            SmartVTableCtx vCtx2{};
+            Sx::Hook::SmartHookOptions icallMethodOpts{};
+            icallMethodOpts.tier = Sx::Hook::HookTier::ICall;
+            auto hMethodICall = Sx::Hook::SmartRouter::HookMethod<int32_t(Il2CppObject*, int32_t, const MethodInfo*)>(
+                mTakeDmg2, &SmartVTableTakeDamageCb, &vCtx2, icallMethodOpts);
+            Sx::Hook::SmartHookOptions vtableMethodOpts{};
+            vtableMethodOpts.tier = Sx::Hook::HookTier::VTable;
+            auto hMethodVTable = Sx::Hook::SmartRouter::HookMethod<int32_t(Il2CppObject*, int32_t, const MethodInfo*)>(
+                mTakeDmg2, &SmartVTableTakeDamageCb, &vCtx2, vtableMethodOpts);
+            SX_CHECK(hMethodICall.IsActive() && hMethodVTable.IsActive());
+            const Sx::Hook::TierBudget bSplit = Sx::Hook::SmartRouter::GetBudget();
+            SX_CHECK(bSplit.activeICall == 1u && bSplit.activeVTable == 1u && bSplit.hubTargets == 2u);
+            hMethodVTable.Reset();
+            hMethodICall.Reset();
+        }
+
+        Sx::Shutdown();
+        SX_CHECK(!Sx::IsInitialized());
+
+        // 19b. Standalone ICallHook::CallOriginal in Mode::NativeHook (il2cpp_add_internal_call absent!)
+        Sx::InitOptions nativeICallOpts = opts;
+        nativeICallOpts.customExportResolver = [](std::string_view sym) -> void* {
+            if (sym == "il2cpp_resolve_icall") {
+                return reinterpret_cast<void*>(&MockResolveICallExport);
+            }
+            return nullptr;
+        };
+        SX_CHECK(Sx::Init(nativeICallOpts) == Sx::InitResult::Ok);
+        SX_CHECK(Sx::GetExports().il2cpp_add_internal_call == nullptr);
+
+        g_testICallHookCalls.store(0, std::memory_order_relaxed);
+        SX_CHECK(g_testICallHook.Install("Game.Test::CustomICall",
+                                         reinterpret_cast<void*>(&DetourCustomICallHook)));
+        SX_CHECK(g_testICallHook.ActiveTier() == Sx::Hook::HookTier::Inline);
+        SX_CHECK(MockCustomICallFn(5) == 122 && g_testICallHookCalls.load() == 1);
+        g_testICallHook.Restore();
+        SX_CHECK(MockCustomICallFn(5) == 22);
+
+        Sx::Shutdown();
+        SX_CHECK(!Sx::IsInitialized());
+        g_mockICallTable.clear();
+    }
+#endif
 
     std::cout << "\n=== Test Summary (" << requestedProfile << "): "
               << g_passed << " passed, " << g_failed << " failed ===\n";

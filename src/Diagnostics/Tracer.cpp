@@ -112,8 +112,18 @@ uintptr_t CaptureCallerReturnAddress() noexcept {
 }
 
 void AtomicStorePtr(void** slot, void* value) noexcept {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
     std::atomic_ref<void*> ref(*slot);
     ref.store(value, std::memory_order_release);
+#elif SX_COMPILER_CLANG || SX_COMPILER_GCC
+    __atomic_store_n(slot, value, __ATOMIC_RELEASE);
+#elif SX_COMPILER_MSVC
+    _InterlockedExchangePointer(slot, value);
+#else
+    std::atomic_thread_fence(std::memory_order_release);
+    *slot = value;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
 }
 
 void UpdateAtomicMax(std::atomic<uint64_t>& target, uint64_t candidate) noexcept {

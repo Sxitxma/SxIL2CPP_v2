@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -50,6 +51,8 @@ template <typename FnPtr>
 enum class HubBacking : uint8_t {
     Native = 0,
     Custom = 1,
+    VTable = 2,
+    ICall  = 3,
 };
 
 struct ChainEntry {
@@ -94,6 +97,7 @@ struct HubAttachParams {
     InstallOptions  installOpts{};
     bool            oneShot         = false;
     bool            needsTitanoxArm = false;
+    uint8_t         ownerTag        = 0u;
 
     HubSlotRuntime* slotsBase       = nullptr;
     void* const*    stubsTable      = nullptr;
@@ -103,17 +107,28 @@ struct HubAttachParams {
     CustomRemoveFn  customRemove    = nullptr;
     void*           customCtx       = nullptr;
 
-    OnDetachFn      onDetach        = nullptr;
-    void*           onDetachCtx     = nullptr;
+    OnDetachFn      onDetach            = nullptr;
+    void*           onDetachCtx         = nullptr;
+    OnDetachFn      onTargetTeardown    = nullptr;
+    void*           onTargetTeardownCtx = nullptr;
+
+    // Optional output pointer populated BEFORE activating the underlying hook so
+    // immediate concurrent detours (e.g. SmartRouter::HookMethodDirect) observe
+    // the live original-pointer slot without any activation race.
+    std::atomic<std::atomic<void*>*>* earlyOriginalSlotOut = nullptr;
 };
 
 struct HubAttachResult {
-    uint64_t                           subscriptionId = 0u;
-    Status                             status         = Status::BackendFailed;
+    uint64_t                           subscriptionId        = 0u;
+    Status                             status                = Status::BackendFailed;
     OriginalSlot                       originalSlot;
     std::shared_ptr<std::atomic<bool>> activeFlag;
-    void*                              target         = nullptr;
-    bool                               reusedExisting = false;
+    void*                              target                = nullptr;
+    bool                               reusedExisting        = false;
+    uint8_t                            ownerTag              = 0u;
+    EngineHint                         installedEngine       = EngineHint::Auto;
+    bool                               needsTitanoxArm       = false;
+    bool                               adoptedTargetTeardown = false;
 };
 
 [[nodiscard]] HubAttachResult AttachToHub(const HubAttachParams& params);
@@ -203,17 +218,14 @@ public:
 
     // Invoke the underlying original function safely.
     // Arguments are evaluated by the caller BEFORE entering Original(), so
-    // Titanox ArmOriginalCall runs immediately before the indirect call.
+    // Titanox OriginalCallGuard arms immediately before the indirect call.
     Ret Original(Args... args) const {
         void* fn = origAtom_ ? origAtom_->load(std::memory_order_acquire) : nullptr;
         if (fn == nullptr && slot_ != nullptr) {
             fn = Detail::ResolveHubOriginalSlow(slot_);
         }
 #if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
-        if (needsTitanoxArm_ && target_ != nullptr) {
-            Detail::ArmOriginalCall(target_);
-        }
-        if (fn == nullptr) {
+        if (fn == nullptr && needsTitanoxArm_) {
             fn = target_;
         }
 #endif
@@ -222,9 +234,15 @@ public:
                 return;
             } else if constexpr (std::is_default_constructible_v<Ret>) {
                 return Ret{};
+            } else {
+                std::abort();
             }
         }
-        return Detail::VoidToFnPtr<FnPtr>(fn)(args...);
+        fn = SX_SIGN_PAC_FN(fn);
+#if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+        OriginalCallGuard guard(needsTitanoxArm_ ? (target_ != nullptr ? target_ : fn) : nullptr);
+#endif
+        return Detail::VoidToFnPtr<FnPtr>(fn)(std::forward<Args>(args)...);
     }
 
 private:
@@ -356,6 +374,8 @@ private:
             }
             if constexpr (std::is_default_constructible_v<Ret>) {
                 return Ret{};
+            } else {
+                std::abort();
             }
         }
     }
@@ -381,18 +401,26 @@ public:
         , priority_(std::exchange(other.priority_, 0))
         , originalSlot_(std::move(other.originalSlot_))
         , activeFlag_(std::move(other.activeFlag_))
-        , reusedExisting_(std::exchange(other.reusedExisting_, false)) {}
+        , reusedExisting_(std::exchange(other.reusedExisting_, false))
+        , ownerTag_(std::exchange(other.ownerTag_, uint8_t{0}))
+        , installedEngine_(std::exchange(other.installedEngine_, EngineHint::Auto))
+        , needsTitanoxArm_(std::exchange(other.needsTitanoxArm_, false))
+        , adoptedTargetTeardown_(std::exchange(other.adoptedTargetTeardown_, false)) {}
 
     ChainHandle& operator=(ChainHandle&& other) noexcept {
         if (this != &other) {
             Reset();
-            subscriptionId_ = std::exchange(other.subscriptionId_, 0u);
-            status_         = std::exchange(other.status_, Status::NotFound);
-            target_         = std::exchange(other.target_, nullptr);
-            priority_       = std::exchange(other.priority_, 0);
-            originalSlot_   = std::move(other.originalSlot_);
-            activeFlag_     = std::move(other.activeFlag_);
-            reusedExisting_ = std::exchange(other.reusedExisting_, false);
+            subscriptionId_        = std::exchange(other.subscriptionId_, 0u);
+            status_                = std::exchange(other.status_, Status::NotFound);
+            target_                = std::exchange(other.target_, nullptr);
+            priority_              = std::exchange(other.priority_, 0);
+            originalSlot_          = std::move(other.originalSlot_);
+            activeFlag_            = std::move(other.activeFlag_);
+            reusedExisting_        = std::exchange(other.reusedExisting_, false);
+            ownerTag_              = std::exchange(other.ownerTag_, uint8_t{0});
+            installedEngine_       = std::exchange(other.installedEngine_, EngineHint::Auto);
+            needsTitanoxArm_       = std::exchange(other.needsTitanoxArm_, false);
+            adoptedTargetTeardown_ = std::exchange(other.adoptedTargetTeardown_, false);
         }
         return *this;
     }
@@ -405,7 +433,11 @@ public:
         target_ = nullptr;
         originalSlot_.reset();
         activeFlag_.reset();
-        reusedExisting_ = false;
+        reusedExisting_        = false;
+        ownerTag_              = 0u;
+        installedEngine_       = EngineHint::Auto;
+        needsTitanoxArm_       = false;
+        adoptedTargetTeardown_ = false;
     }
 
     [[nodiscard]] bool IsActive() const noexcept {
@@ -415,10 +447,14 @@ public:
     }
 
     [[nodiscard]] explicit operator bool() const noexcept { return IsActive(); }
-    [[nodiscard]] Status   GetStatus() const noexcept { return status_; }
-    [[nodiscard]] void*    Target() const noexcept { return target_; }
-    [[nodiscard]] int32_t  Priority() const noexcept { return priority_; }
-    [[nodiscard]] bool     SharedExistingSlot() const noexcept { return reusedExisting_; }
+    [[nodiscard]] Status     GetStatus() const noexcept { return status_; }
+    [[nodiscard]] void*      Target() const noexcept { return target_; }
+    [[nodiscard]] int32_t    Priority() const noexcept { return priority_; }
+    [[nodiscard]] bool       SharedExistingSlot() const noexcept { return reusedExisting_; }
+    [[nodiscard]] uint8_t    OwnerTag() const noexcept { return ownerTag_; }
+    [[nodiscard]] EngineHint InstalledEngine() const noexcept { return installedEngine_; }
+    [[nodiscard]] bool       NeedsTitanoxArm() const noexcept { return needsTitanoxArm_; }
+    [[nodiscard]] bool       AdoptedTargetTeardown() const noexcept { return adoptedTargetTeardown_; }
 
     [[nodiscard]] void* OriginalRaw() const noexcept {
         return originalSlot_ ? originalSlot_->load(std::memory_order_acquire) : nullptr;
@@ -438,22 +474,34 @@ private:
                 int32_t                            priority,
                 Detail::OriginalSlot               origSlot,
                 std::shared_ptr<std::atomic<bool>> activeFlag,
-                bool                               reused) noexcept
+                bool                               reused,
+                uint8_t                            ownerTag              = 0u,
+                EngineHint                         installedEngine       = EngineHint::Auto,
+                bool                               needsTitanoxArm       = false,
+                bool                               adoptedTargetTeardown = false) noexcept
         : subscriptionId_(subId)
         , status_(st)
         , target_(target)
         , priority_(priority)
         , originalSlot_(std::move(origSlot))
         , activeFlag_(std::move(activeFlag))
-        , reusedExisting_(reused) {}
+        , reusedExisting_(reused)
+        , ownerTag_(ownerTag)
+        , installedEngine_(installedEngine)
+        , needsTitanoxArm_(needsTitanoxArm)
+        , adoptedTargetTeardown_(adoptedTargetTeardown) {}
 
-    uint64_t                           subscriptionId_ = 0u;
-    Status                             status_         = Status::NotFound;
-    void*                              target_         = nullptr;
-    int32_t                            priority_       = 0;
+    uint64_t                           subscriptionId_        = 0u;
+    Status                             status_                = Status::NotFound;
+    void*                              target_                = nullptr;
+    int32_t                            priority_              = 0;
     Detail::OriginalSlot               originalSlot_;
     std::shared_ptr<std::atomic<bool>> activeFlag_;
-    bool                               reusedExisting_ = false;
+    bool                               reusedExisting_        = false;
+    uint8_t                            ownerTag_              = 0u;
+    EngineHint                         installedEngine_       = EngineHint::Auto;
+    bool                               needsTitanoxArm_       = false;
+    bool                               adoptedTargetTeardown_ = false;
 };
 
 // -----------------------------------------------------------------------------
@@ -534,48 +582,60 @@ private:
                            priority,
                            std::move(res.originalSlot),
                            std::move(res.activeFlag),
-                           res.reusedExisting);
+                           res.reusedExisting,
+                           res.ownerTag,
+                           res.installedEngine,
+                           res.needsTitanoxArm,
+                           res.adoptedTargetTeardown);
     }
 
     // Internal helper used by SmartRouter to multiplex custom backends (VTable / ICall)
-    // and wire up OneShot / budget notifications.
+    // and wire up OneShot, target-level budget notifications, and pre-published originals.
     template <typename Signature>
     [[nodiscard]] static ChainHandle AttachBacked(
-        void*                   key,
-        void*                   armTarget,
-        Detail::HubBacking      backing,
-        int32_t                 priority,
-        CallbackFn<Signature>   cb,
-        void*                   userData,
-        InstallOptions          opts,
-        bool                    oneShot,
-        bool                    needsTitanoxArm,
-        Detail::CustomInstallFn customInstall,
-        Detail::CustomRemoveFn  customRemove,
-        void*                   customCtx,
-        Detail::OnDetachFn      onDetach,
-        void*                   onDetachCtx) {
+        void*                             key,
+        void*                             armTarget,
+        Detail::HubBacking                backing,
+        int32_t                           priority,
+        CallbackFn<Signature>             cb,
+        void*                             userData,
+        InstallOptions                    opts,
+        bool                              oneShot,
+        bool                              needsTitanoxArm,
+        uint8_t                           ownerTag,
+        Detail::CustomInstallFn           customInstall,
+        Detail::CustomRemoveFn            customRemove,
+        void*                             customCtx,
+        Detail::OnDetachFn                onDetach,
+        void*                             onDetachCtx,
+        Detail::OnDetachFn                onTargetTeardown     = nullptr,
+        void*                             onTargetTeardownCtx  = nullptr,
+        std::atomic<std::atomic<void*>*>* earlyOriginalSlotOut = nullptr) {
         using Pool = Detail::SignaturePool<Signature>;
 
         Detail::HubAttachParams params{};
-        params.key             = key;
-        params.armTarget       = armTarget;
-        params.signatureTag    = &Pool::kTag;
-        params.backing         = backing;
-        params.priority        = priority;
-        params.callback        = Detail::FnPtrToVoid(cb);
-        params.userData        = userData;
-        params.installOpts     = opts;
-        params.oneShot         = oneShot;
-        params.needsTitanoxArm = needsTitanoxArm;
-        params.slotsBase       = Pool::Slots();
-        params.stubsTable      = Pool::Stubs();
-        params.poolCapacity    = Pool::kPoolSize;
-        params.customInstall   = customInstall;
-        params.customRemove    = customRemove;
-        params.customCtx       = customCtx;
-        params.onDetach        = onDetach;
-        params.onDetachCtx     = onDetachCtx;
+        params.key                  = key;
+        params.armTarget            = armTarget;
+        params.signatureTag         = &Pool::kTag;
+        params.backing              = backing;
+        params.priority             = priority;
+        params.callback             = Detail::FnPtrToVoid(cb);
+        params.userData             = userData;
+        params.installOpts          = opts;
+        params.oneShot              = oneShot;
+        params.needsTitanoxArm      = needsTitanoxArm;
+        params.ownerTag             = ownerTag;
+        params.slotsBase            = Pool::Slots();
+        params.stubsTable           = Pool::Stubs();
+        params.poolCapacity         = Pool::kPoolSize;
+        params.customInstall        = customInstall;
+        params.customRemove         = customRemove;
+        params.customCtx            = customCtx;
+        params.onDetach             = onDetach;
+        params.onDetachCtx          = onDetachCtx;
+        params.onTargetTeardown     = onTargetTeardown;
+        params.onTargetTeardownCtx  = onTargetTeardownCtx;
+        params.earlyOriginalSlotOut = earlyOriginalSlotOut;
 
         Detail::HubAttachResult res = Detail::AttachToHub(params);
         return ChainHandle(res.subscriptionId,
@@ -584,7 +644,11 @@ private:
                            priority,
                            std::move(res.originalSlot),
                            std::move(res.activeFlag),
-                           res.reusedExisting);
+                           res.reusedExisting,
+                           res.ownerTag,
+                           res.installedEngine,
+                           res.needsTitanoxArm,
+                           res.adoptedTargetTeardown);
     }
 };
 

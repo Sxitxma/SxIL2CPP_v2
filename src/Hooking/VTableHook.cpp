@@ -9,6 +9,10 @@
 #include <cstdint>
 #include <cstring>
 
+#if SX_COMPILER_MSVC && !(defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L)
+    #include <intrin.h>
+#endif
+
 namespace Sx::Hook {
 
 namespace {
@@ -393,9 +397,101 @@ size_t EstimateMaxVTableSlots(const Exports& ex, Il2CppClass* klass) noexcept {
 }
 
 struct SlotMatch {
-    void** slot     = nullptr;
-    void*  original = nullptr;
+    void** slot      = nullptr;
+    void*  original  = nullptr;
+    size_t slotIndex = kInvalidOffset;
 };
+
+bool MethodNameMatches(const char* candidateName, const char* targetName, bool allowExplicitInterfaceSuffix) noexcept {
+    if (candidateName == nullptr || targetName == nullptr) {
+        return false;
+    }
+    if (std::strcmp(candidateName, targetName) == 0) {
+        return true;
+    }
+    if (!allowExplicitInterfaceSuffix) {
+        return false;
+    }
+    // Handle C# explicit interface implementation names such as "Game.IDamageable.TakeDamage".
+    const size_t cLen = std::strlen(candidateName);
+    const size_t tLen = std::strlen(targetName);
+    return cLen > tLen &&
+           candidateName[cLen - tLen - 1u] == '.' &&
+           std::strcmp(candidateName + (cLen - tLen), targetName) == 0;
+}
+
+bool TypesMatchNoAlloc(const Exports& ex, const Il2CppType* a, const Il2CppType* b) noexcept {
+    if (a == b) {
+        return true;
+    }
+    if (a == nullptr || b == nullptr) {
+        return false;
+    }
+    if (ex.il2cpp_type_equals != nullptr) {
+        return ex.il2cpp_type_equals(a, b);
+    }
+    if (ex.il2cpp_type_get_type != nullptr &&
+        ex.il2cpp_type_get_type(a) != ex.il2cpp_type_get_type(b)) {
+        return false;
+    }
+    if (ex.il2cpp_type_is_byref != nullptr &&
+        ex.il2cpp_type_is_byref(a) != ex.il2cpp_type_is_byref(b)) {
+        return false;
+    }
+    if (ex.il2cpp_class_from_type != nullptr) {
+        Il2CppClass* clsA = ex.il2cpp_class_from_type(a);
+        Il2CppClass* clsB = ex.il2cpp_class_from_type(b);
+        if (clsA != nullptr && clsB != nullptr && clsA != clsB) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool MethodMatchesOverrideSignature(const Exports&    ex,
+                                    const MethodInfo* candidate,
+                                    const MethodInfo* target,
+                                    bool              allowExplicitInterfaceSuffix) noexcept {
+    if (candidate == nullptr || target == nullptr) {
+        return false;
+    }
+    if (candidate == target) {
+        return true;
+    }
+    if (ex.il2cpp_method_get_name == nullptr || ex.il2cpp_method_get_param_count == nullptr) {
+        return false;
+    }
+
+    const char* targetName    = ex.il2cpp_method_get_name(target);
+    const char* candidateName = ex.il2cpp_method_get_name(candidate);
+    if (!MethodNameMatches(candidateName, targetName, allowExplicitInterfaceSuffix)) {
+        return false;
+    }
+
+    const uint32_t paramCount = ex.il2cpp_method_get_param_count(target);
+    if (ex.il2cpp_method_get_param_count(candidate) != paramCount) {
+        return false;
+    }
+
+    if (ex.il2cpp_method_get_return_type != nullptr) {
+        const Il2CppType* retA = ex.il2cpp_method_get_return_type(candidate);
+        const Il2CppType* retB = ex.il2cpp_method_get_return_type(target);
+        if (!TypesMatchNoAlloc(ex, retA, retB)) {
+            return false;
+        }
+    }
+
+    if (ex.il2cpp_method_get_param != nullptr) {
+        for (uint32_t p = 0u; p < paramCount; ++p) {
+            const Il2CppType* pA = ex.il2cpp_method_get_param(candidate, p);
+            const Il2CppType* pB = ex.il2cpp_method_get_param(target, p);
+            if (!TypesMatchNoAlloc(ex, pA, pB)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 void CollectClassVTableSlots(const Exports&          ex,
                              const VTableLayout&     layout,
@@ -403,6 +499,9 @@ void CollectClassVTableSlots(const Exports&          ex,
                              const MethodInfo*       targetMethod,
                              void*                   strippedOrig,
                              void*                   strippedOrigVirt,
+                             bool                    allowOverrideMatch,
+                             bool                    baseIsInterface,
+                             size_t                  hintSlotIndex,
                              std::vector<SlotMatch>& outMatches) noexcept {
     if (klass == nullptr || targetMethod == nullptr || layout.vtableOffset == kInvalidOffset) {
         return;
@@ -448,26 +547,47 @@ void CollectClassVTableSlots(const Exports&          ex,
             }
         }
 
-        if (view.method == targetMethod && view.methodPtr != nullptr) {
-            void* strippedSlotPtr = StripPac(view.methodPtr);
-            if (strippedSlotPtr == strippedOrig ||
-                (strippedOrigVirt != nullptr && strippedSlotPtr == strippedOrigVirt)) {
-                auto* liveSlot = reinterpret_cast<VirtualInvokeDataView*>(base + offset);
-                void** ptrAddr = &liveSlot->methodPtr;
+        if (view.methodPtr == nullptr) {
+            continue;
+        }
 
-                bool duplicate = false;
-                for (const SlotMatch& existing : outMatches) {
-                    if (existing.slot == ptrAddr) {
-                        duplicate = true;
-                        break;
-                    }
+        bool matched = false;
+        if (view.method == targetMethod) {
+            if (strippedOrig == nullptr && strippedOrigVirt == nullptr) {
+                matched = true;
+            } else {
+                void* strippedSlotPtr = StripPac(view.methodPtr);
+                matched = (strippedSlotPtr == strippedOrig) ||
+                          (strippedOrigVirt != nullptr && strippedSlotPtr == strippedOrigVirt);
+            }
+        } else if (allowOverrideMatch) {
+            // Concrete subclasses overriding a virtual method (or classes implementing an
+            // interface method) populate their vtable slot with their own overriding MethodInfo*
+            // and methodPtr. Match via exact vtable slot index (for class inheritance) or
+            // verified method name + parameter signature (for interface / override dispatch).
+            const bool slotIndexHit =
+                (!baseIsInterface && hintSlotIndex != kInvalidOffset && i == hintSlotIndex);
+            if (slotIndexHit || baseIsInterface || hintSlotIndex == kInvalidOffset) {
+                matched = MethodMatchesOverrideSignature(ex, view.method, targetMethod, baseIsInterface);
+            }
+        }
+
+        if (matched) {
+            auto* liveSlot = reinterpret_cast<VirtualInvokeDataView*>(base + offset);
+            void** ptrAddr = &liveSlot->methodPtr;
+
+            bool duplicate = false;
+            for (const SlotMatch& existing : outMatches) {
+                if (existing.slot == ptrAddr) {
+                    duplicate = true;
+                    break;
                 }
-                if (!duplicate) {
-                    try {
-                        outMatches.push_back(SlotMatch{ptrAddr, view.methodPtr});
-                    } catch (...) {
-                        return;
-                    }
+            }
+            if (!duplicate) {
+                try {
+                    outMatches.push_back(SlotMatch{ptrAddr, view.methodPtr, i});
+                } catch (...) {
+                    return;
                 }
             }
         }
@@ -512,6 +632,7 @@ struct SubclassScanCtx {
     const MethodInfo*       targetMethod     = nullptr;
     void*                   strippedOrig     = nullptr;
     void*                   strippedOrigVirt = nullptr;
+    size_t                  hintSlotIndex    = kInvalidOffset;
     std::vector<SlotMatch>* outMatches       = nullptr;
 };
 
@@ -529,12 +650,25 @@ void SubclassForEachCallback(Il2CppClass* candidate, void* userData) noexcept {
                             ctx->targetMethod,
                             ctx->strippedOrig,
                             ctx->strippedOrigVirt,
+                            true,
+                            ctx->baseIsInterface,
+                            ctx->hintSlotIndex,
                             *ctx->outMatches);
 }
 
 void AtomicStorePtr(void** slot, void* value) noexcept {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
     std::atomic_ref<void*> ref(*slot);
     ref.store(value, std::memory_order_release);
+#elif SX_COMPILER_CLANG || SX_COMPILER_GCC
+    __atomic_store_n(slot, value, __ATOMIC_RELEASE);
+#elif SX_COMPILER_MSVC
+    _InterlockedExchangePointer(slot, value);
+#else
+    std::atomic_thread_fence(std::memory_order_release);
+    *slot = value;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
 }
 
 } // namespace
@@ -573,41 +707,68 @@ bool VTableHook::Install(Il2CppClass*      klass,
                          const MethodInfo* method,
                          void*             detour,
                          bool              propagateSubclasses) noexcept {
+    // Restore any previously patched slots BEFORE probing MethodInfo or vtables
+    // so re-installing on an already-active VTableHook never captures an old detour
+    // as the saved original function pointer.
+    Restore();
+
     if (klass == nullptr || method == nullptr || detour == nullptr) {
         return false;
     }
 
-    // Probe MethodInfo & class/subclass vtable slots BEFORE mutating MethodInfo pointers.
     const MethodPointers mp = InspectMethodInfo(method);
-    if (mp.methodPtr == nullptr) {
-        SX_LOG_WARN(kLogTag, "MethodInfo %p has null methodPointer", static_cast<const void*>(method));
-        return false;
-    }
+    const Exports&       ex = GetExports();
+    const bool baseIsInterface =
+        ex.il2cpp_class_is_interface ? ex.il2cpp_class_is_interface(klass) : false;
 
-    const Exports&     ex               = GetExports();
     const VTableLayout layout           = ProbeVTableLayout();
-    void* const        strippedOrig     = StripPac(mp.methodPtr);
-    void* const        strippedOrigVirt = mp.hasVirtualSlot ? StripPac(mp.virtualMethodPtr) : nullptr;
+    void* const        strippedOrig     = mp.methodPtr != nullptr ? StripPac(mp.methodPtr) : nullptr;
+    void* const        strippedOrigVirt = (mp.hasVirtualSlot && mp.virtualMethodPtr != nullptr)
+                                              ? StripPac(mp.virtualMethodPtr)
+                                              : nullptr;
 
     std::vector<SlotMatch> matches;
     if (layout.vtableOffset != kInvalidOffset) {
-        CollectClassVTableSlots(ex, layout, klass, method, strippedOrig, strippedOrigVirt, matches);
+        if (!baseIsInterface) {
+            CollectClassVTableSlots(ex,
+                                    layout,
+                                    klass,
+                                    method,
+                                    strippedOrig,
+                                    strippedOrigVirt,
+                                    mp.methodPtr == nullptr,
+                                    false,
+                                    kInvalidOffset,
+                                    matches);
+        }
+
+        const size_t hintSlotIndex = (!matches.empty()) ? matches[0].slotIndex : kInvalidOffset;
 
         if (propagateSubclasses && ex.il2cpp_class_for_each != nullptr) {
             SubclassScanCtx scanCtx{};
             scanCtx.ex               = &ex;
             scanCtx.layout           = layout;
             scanCtx.baseClass        = klass;
-            scanCtx.baseIsInterface  = ex.il2cpp_class_is_interface ? ex.il2cpp_class_is_interface(klass) : false;
+            scanCtx.baseIsInterface  = baseIsInterface;
             scanCtx.targetMethod     = method;
             scanCtx.strippedOrig     = strippedOrig;
             scanCtx.strippedOrigVirt = strippedOrigVirt;
+            scanCtx.hintSlotIndex    = hintSlotIndex;
             scanCtx.outMatches       = &matches;
             ex.il2cpp_class_for_each(&SubclassForEachCallback, &scanCtx);
         }
     }
 
-    if (!Install(method, detour)) {
+    // For concrete methods, patch MethodInfo::methodPointer (and virtualMethodPointer).
+    // For abstract/interface methods where MethodInfo::methodPointer is null, succeed
+    // iff at least one concrete implementer/derived vtable slot was matched.
+    if (mp.methodPtr != nullptr) {
+        if (!Install(method, detour)) {
+            return false;
+        }
+    } else if (matches.empty()) {
+        SX_LOG_WARN(kLogTag, "MethodInfo %p has null methodPointer and matched 0 vtable slots",
+                    static_cast<const void*>(method));
         return false;
     }
 
@@ -627,6 +788,11 @@ bool VTableHook::Install(Il2CppClass*      klass,
             } catch (...) {
                 // Keep already-recorded slots safely restorable.
             }
+        }
+
+        if (!installed_) {
+            originalPtr_ = primaryVTableSlot_.original;
+            installed_   = true;
         }
     }
 

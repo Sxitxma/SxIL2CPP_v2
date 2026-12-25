@@ -28,15 +28,23 @@ void OnUpdate(void* self, float dt) {
 g_updateHook.InstallHook("PlayerUpdate", targetAddr, reinterpret_cast<void*>(&OnUpdate));
 ```
 
-### 2. Manage a named hook and choose an iOS engine hint
+### 2. Manage a named hook and call the original safely on all platforms
 
 ```cpp
 using namespace Sx::Hook;
 
-void* origFn = nullptr;
-// EngineHint::Page uses 0 hardware slots on non-jailbroken iOS (best for rare calls):
+static void* g_rareTarget = nullptr;
+static void* g_rareOrig   = nullptr;
+
+bool MyDetour(int code) {
+    // Always use CallOriginal<Fn> (or OriginalCallGuard) with raw Install() pointers!
+    return CallOriginal<bool(int)>(g_rareTarget, g_rareOrig, code);
+}
+
+// EngineHint::Page uses 0 hardware slots on non-jailbroken iOS (best for cold calls):
+g_rareTarget = targetAddr;
 Status st = Install("RareCheck", targetAddr, reinterpret_cast<void*>(&MyDetour),
-                    &origFn, EngineHint::Page);
+                    &g_rareOrig, EngineHint::Page);
 if (st == Status::Ok) {
     Disable("RareCheck");
     Enable("RareCheck");
@@ -49,10 +57,11 @@ if (st == Status::Ok) {
 ```cpp
 using namespace Sx::Hook;
 
-Backend backend = ActiveBackend();
-size_t maxSlots = MaxHooks();
-Telemetry stats = GetTelemetry();
-// stats.activeHooks, stats.activeHwHooks, stats.maxHwHooks, stats.exceptionsHandled
+Backend backend    = ActiveBackend();
+size_t  maxSlots   = MaxHooks();
+HookTelemetry stat = GetTelemetry(); // HookTelemetry is an alias for Telemetry
+// stat.activeHooks, stat.activeHwHooks, stat.maxHwHooks,
+// stat.exceptionsHandled, stat.strayBreakpoints, stat.foreignBreakpoints, stat.lastForeignPc
 ```
 
 ## Key APIs
@@ -61,17 +70,19 @@ Telemetry stats = GetTelemetry();
 | --- | --- |
 | `Init()` / `Shutdown()` | Initializes or shuts down the active hooking backend (auto-registered with `Sx::Shutdown()`). |
 | `Install(name, target, detour, &orig, engine)` | Installs and enables a named hook (`EngineHint::Auto`, `Hardware`, or `Page`). |
+| `CallOriginal<Fn>(target, origFn, args...)` | Portable safe original invoker (`Ret(*)(Args...)` or `Ret(Args...)`); PAC-signs on `arm64e` and uses `OriginalCallGuard` on Titanox. |
+| `OriginalCallGuard` | Token-based RAII guard arming/disarming Titanox single-step pass-through (zero-overhead no-op on other backends). |
 | `Enable(name)` / `Disable(name)` | Temporarily turns a named hook on or off without forgetting it. |
-| `Remove(name)` / `RemoveAll()` | Waits for active detours (`Quiescence`) and removes one or all hooks. |
+| `Remove(name)` / `RemoveAll()` | Disables, waits for active detours (`Quiescence`), and removes one or all hooks. |
 | `IsHooked(name)` / `Original(name)` / `GetInfo(name)` / `ListHooks()` | Inspects installed hooks and looks up original trampoline pointers. |
-| `ActiveBackend()` / `MaxHooks()` / `ActiveHookCount()` / `GetTelemetry()` | Reports the active backend (`MinHook`, `Dobby`, `Titanox`, `Substrate`) and stats. |
+| `ActiveBackend()` / `MaxHooks()` / `ActiveHookCount()` / `GetTelemetry()` | Reports the active backend (`MinHook`, `Dobby`, `Titanox`, `Substrate`) and `HookTelemetry` (including `lastForeignPc`). |
 | `ScopedHook<Ret(Args...)>` | Move-only RAII typed hook (`InstallHook()`, `Original()`, `EnterQuiescence()`, `Reset()`). |
 | `SetQuiescenceTimeoutMs(ms)` / `GetQuiescenceSlot(name)` | Configures safe-unhook drain timeout and accesses a hook's `QuiescenceSlot`. |
 
 ## Good to Know
 
-- On non-jailbroken iOS (`SX_IOS_JAILBROKEN == 0`), Titanox hardware breakpoints allow at most **6 active hooks**. Use `EngineHint::Page`, `VTableHook`, or `SmartRouter` for additional hooks.
-- Always call `ScopedHook::Original(...)` instead of calling `Target()` directly—on non-jailbroken iOS it arms Titanox's single-step pass-through immediately before the jump.
+- **Warning (Titanox infinite loop):** On non-jailbroken iOS (`Backend::Titanox`), `*originalOut`, `Hook::Original(name)`, and `ScopedHook::OriginalFn()` point straight to `target` without a trampoline. Calling any of them directly without `CallOriginal<Fn>` or an active `OriginalCallGuard` immediately re-triggers the hook in an infinite loop! Always call **`ScopedHook::Original(...)`** or **`Sx::Hook::CallOriginal<Fn>(target, origFn, args...)`**.
+- On non-jailbroken iOS (`SX_IOS_JAILBROKEN == 0`), Titanox hardware breakpoints allow at most **6 active hooks** (and up to **256** combined `HW + PAGE` hooks). Use `EngineHint::Page`, `VTableHook`, or `SmartRouter` for additional hooks.
 - For IL2CPP methods, prefer `SmartRouter` or `HookHub` so zero-slot hooking and shared slots are handled automatically.
 
 ## See Also

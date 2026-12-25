@@ -1,5 +1,6 @@
 #include "../../include/SxIL2CPP/Hooking/SmartRouter.hpp"
 #include "../../include/SxIL2CPP/API/Method.hpp"
+#include "../../include/SxIL2CPP/Core/CacheRegistry.hpp"
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
 #include "../../include/SxIL2CPP/Core/ICall.hpp"
 #include "../../include/SxIL2CPP/Core/Log.hpp"
@@ -7,7 +8,9 @@
 
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace Sx::Hook {
@@ -73,6 +76,113 @@ const char* BackendDisplayName(Backend b) noexcept {
     }
 }
 
+// -----------------------------------------------------------------------------
+// Canonical ICall Target Registry
+// -----------------------------------------------------------------------------
+// Prevents double-attaching InstallICall<Sig> on the same icall name from
+// resolving stub1 via il2cpp_resolve_icall and chaining/UAFing a second HookHub
+// slot. Always preserves the true pre-hook original icall function pointer!
+struct CanonicalICallEntry {
+    void* originalTarget = nullptr;
+    void* currentDetour  = nullptr;
+};
+
+struct ICallRegistryState {
+    std::mutex                                          mutex;
+    std::unordered_map<std::string, CanonicalICallEntry> byName;
+    bool                                                shutdownReg = false;
+};
+
+ICallRegistryState& GetICallRegistry() {
+    static ICallRegistryState reg;
+    return reg;
+}
+
+void ClearCanonicalICallRegistry() noexcept {
+    try {
+        auto& reg = GetICallRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        reg.byName.clear();
+    } catch (...) {
+    }
+}
+
+void EnsureICallRegistryShutdownHookLocked(ICallRegistryState& reg) {
+    if (!reg.shutdownReg) {
+        Sx::RegisterShutdownHook(&ClearCanonicalICallRegistry);
+        reg.shutdownReg = true;
+    }
+}
+
+void* LookupOrResolveCanonicalICall(const std::string& nameStr) noexcept {
+    try {
+        auto& reg = GetICallRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        if (auto it = reg.byName.find(nameStr); it != reg.byName.end() && it->second.originalTarget != nullptr) {
+            return it->second.originalTarget;
+        }
+    } catch (...) {
+    }
+    return Sx::ResolveICallRaw(nameStr.c_str());
+}
+
+void* InstallICallTableRedirectLocked(const Exports&     ex,
+                                      const std::string& nameStr,
+                                      void*              knownOriginal,
+                                      void*              detour) {
+    auto& reg = GetICallRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    EnsureICallRegistryShutdownHookLocked(reg);
+
+    auto& entry = reg.byName[nameStr];
+    if (entry.originalTarget == nullptr) {
+        entry.originalTarget = (knownOriginal != nullptr) ? knownOriginal : Sx::ResolveICallRaw(nameStr.c_str());
+    }
+    entry.currentDetour = detour;
+    if (ex.il2cpp_add_internal_call != nullptr && detour != nullptr) {
+        ex.il2cpp_add_internal_call(nameStr.c_str(), Detail::VoidToFnPtr<Il2CppMethodPointer>(detour));
+    }
+    return entry.originalTarget;
+}
+
+void RemoveICallTableRedirectLocked(const Exports&     ex,
+                                    const std::string& nameStr,
+                                    void*              expectedDetour,
+                                    void*              fallbackOriginal) noexcept {
+    try {
+        auto& reg = GetICallRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+
+        void* restoreTarget = fallbackOriginal;
+        bool  shouldRestore = true;
+
+        auto it = reg.byName.find(nameStr);
+        if (it != reg.byName.end()) {
+            if (it->second.originalTarget != nullptr) {
+                restoreTarget = it->second.originalTarget;
+            }
+            if (expectedDetour != nullptr &&
+                it->second.currentDetour != nullptr &&
+                it->second.currentDetour != expectedDetour) {
+                // A newer hook already owns the icall table entry; do not clobber it!
+                shouldRestore = false;
+            } else {
+                reg.byName.erase(it);
+            }
+        }
+
+        if (shouldRestore && ex.il2cpp_add_internal_call != nullptr && restoreTarget != nullptr) {
+            ex.il2cpp_add_internal_call(nameStr.c_str(),
+                                        Detail::VoidToFnPtr<Il2CppMethodPointer>(restoreTarget));
+        }
+    } catch (...) {
+        if (ex.il2cpp_add_internal_call != nullptr && fallbackOriginal != nullptr) {
+            ex.il2cpp_add_internal_call(nameStr.c_str(),
+                                        Detail::VoidToFnPtr<Il2CppMethodPointer>(fallbackOriginal));
+        }
+    }
+}
+
 } // namespace
 
 const char* HookTierName(HookTier tier) noexcept {
@@ -94,26 +204,32 @@ const char* HookTierName(HookTier tier) noexcept {
 ICallHook::ICallHook(ICallHook&& other) noexcept
     : mode_(std::exchange(other.mode_, Mode::None))
     , activeTier_(std::exchange(other.activeTier_, HookTier::Auto))
+    , lastStatus_(std::exchange(other.lastStatus_, Status::NotFound))
     , methodHook_(std::move(other.methodHook_))
     , icallName_(std::move(other.icallName_))
     , nativeHookName_(std::move(other.nativeHookName_))
     , target_(std::exchange(other.target_, nullptr))
     , original_(std::exchange(other.original_, nullptr))
+    , installedDetour_(std::exchange(other.installedDetour_, nullptr))
     , origSlot_(std::move(other.origSlot_))
+    , quiescenceSlot_(std::move(other.quiescenceSlot_))
     , installed_(std::exchange(other.installed_, false)) {}
 
 ICallHook& ICallHook::operator=(ICallHook&& other) noexcept {
     if (this != &other) {
         Restore();
-        mode_           = std::exchange(other.mode_, Mode::None);
-        activeTier_     = std::exchange(other.activeTier_, HookTier::Auto);
-        methodHook_     = std::move(other.methodHook_);
-        icallName_      = std::move(other.icallName_);
-        nativeHookName_ = std::move(other.nativeHookName_);
-        target_         = std::exchange(other.target_, nullptr);
-        original_       = std::exchange(other.original_, nullptr);
-        origSlot_       = std::move(other.origSlot_);
-        installed_      = std::exchange(other.installed_, false);
+        mode_            = std::exchange(other.mode_, Mode::None);
+        activeTier_      = std::exchange(other.activeTier_, HookTier::Auto);
+        lastStatus_      = std::exchange(other.lastStatus_, Status::NotFound);
+        methodHook_      = std::move(other.methodHook_);
+        icallName_       = std::move(other.icallName_);
+        nativeHookName_  = std::move(other.nativeHookName_);
+        target_          = std::exchange(other.target_, nullptr);
+        original_        = std::exchange(other.original_, nullptr);
+        installedDetour_ = std::exchange(other.installedDetour_, nullptr);
+        origSlot_        = std::move(other.origSlot_);
+        quiescenceSlot_  = std::move(other.quiescenceSlot_);
+        installed_       = std::exchange(other.installed_, false);
     }
     return *this;
 }
@@ -122,17 +238,31 @@ bool ICallHook::Install(const MethodInfo* method, void* detour) noexcept {
     Restore();
 
     if (method == nullptr || detour == nullptr) {
+        lastStatus_ = Status::InvalidArgument;
         return false;
     }
 
-    if (!methodHook_.Install(method, detour)) {
-        return false;
-    }
-
+    // Pre-publish original pointer before swapping MethodInfo::methodPointer so
+    // immediate concurrent calls inside detour see a valid original.
+    void* preOrig = nullptr;
+    (void)Platform::SafeMem::ReadNoFault(method, preOrig);
     mode_       = Mode::MethodInfo;
     activeTier_ = HookTier::ICall;
+    target_     = preOrig;
+    original_   = preOrig;
+
+    if (!methodHook_.Install(method, detour)) {
+        mode_       = Mode::None;
+        activeTier_ = HookTier::Auto;
+        target_     = nullptr;
+        original_   = nullptr;
+        lastStatus_ = Status::BackendFailed;
+        return false;
+    }
+
     target_     = methodHook_.OriginalPtr();
     original_   = methodHook_.OriginalPtr();
+    lastStatus_ = Status::Ok;
     installed_  = true;
     return true;
 }
@@ -141,56 +271,91 @@ bool ICallHook::Install(std::string_view icallName,
                         void*            detour,
                         EngineHint       fallbackEngine,
                         bool             zeroSlotOnly) {
+    const bool allowICallTable = zeroSlotOnly || (fallbackEngine == EngineHint::Auto);
+    return InstallWithOptions(icallName, detour, fallbackEngine, zeroSlotOnly, allowICallTable);
+}
+
+bool ICallHook::InstallWithOptions(std::string_view icallName,
+                                   void*            detour,
+                                   EngineHint       fallbackEngine,
+                                   bool             zeroSlotOnly,
+                                   bool             allowICallTable) {
     Restore();
 
     if (icallName.empty() || detour == nullptr) {
+        lastStatus_ = Status::InvalidArgument;
         return false;
     }
 
     std::string nameStr(icallName);
-    void* resolved = Sx::ResolveICallRaw(nameStr.c_str());
+    void* resolved = LookupOrResolveCanonicalICall(nameStr);
     if (resolved == nullptr) {
         SX_LOG_WARN(kLogTag, "ICallHook: il2cpp_resolve_icall('%s') returned null", nameStr.c_str());
+        lastStatus_ = Status::NotFound;
         return false;
     }
 
     const Exports& ex = GetExports();
+    const bool useICallTable =
+        allowICallTable && (ex.il2cpp_add_internal_call != nullptr);
+
+    if (useICallTable) {
+        // Pre-publish original & metadata BEFORE swapping the icall table!
+        mode_            = Mode::ICallTable;
+        activeTier_      = HookTier::ICall;
+        icallName_       = nameStr;
+        target_          = resolved;
+        original_        = resolved;
+        installedDetour_ = detour;
+        installed_       = true;
+
+        void* canonicalOrig = InstallICallTableRedirectLocked(ex, nameStr, resolved, detour);
+        target_     = canonicalOrig;
+        original_   = canonicalOrig;
+        lastStatus_ = Status::Ok;
+        return true;
+    }
+
     if (zeroSlotOnly) {
-        if (ex.il2cpp_add_internal_call != nullptr) {
-            ex.il2cpp_add_internal_call(nameStr.c_str(), Detail::VoidToFnPtr<Il2CppMethodPointer>(detour));
-            mode_       = Mode::ICallTable;
-            activeTier_ = HookTier::ICall;
-            icallName_  = std::move(nameStr);
-            target_     = resolved;
-            original_   = resolved;
-            installed_  = true;
-            return true;
-        }
         if constexpr (kIsNonJbIos) {
             fallbackEngine = EngineHint::Page;
         } else {
+            lastStatus_ = Status::Unsupported;
             return false;
         }
     }
 
     std::string hookName = MakeSmartHookName("icall", resolved);
-    Detail::OriginalSlot slot = std::make_shared<std::atomic<void*>>(nullptr);
-    const Status st = Detail::InstallWithSlot(hookName, resolved, detour, slot, fallbackEngine);
-    if (st != Status::Ok) {
-        return false;
-    }
-
+    // Pre-publish slots & mode BEFORE activating the native hook so immediate
+    // concurrent hits into detour can safely invoke CallOriginal<Fn>(...)!
+    origSlot_       = std::make_shared<std::atomic<void*>>(nullptr);
+    quiescenceSlot_ = std::make_shared<QuiescenceSlot>();
     mode_           = Mode::NativeHook;
     icallName_      = std::move(nameStr);
-    nativeHookName_ = std::move(hookName);
+    nativeHookName_ = hookName;
     target_         = resolved;
-    origSlot_       = std::move(slot);
-    original_       = origSlot_->load(std::memory_order_acquire);
+    original_       = kIsNonJbIos ? SX_SIGN_PAC_FN(resolved) : nullptr;
     if constexpr (kIsNonJbIos) {
         activeTier_ = (fallbackEngine == EngineHint::Page) ? HookTier::PageFault : HookTier::Hardware;
     } else {
         activeTier_ = HookTier::Inline;
     }
+
+    const Status st = Detail::InstallWithSlot(hookName, resolved, detour, origSlot_, quiescenceSlot_, fallbackEngine);
+    lastStatus_ = st;
+    if (st != Status::Ok) {
+        mode_       = Mode::None;
+        activeTier_ = HookTier::Auto;
+        icallName_.clear();
+        nativeHookName_.clear();
+        target_   = nullptr;
+        original_ = nullptr;
+        origSlot_.reset();
+        quiescenceSlot_.reset();
+        return false;
+    }
+
+    original_  = origSlot_->load(std::memory_order_acquire);
     installed_ = true;
     return true;
 }
@@ -207,9 +372,8 @@ void ICallHook::Restore() noexcept {
 
         case Mode::ICallTable: {
             const Exports& ex = GetExports();
-            if (ex.il2cpp_add_internal_call != nullptr && !icallName_.empty() && original_ != nullptr) {
-                ex.il2cpp_add_internal_call(icallName_.c_str(),
-                                            Detail::VoidToFnPtr<Il2CppMethodPointer>(original_));
+            if (!icallName_.empty()) {
+                RemoveICallTableRedirectLocked(ex, icallName_, installedDetour_, original_);
             }
             break;
         }
@@ -225,14 +389,16 @@ void ICallHook::Restore() noexcept {
             break;
     }
 
-    mode_       = Mode::None;
-    activeTier_ = HookTier::Auto;
+    mode_            = Mode::None;
+    activeTier_      = HookTier::Auto;
     icallName_.clear();
     nativeHookName_.clear();
-    target_   = nullptr;
-    original_ = nullptr;
+    target_          = nullptr;
+    original_        = nullptr;
+    installedDetour_ = nullptr;
     origSlot_.reset();
-    installed_ = false;
+    quiescenceSlot_.reset();
+    installed_       = false;
 }
 
 void* ICallHook::OriginalPtr() const noexcept {
@@ -251,21 +417,32 @@ void* ICallHook::OriginalPtr() const noexcept {
 namespace Detail {
 
 struct BudgetToken {
-    HookTier          tier = HookTier::Auto;
-    std::atomic<bool> active{true};
-    std::atomic<bool> counted{false};
+    enum State : uint8_t {
+        kInitial  = 0u,
+        kAcquired = 1u,
+        kReleased = 2u,
+    };
+
+    HookTier             tier = HookTier::Auto;
+    std::atomic<uint8_t> state{kInitial};
 
     explicit BudgetToken(HookTier t) noexcept : tier(t) {}
 
-    void Acquire() noexcept {
-        if (!counted.exchange(true, std::memory_order_acq_rel)) {
+    ~BudgetToken() noexcept {
+        Release();
+    }
+
+    void AcquireWithTier(HookTier effectiveTier) noexcept {
+        uint8_t expected = kInitial;
+        if (state.compare_exchange_strong(expected, kAcquired, std::memory_order_acq_rel)) {
+            tier = effectiveTier;
             IncrementTierCounter(tier);
         }
     }
 
     void Release() noexcept {
-        active.store(false, std::memory_order_release);
-        if (counted.exchange(false, std::memory_order_acq_rel)) {
+        const uint8_t prev = state.exchange(kReleased, std::memory_order_acq_rel);
+        if (prev == kAcquired) {
             DecrementTierCounter(tier);
         }
     }
@@ -298,31 +475,35 @@ struct SmartHookState {
         RawNative  = 4,
     };
 
-    Kind                         kind            = Kind::Empty;
-    Status                       status          = Status::NotFound;
-    HookTier                     requestedTier   = HookTier::Auto;
-    HookTier                     activeTier      = HookTier::Auto;
-    void*                        target          = nullptr;
-    void*                        staticOriginal  = nullptr;
-    const MethodInfo*            methodInfo      = nullptr;
-    bool                         isStatic        = false;
-    uint32_t                     paramCount      = 0u;
-    bool                         needsTitanoxArm = false;
+    std::atomic<Kind>                 kind{Kind::Empty};
+    std::atomic<Status>               status{Status::NotFound};
+    HookTier                          requestedTier   = HookTier::Auto;
+    std::atomic<HookTier>             activeTier{HookTier::Auto};
+    std::atomic<void*>                target{nullptr};
+    std::atomic<void*>                prePublishedOrig{nullptr};
+    const MethodInfo*                 methodInfo      = nullptr;
+    bool                              isStatic        = false;
+    uint32_t                          paramCount      = 0u;
+    std::atomic<bool>                 needsTitanoxArm{false};
 
-    std::shared_ptr<BudgetToken> budgetToken;
-    ChainHandle                  chainHandle{};
-    VTableHook                   vtableHook{};
-    ICallHook                    icallHook{};
-    std::string                  nativeHookName;
-    OriginalSlot                 nativeOrigSlot;
+    std::shared_ptr<BudgetToken>      budgetToken;
+    ChainHandle                       chainHandle{};
+    std::atomic<std::atomic<void*>*>  earlyOrigAtom{nullptr};
+    VTableHook                        vtableHook{};
+    ICallHook                         icallHook{};
+    std::string                       nativeHookName;
+    OriginalSlot                      nativeOrigSlot;
+    QuiescenceSlotPtr                 nativeQuiescenceSlot;
 
     ~SmartHookState() noexcept {
         Teardown();
     }
 
     void Teardown() noexcept {
-        switch (kind) {
+        const Kind k = kind.exchange(Kind::Empty, std::memory_order_acq_rel);
+        switch (k) {
             case Kind::Hub:
+                earlyOrigAtom.store(nullptr, std::memory_order_release);
                 chainHandle.Reset();
                 break;
 
@@ -340,6 +521,7 @@ struct SmartHookState {
                     nativeHookName.clear();
                 }
                 nativeOrigSlot.reset();
+                nativeQuiescenceSlot.reset();
                 break;
 
             case Kind::Empty:
@@ -350,8 +532,7 @@ struct SmartHookState {
         if (budgetToken) {
             budgetToken->Release();
         }
-        kind           = Kind::Empty;
-        staticOriginal = nullptr;
+        prePublishedOrig.store(nullptr, std::memory_order_release);
     }
 };
 
@@ -414,6 +595,18 @@ void* ResolveICallTargetRaw(std::string_view icallName) noexcept {
     try {
         std::string tmp(icallName);
         return Sx::ResolveICallRaw(tmp.c_str());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void* ResolveCanonicalICallTarget(std::string_view icallName) noexcept {
+    if (icallName.empty()) {
+        return nullptr;
+    }
+    try {
+        std::string tmp(icallName);
+        return LookupOrResolveCanonicalICall(tmp);
     } catch (...) {
         return nullptr;
     }
@@ -649,10 +842,14 @@ void RemoveICallBacking(void* rawCtx) noexcept {
     }
 }
 
-std::shared_ptr<BudgetToken> AcquireBudgetToken(HookTier tier) {
-    auto tok = std::make_shared<BudgetToken>(tier);
-    tok->Acquire();
-    return tok;
+std::shared_ptr<BudgetToken> CreateBudgetToken(HookTier tier) {
+    return std::make_shared<BudgetToken>(tier);
+}
+
+void ActivateBudgetToken(const std::shared_ptr<BudgetToken>& token, HookTier effectiveTier) noexcept {
+    if (token) {
+        token->AcquireWithTier(effectiveTier);
+    }
 }
 
 DetachTokenHolder* CreateDetachTokenHolder(const std::shared_ptr<BudgetToken>& token) {
@@ -670,7 +867,7 @@ void DestroyDetachTokenHolder(DetachTokenHolder* holder) noexcept {
     }
 }
 
-void OnHubSubscriberDetached(void* holderCtx) noexcept {
+void OnHubTargetTeardown(void* holderCtx) noexcept {
     auto* holder = static_cast<DetachTokenHolder*>(holderCtx);
     if (holder != nullptr) {
         if (holder->token) {
@@ -680,37 +877,57 @@ void OnHubSubscriberDetached(void* holderCtx) noexcept {
     }
 }
 
-std::shared_ptr<SmartHookState> MakeHubSmartState(
-    ChainHandle                  chain,
-    std::shared_ptr<BudgetToken> token,
-    HookTier                     requestedTier,
-    HookTier                     activeTier,
-    void*                        target,
-    const MethodInfo*            methodInfo,
-    bool                         isStatic,
-    uint32_t                     paramCount,
-    bool                         needsTitanoxArm) {
+std::shared_ptr<SmartHookState> PrepareHubSmartState(
+    HookTier          requestedTier,
+    HookTier          activeTier,
+    void*             target,
+    const MethodInfo* methodInfo,
+    bool              isStatic,
+    uint32_t          paramCount,
+    bool              needsTitanoxArm,
+    void*             prePublishedOrig) {
     auto st = std::make_shared<SmartHookState>();
-    st->kind            = SmartHookState::Kind::Hub;
-    st->status          = Status::Ok;
-    st->requestedTier   = requestedTier;
-    st->activeTier      = activeTier;
-    st->target          = target;
-    st->methodInfo      = methodInfo;
-    st->isStatic        = isStatic;
-    st->paramCount      = paramCount;
-    st->needsTitanoxArm = needsTitanoxArm;
-    st->budgetToken     = std::move(token);
-    st->chainHandle     = std::move(chain);
+    st->kind.store(SmartHookState::Kind::Hub, std::memory_order_release);
+    st->status.store(Status::Ok, std::memory_order_release);
+    st->requestedTier = requestedTier;
+    st->activeTier.store(activeTier, std::memory_order_release);
+    st->target.store(target, std::memory_order_release);
+    st->prePublishedOrig.store(prePublishedOrig, std::memory_order_release);
+    st->methodInfo = methodInfo;
+    st->isStatic   = isStatic;
+    st->paramCount = paramCount;
+    st->needsTitanoxArm.store(needsTitanoxArm, std::memory_order_release);
     return st;
+}
+
+std::atomic<std::atomic<void*>*>* GetSmartStateEarlyOrigSlotPtr(SmartHookState* state) noexcept {
+    return state != nullptr ? &state->earlyOrigAtom : nullptr;
+}
+
+void FinalizeHubSmartState(const std::shared_ptr<SmartHookState>& state,
+                           ChainHandle                            chain,
+                           HookTier                               effectiveTier,
+                           bool                                   effectiveNeedsTitanoxArm) noexcept {
+    if (!state) {
+        return;
+    }
+    state->activeTier.store(effectiveTier, std::memory_order_release);
+    state->needsTitanoxArm.store(effectiveNeedsTitanoxArm, std::memory_order_release);
+    if (void* orig = chain.OriginalRaw(); orig != nullptr) {
+        state->prePublishedOrig.store(orig, std::memory_order_release);
+        if (state->target.load(std::memory_order_acquire) == nullptr) {
+            state->target.store(orig, std::memory_order_release);
+        }
+    }
+    state->chainHandle = std::move(chain);
 }
 
 std::shared_ptr<SmartHookState> MakeFailedSmartState(Status stCode, HookTier requestedTier) {
     auto st = std::make_shared<SmartHookState>();
-    st->kind          = SmartHookState::Kind::Empty;
-    st->status        = stCode;
+    st->kind.store(SmartHookState::Kind::Empty, std::memory_order_release);
+    st->status.store(stCode, std::memory_order_release);
     st->requestedTier = requestedTier;
-    st->activeTier    = HookTier::Auto;
+    st->activeTier.store(HookTier::Auto, std::memory_order_release);
     return st;
 }
 
@@ -722,24 +939,25 @@ void ResetSmartState(std::shared_ptr<SmartHookState>& state) noexcept {
 }
 
 bool IsSmartStateActive(const SmartHookState* state) noexcept {
-    if (state == nullptr || state->kind == SmartHookState::Kind::Empty) {
+    if (state == nullptr) {
         return false;
     }
-    if (state->budgetToken && !state->budgetToken->active.load(std::memory_order_acquire)) {
+    const SmartHookState::Kind k = state->kind.load(std::memory_order_acquire);
+    if (k == SmartHookState::Kind::Empty) {
         return false;
     }
-    if (state->kind == SmartHookState::Kind::Hub) {
+    if (k == SmartHookState::Kind::Hub) {
         return state->chainHandle.IsActive();
     }
     return true;
 }
 
 Status GetSmartStateStatus(const SmartHookState* state) noexcept {
-    return state != nullptr ? state->status : Status::NotFound;
+    return state != nullptr ? state->status.load(std::memory_order_acquire) : Status::NotFound;
 }
 
 HookTier GetSmartStateActiveTier(const SmartHookState* state) noexcept {
-    return state != nullptr ? state->activeTier : HookTier::Auto;
+    return state != nullptr ? state->activeTier.load(std::memory_order_acquire) : HookTier::Auto;
 }
 
 HookTier GetSmartStateRequestedTier(const SmartHookState* state) noexcept {
@@ -747,28 +965,45 @@ HookTier GetSmartStateRequestedTier(const SmartHookState* state) noexcept {
 }
 
 void* GetSmartStateTarget(const SmartHookState* state) noexcept {
-    return state != nullptr ? state->target : nullptr;
+    return state != nullptr ? state->target.load(std::memory_order_acquire) : nullptr;
 }
 
 void* GetSmartStateOriginalRaw(const SmartHookState* state) noexcept {
     if (state == nullptr) {
         return nullptr;
     }
-    switch (state->kind) {
-        case SmartHookState::Kind::Hub:
-            return state->chainHandle.OriginalRaw();
-        case SmartHookState::Kind::RawVTable:
-            return state->vtableHook.OriginalPtr();
-        case SmartHookState::Kind::RawICall:
-            return state->icallHook.OriginalPtr();
-        case SmartHookState::Kind::RawNative:
-            if (state->nativeOrigSlot) {
-                void* p = state->nativeOrigSlot->load(std::memory_order_acquire);
-                if (p != nullptr) {
+    switch (state->kind.load(std::memory_order_acquire)) {
+        case SmartHookState::Kind::Hub: {
+            if (void* p = state->chainHandle.OriginalRaw(); p != nullptr) {
+                return p;
+            }
+            if (auto* early = state->earlyOrigAtom.load(std::memory_order_acquire); early != nullptr) {
+                if (void* p = early->load(std::memory_order_acquire); p != nullptr) {
                     return p;
                 }
             }
-            return state->staticOriginal;
+            return state->prePublishedOrig.load(std::memory_order_acquire);
+        }
+        case SmartHookState::Kind::RawVTable: {
+            if (void* p = state->vtableHook.OriginalPtr(); p != nullptr) {
+                return p;
+            }
+            return state->prePublishedOrig.load(std::memory_order_acquire);
+        }
+        case SmartHookState::Kind::RawICall: {
+            if (void* p = state->icallHook.OriginalPtr(); p != nullptr) {
+                return p;
+            }
+            return state->prePublishedOrig.load(std::memory_order_acquire);
+        }
+        case SmartHookState::Kind::RawNative: {
+            if (state->nativeOrigSlot) {
+                if (void* p = state->nativeOrigSlot->load(std::memory_order_acquire); p != nullptr) {
+                    return p;
+                }
+            }
+            return state->prePublishedOrig.load(std::memory_order_acquire);
+        }
         case SmartHookState::Kind::Empty:
         default:
             return nullptr;
@@ -788,10 +1023,339 @@ uint32_t GetSmartStateParamCount(const SmartHookState* state) noexcept {
 }
 
 bool GetSmartStateNeedsTitanoxArm(const SmartHookState* state) noexcept {
-    return state != nullptr ? state->needsTitanoxArm : false;
+    return state != nullptr ? state->needsTitanoxArm.load(std::memory_order_acquire) : false;
 }
 
 } // namespace Detail
+
+// -----------------------------------------------------------------------------
+// SmartHookHandle In-Place Raw Installation (Race-Free Pre-Publication)
+// -----------------------------------------------------------------------------
+Status SmartHookHandle::InstallMethod(const Sx::Method&       method,
+                                      void*                   detour,
+                                      const SmartHookOptions& opts) {
+    return InstallMethod(nullptr, method.Raw(), detour, opts);
+}
+
+Status SmartHookHandle::InstallMethod(const MethodInfo*       method,
+                                      void*                   detour,
+                                      const SmartHookOptions& opts) {
+    return InstallMethod(nullptr, method, detour, opts);
+}
+
+Status SmartHookHandle::InstallMethod(Il2CppClass*            klass,
+                                      const MethodInfo*       method,
+                                      void*                   detour,
+                                      const SmartHookOptions& opts) {
+    Reset();
+
+    if (method == nullptr || detour == nullptr) {
+        state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+        return Status::InvalidArgument;
+    }
+
+    const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method, klass);
+    Status resolveStatus = Status::Ok;
+    const HookTier activeTier = Detail::ResolveMethodTier(meta, opts, resolveStatus);
+    if (resolveStatus != Status::Ok) {
+        state_ = Detail::MakeFailedSmartState(resolveStatus, opts.tier);
+        return resolveStatus;
+    }
+
+    if (activeTier == HookTier::ICall) {
+        auto st = std::make_shared<Detail::SmartHookState>();
+        st->kind.store(Detail::SmartHookState::Kind::RawICall, std::memory_order_release);
+        st->status.store(Status::Ok, std::memory_order_release);
+        st->requestedTier = opts.tier;
+        st->activeTier.store(HookTier::ICall, std::memory_order_release);
+        st->target.store(meta.methodPointer, std::memory_order_release);
+        st->prePublishedOrig.store(meta.methodPointer, std::memory_order_release);
+        st->methodInfo = meta.method;
+        st->isStatic   = meta.isStatic;
+        st->paramCount = meta.paramCount;
+        state_         = st; // Pre-publish BEFORE activating hook!
+
+        if (!st->icallHook.Install(meta.method, detour)) {
+            const Status err = st->icallHook.LastStatus() != Status::Ok
+                                   ? st->icallHook.LastStatus()
+                                   : Status::BackendFailed;
+            state_ = Detail::MakeFailedSmartState(err, opts.tier);
+            return err;
+        }
+        st->target.store(st->icallHook.OriginalPtr(), std::memory_order_release);
+        st->prePublishedOrig.store(st->icallHook.OriginalPtr(), std::memory_order_release);
+        st->budgetToken = Detail::CreateBudgetToken(HookTier::ICall);
+        st->budgetToken->AcquireWithTier(HookTier::ICall);
+        return Status::Ok;
+    }
+
+    if (activeTier == HookTier::VTable) {
+        auto st = std::make_shared<Detail::SmartHookState>();
+        st->kind.store(Detail::SmartHookState::Kind::RawVTable, std::memory_order_release);
+        st->status.store(Status::Ok, std::memory_order_release);
+        st->requestedTier = opts.tier;
+        st->activeTier.store(HookTier::VTable, std::memory_order_release);
+        st->target.store(meta.methodPointer, std::memory_order_release);
+        st->prePublishedOrig.store(meta.methodPointer, std::memory_order_release);
+        st->methodInfo = meta.method;
+        st->isStatic   = meta.isStatic;
+        st->paramCount = meta.paramCount;
+        state_         = st; // Pre-publish BEFORE activating hook!
+
+        const bool ok = (meta.declaringClass != nullptr)
+                            ? st->vtableHook.Install(meta.declaringClass, meta.method, detour, opts.propagateSubclasses)
+                            : st->vtableHook.Install(meta.method, detour);
+        if (!ok) {
+            state_ = Detail::MakeFailedSmartState(Status::BackendFailed, opts.tier);
+            return Status::BackendFailed;
+        }
+        st->target.store(st->vtableHook.OriginalPtr(), std::memory_order_release);
+        st->prePublishedOrig.store(st->vtableHook.OriginalPtr(), std::memory_order_release);
+        st->budgetToken = Detail::CreateBudgetToken(HookTier::VTable);
+        st->budgetToken->AcquireWithTier(HookTier::VTable);
+        return Status::Ok;
+    }
+
+    // Native tier (PageFault / Hardware / Inline)
+    if (meta.methodPointer == nullptr) {
+        state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+        return Status::InvalidArgument;
+    }
+
+    EngineHint engine = EngineHint::Auto;
+    if (activeTier == HookTier::PageFault) {
+        engine = EngineHint::Page;
+    } else if (activeTier == HookTier::Hardware) {
+        engine = EngineHint::Hardware;
+    }
+
+    const bool needsArm = kIsNonJbIos &&
+                          (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
+
+    auto st = std::make_shared<Detail::SmartHookState>();
+    st->nativeHookName       = MakeSmartHookName("smart", meta.methodPointer);
+    st->nativeOrigSlot       = std::make_shared<std::atomic<void*>>(nullptr);
+    st->nativeQuiescenceSlot = std::make_shared<QuiescenceSlot>();
+    st->kind.store(Detail::SmartHookState::Kind::RawNative, std::memory_order_release);
+    st->status.store(Status::Ok, std::memory_order_release);
+    st->requestedTier = opts.tier;
+    st->activeTier.store(activeTier, std::memory_order_release);
+    st->target.store(meta.methodPointer, std::memory_order_release);
+    st->prePublishedOrig.store(needsArm ? SX_SIGN_PAC_FN(meta.methodPointer) : nullptr,
+                               std::memory_order_release);
+    st->methodInfo = meta.method;
+    st->isStatic   = meta.isStatic;
+    st->paramCount = meta.paramCount;
+    st->needsTitanoxArm.store(needsArm, std::memory_order_release);
+    state_ = st; // Pre-publish BEFORE activating hook!
+
+    const Status installSt = Detail::InstallWithSlot(
+        st->nativeHookName, meta.methodPointer, detour, st->nativeOrigSlot, st->nativeQuiescenceSlot, engine);
+    if (installSt != Status::Ok) {
+        st->kind.store(Detail::SmartHookState::Kind::Empty, std::memory_order_release);
+        state_ = Detail::MakeFailedSmartState(installSt, opts.tier);
+        return installSt;
+    }
+
+    if (void* orig = st->nativeOrigSlot->load(std::memory_order_acquire); orig != nullptr) {
+        st->prePublishedOrig.store(orig, std::memory_order_release);
+    }
+    st->budgetToken = Detail::CreateBudgetToken(activeTier);
+    st->budgetToken->AcquireWithTier(activeTier);
+    return Status::Ok;
+}
+
+Status SmartHookHandle::InstallICall(std::string_view        icallName,
+                                     void*                   detour,
+                                     const SmartHookOptions& opts) {
+    Reset();
+
+    if (icallName.empty() || detour == nullptr) {
+        state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+        return Status::InvalidArgument;
+    }
+
+    if (opts.tier == HookTier::VTable) {
+        state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+        return Status::InvalidArgument;
+    }
+
+    void* resolved = Detail::ResolveCanonicalICallTarget(icallName);
+    if (resolved == nullptr) {
+        state_ = Detail::MakeFailedSmartState(Status::NotFound, opts.tier);
+        return Status::NotFound;
+    }
+
+    // Strict cross-platform tier validation matching templated InstallICall<Sig>:
+    //   - Auto / ZeroSlotOnly / ICall try 0-slot il2cpp_add_internal_call FIRST!
+    //   - ICall without il2cpp_add_internal_call -> Status::Unsupported (no silent fallback)
+    //   - Inline on Non-JB iOS -> Status::Unsupported
+    //   - PageFault / Hardware on non-iOS -> Status::Unsupported
+    const bool hasAddICall = Detail::HasAddInternalCallExport();
+    bool       useICallTable = false;
+    bool       zeroSlotOnly  = false;
+    EngineHint engine        = EngineHint::Auto;
+
+    switch (opts.tier) {
+        case HookTier::Auto:
+            if (hasAddICall) {
+                useICallTable = true;
+                zeroSlotOnly  = true;
+            } else if constexpr (kIsNonJbIos) {
+                engine = (opts.freq == HookFreq::Cold || opts.freq == HookFreq::OneShot)
+                             ? EngineHint::Page
+                             : EngineHint::Hardware;
+            } else {
+                engine = EngineHint::Auto;
+            }
+            break;
+
+        case HookTier::ZeroSlotOnly:
+            if (hasAddICall) {
+                useICallTable = true;
+                zeroSlotOnly  = true;
+            } else if constexpr (kIsNonJbIos) {
+                zeroSlotOnly = true;
+                engine       = EngineHint::Page;
+            } else {
+                state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
+                return Status::Unsupported;
+            }
+            break;
+
+        case HookTier::ICall:
+            if (!hasAddICall) {
+                state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
+                return Status::Unsupported;
+            }
+            useICallTable = true;
+            zeroSlotOnly  = true;
+            break;
+
+        case HookTier::PageFault:
+            if constexpr (!kIsNonJbIos) {
+                state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
+                return Status::Unsupported;
+            }
+            engine = EngineHint::Page;
+            break;
+
+        case HookTier::Hardware:
+            if constexpr (!kIsNonJbIos) {
+                state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
+                return Status::Unsupported;
+            }
+            engine = EngineHint::Hardware;
+            break;
+
+        case HookTier::Inline:
+            if constexpr (kIsNonJbIos) {
+                state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
+                return Status::Unsupported;
+            }
+            engine = EngineHint::Auto;
+            break;
+
+        default:
+            state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+            return Status::InvalidArgument;
+    }
+
+    const HookTier predictedTier =
+        useICallTable ? HookTier::ICall
+                      : (kIsNonJbIos ? (engine == EngineHint::Page ? HookTier::PageFault : HookTier::Hardware)
+                                     : HookTier::Inline);
+    const bool predictedNeedsArm =
+        kIsNonJbIos && (predictedTier == HookTier::Hardware || predictedTier == HookTier::PageFault);
+
+    auto st = std::make_shared<Detail::SmartHookState>();
+    st->kind.store(Detail::SmartHookState::Kind::RawICall, std::memory_order_release);
+    st->status.store(Status::Ok, std::memory_order_release);
+    st->requestedTier = opts.tier;
+    st->activeTier.store(predictedTier, std::memory_order_release);
+    st->target.store(resolved, std::memory_order_release);
+    st->prePublishedOrig.store(
+        (useICallTable || predictedNeedsArm) ? SX_SIGN_PAC_FN(resolved) : nullptr,
+        std::memory_order_release);
+    st->needsTitanoxArm.store(predictedNeedsArm, std::memory_order_release);
+    state_ = st; // Pre-publish BEFORE activating hook!
+
+    if (!st->icallHook.InstallWithOptions(icallName, detour, engine, zeroSlotOnly, useICallTable)) {
+        const Status err = st->icallHook.LastStatus() != Status::Ok
+                               ? st->icallHook.LastStatus()
+                               : (zeroSlotOnly ? Status::Unsupported : Status::BackendFailed);
+        st->kind.store(Detail::SmartHookState::Kind::Empty, std::memory_order_release);
+        state_ = Detail::MakeFailedSmartState(err, opts.tier);
+        return err;
+    }
+
+    const HookTier activeTier = st->icallHook.ActiveTier();
+    const bool     needsArm   = st->icallHook.NeedsTitanoxArm();
+    st->activeTier.store(activeTier, std::memory_order_release);
+    st->target.store(st->icallHook.Target(), std::memory_order_release);
+    st->prePublishedOrig.store(st->icallHook.OriginalPtr(), std::memory_order_release);
+    st->needsTitanoxArm.store(needsArm, std::memory_order_release);
+    st->budgetToken = Detail::CreateBudgetToken(activeTier);
+    st->budgetToken->AcquireWithTier(activeTier);
+    return Status::Ok;
+}
+
+Status SmartHookHandle::Install(void*                   target,
+                                void*                   detour,
+                                const SmartHookOptions& opts) {
+    Reset();
+
+    if (target == nullptr || detour == nullptr) {
+        state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+        return Status::InvalidArgument;
+    }
+
+    Status resolveStatus = Status::Ok;
+    const HookTier activeTier = Detail::ResolveRawTier(opts, resolveStatus);
+    if (resolveStatus != Status::Ok) {
+        state_ = Detail::MakeFailedSmartState(resolveStatus, opts.tier);
+        return resolveStatus;
+    }
+
+    EngineHint engine = EngineHint::Auto;
+    if (activeTier == HookTier::PageFault) {
+        engine = EngineHint::Page;
+    } else if (activeTier == HookTier::Hardware) {
+        engine = EngineHint::Hardware;
+    }
+
+    const bool needsArm = kIsNonJbIos &&
+                          (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
+
+    auto st = std::make_shared<Detail::SmartHookState>();
+    st->nativeHookName       = MakeSmartHookName("raw", target);
+    st->nativeOrigSlot       = std::make_shared<std::atomic<void*>>(nullptr);
+    st->nativeQuiescenceSlot = std::make_shared<QuiescenceSlot>();
+    st->kind.store(Detail::SmartHookState::Kind::RawNative, std::memory_order_release);
+    st->status.store(Status::Ok, std::memory_order_release);
+    st->requestedTier = opts.tier;
+    st->activeTier.store(activeTier, std::memory_order_release);
+    st->target.store(target, std::memory_order_release);
+    st->prePublishedOrig.store(needsArm ? SX_SIGN_PAC_FN(target) : nullptr,
+                               std::memory_order_release);
+    st->needsTitanoxArm.store(needsArm, std::memory_order_release);
+    state_ = st; // Pre-publish BEFORE activating hook!
+
+    const Status installSt = Detail::InstallWithSlot(
+        st->nativeHookName, target, detour, st->nativeOrigSlot, st->nativeQuiescenceSlot, engine);
+    if (installSt != Status::Ok) {
+        st->kind.store(Detail::SmartHookState::Kind::Empty, std::memory_order_release);
+        state_ = Detail::MakeFailedSmartState(installSt, opts.tier);
+        return installSt;
+    }
+
+    if (void* orig = st->nativeOrigSlot->load(std::memory_order_acquire); orig != nullptr) {
+        st->prePublishedOrig.store(orig, std::memory_order_release);
+    }
+    st->budgetToken = Detail::CreateBudgetToken(activeTier);
+    st->budgetToken->AcquireWithTier(activeTier);
+    return Status::Ok;
+}
 
 // -----------------------------------------------------------------------------
 // SmartRouter Public Methods
@@ -809,189 +1373,42 @@ HookTier SmartRouter::ResolveTier(const MethodInfo* method, const SmartHookOptio
 SmartHookHandle SmartRouter::HookMethod(const Sx::Method&       method,
                                         void*                   detour,
                                         const SmartHookOptions& opts) {
-    return HookMethod(nullptr, method.Raw(), detour, opts);
+    SmartHookHandle h;
+    (void)h.InstallMethod(method, detour, opts);
+    return h;
 }
 
 SmartHookHandle SmartRouter::HookMethod(const MethodInfo*       method,
                                         void*                   detour,
                                         const SmartHookOptions& opts) {
-    return HookMethod(nullptr, method, detour, opts);
+    SmartHookHandle h;
+    (void)h.InstallMethod(method, detour, opts);
+    return h;
 }
 
 SmartHookHandle SmartRouter::HookMethod(Il2CppClass*            klass,
                                         const MethodInfo*       method,
                                         void*                   detour,
                                         const SmartHookOptions& opts) {
-    if (method == nullptr || detour == nullptr) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
-    }
-
-    const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method, klass);
-    Status resolveStatus = Status::Ok;
-    const HookTier activeTier = Detail::ResolveMethodTier(meta, opts, resolveStatus);
-    if (resolveStatus != Status::Ok) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(resolveStatus, opts.tier));
-    }
-
-    if (activeTier == HookTier::ICall) {
-        auto st = std::make_shared<Detail::SmartHookState>();
-        if (!st->icallHook.Install(meta.method, detour)) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::BackendFailed, opts.tier));
-        }
-        st->kind          = Detail::SmartHookState::Kind::RawICall;
-        st->status        = Status::Ok;
-        st->requestedTier = opts.tier;
-        st->activeTier    = HookTier::ICall;
-        st->target        = st->icallHook.OriginalPtr();
-        st->methodInfo    = meta.method;
-        st->isStatic      = meta.isStatic;
-        st->paramCount    = meta.paramCount;
-        st->budgetToken   = Detail::AcquireBudgetToken(HookTier::ICall);
-        return SmartHookHandle(std::move(st));
-    }
-
-    if (activeTier == HookTier::VTable) {
-        auto st = std::make_shared<Detail::SmartHookState>();
-        const bool ok = (meta.declaringClass != nullptr)
-                            ? st->vtableHook.Install(meta.declaringClass, meta.method, detour, opts.propagateSubclasses)
-                            : st->vtableHook.Install(meta.method, detour);
-        if (!ok) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::BackendFailed, opts.tier));
-        }
-        st->kind          = Detail::SmartHookState::Kind::RawVTable;
-        st->status        = Status::Ok;
-        st->requestedTier = opts.tier;
-        st->activeTier    = HookTier::VTable;
-        st->target        = st->vtableHook.OriginalPtr();
-        st->methodInfo    = meta.method;
-        st->isStatic      = meta.isStatic;
-        st->paramCount    = meta.paramCount;
-        st->budgetToken   = Detail::AcquireBudgetToken(HookTier::VTable);
-        return SmartHookHandle(std::move(st));
-    }
-
-    // Native tier (PageFault / Hardware / Inline)
-    if (meta.methodPointer == nullptr) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
-    }
-
-    EngineHint engine = EngineHint::Auto;
-    if (activeTier == HookTier::PageFault) {
-        engine = EngineHint::Page;
-    } else if (activeTier == HookTier::Hardware) {
-        engine = EngineHint::Hardware;
-    }
-
-    auto st = std::make_shared<Detail::SmartHookState>();
-    st->nativeHookName = MakeSmartHookName("smart", meta.methodPointer);
-    st->nativeOrigSlot = std::make_shared<std::atomic<void*>>(nullptr);
-
-    const Status installSt = Detail::InstallWithSlot(
-        st->nativeHookName, meta.methodPointer, detour, st->nativeOrigSlot, engine);
-    if (installSt != Status::Ok) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(installSt, opts.tier));
-    }
-
-    st->kind            = Detail::SmartHookState::Kind::RawNative;
-    st->status          = Status::Ok;
-    st->requestedTier   = opts.tier;
-    st->activeTier      = activeTier;
-    st->target          = meta.methodPointer;
-    st->staticOriginal  = st->nativeOrigSlot->load(std::memory_order_acquire);
-    st->methodInfo      = meta.method;
-    st->isStatic        = meta.isStatic;
-    st->paramCount      = meta.paramCount;
-    st->needsTitanoxArm = kIsNonJbIos &&
-                          (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
-    st->budgetToken     = Detail::AcquireBudgetToken(activeTier);
-    return SmartHookHandle(std::move(st));
+    SmartHookHandle h;
+    (void)h.InstallMethod(klass, method, detour, opts);
+    return h;
 }
 
 SmartHookHandle SmartRouter::InstallICall(std::string_view        icallName,
                                           void*                   detour,
                                           const SmartHookOptions& opts) {
-    if (icallName.empty() || detour == nullptr) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
-    }
-
-    void* resolved = Detail::ResolveICallTargetRaw(icallName);
-    if (resolved == nullptr) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(Status::NotFound, opts.tier));
-    }
-
-    const bool zeroSlotOnly = (opts.tier == HookTier::ZeroSlotOnly || opts.tier == HookTier::ICall);
-    EngineHint engine = EngineHint::Auto;
-    if constexpr (kIsNonJbIos) {
-        if (opts.tier == HookTier::PageFault ||
-            opts.tier == HookTier::ZeroSlotOnly ||
-            opts.freq == HookFreq::Cold ||
-            opts.freq == HookFreq::OneShot) {
-            engine = EngineHint::Page;
-        } else {
-            engine = EngineHint::Hardware;
-        }
-    } else if (opts.tier == HookTier::PageFault || opts.tier == HookTier::Hardware) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(Status::Unsupported, opts.tier));
-    }
-
-    auto st = std::make_shared<Detail::SmartHookState>();
-    if (!st->icallHook.Install(icallName, detour, engine, zeroSlotOnly)) {
-        const Status err = zeroSlotOnly ? Status::Unsupported : Status::BackendFailed;
-        return SmartHookHandle(Detail::MakeFailedSmartState(err, opts.tier));
-    }
-
-    const HookTier activeTier = st->icallHook.ActiveTier();
-    st->kind            = Detail::SmartHookState::Kind::RawICall;
-    st->status          = Status::Ok;
-    st->requestedTier   = opts.tier;
-    st->activeTier      = activeTier;
-    st->target          = st->icallHook.Target();
-    st->needsTitanoxArm = kIsNonJbIos &&
-                          (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
-    st->budgetToken     = Detail::AcquireBudgetToken(activeTier);
-    return SmartHookHandle(std::move(st));
+    SmartHookHandle h;
+    (void)h.InstallICall(icallName, detour, opts);
+    return h;
 }
 
 SmartHookHandle SmartRouter::Install(void*                   target,
                                      void*                   detour,
                                      const SmartHookOptions& opts) {
-    if (target == nullptr || detour == nullptr) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
-    }
-
-    Status resolveStatus = Status::Ok;
-    const HookTier activeTier = Detail::ResolveRawTier(opts, resolveStatus);
-    if (resolveStatus != Status::Ok) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(resolveStatus, opts.tier));
-    }
-
-    EngineHint engine = EngineHint::Auto;
-    if (activeTier == HookTier::PageFault) {
-        engine = EngineHint::Page;
-    } else if (activeTier == HookTier::Hardware) {
-        engine = EngineHint::Hardware;
-    }
-
-    auto st = std::make_shared<Detail::SmartHookState>();
-    st->nativeHookName = MakeSmartHookName("raw", target);
-    st->nativeOrigSlot = std::make_shared<std::atomic<void*>>(nullptr);
-
-    const Status installSt = Detail::InstallWithSlot(
-        st->nativeHookName, target, detour, st->nativeOrigSlot, engine);
-    if (installSt != Status::Ok) {
-        return SmartHookHandle(Detail::MakeFailedSmartState(installSt, opts.tier));
-    }
-
-    st->kind            = Detail::SmartHookState::Kind::RawNative;
-    st->status          = Status::Ok;
-    st->requestedTier   = opts.tier;
-    st->activeTier      = activeTier;
-    st->target          = target;
-    st->staticOriginal  = st->nativeOrigSlot->load(std::memory_order_acquire);
-    st->needsTitanoxArm = kIsNonJbIos &&
-                          (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
-    st->budgetToken     = Detail::AcquireBudgetToken(activeTier);
-    return SmartHookHandle(std::move(st));
+    SmartHookHandle h;
+    (void)h.Install(target, detour, opts);
+    return h;
 }
 
 TierBudget SmartRouter::GetBudget() noexcept {

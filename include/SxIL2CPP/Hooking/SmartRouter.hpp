@@ -6,8 +6,10 @@
 #include "../Core/RuntimeLayout.hpp"
 #include "../Core/Types.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -87,8 +89,10 @@ public:
     bool Install(const MethodInfo* method, void* detour) noexcept;
 
     // Hook a raw icall name resolved via il2cpp_resolve_icall.
-    // When `zeroSlotOnly` is true, uses il2cpp_add_internal_call if available (or
-    // Titanox Page engine on Non-JB iOS) and fails rather than spending a HW/inline slot.
+    // Prefers 0-slot il2cpp_add_internal_call when available and fallbackEngine is
+    // EngineHint::Auto (or whenever zeroSlotOnly is true). When `zeroSlotOnly` is
+    // true and il2cpp_add_internal_call is unavailable, uses Titanox Page engine on
+    // Non-JB iOS or fails with Status::Unsupported elsewhere.
     // When `zeroSlotOnly` is false, falls back to the native hooking backend.
     bool Install(std::string_view icallName,
                  void*            detour,
@@ -99,17 +103,69 @@ public:
 
     [[nodiscard]] bool     IsInstalled() const noexcept { return installed_; }
     [[nodiscard]] HookTier ActiveTier() const noexcept { return activeTier_; }
+    [[nodiscard]] Status   LastStatus() const noexcept { return lastStatus_; }
     [[nodiscard]] void*    Target() const noexcept { return target_; }
     [[nodiscard]] void*    OriginalPtr() const noexcept;
+    [[nodiscard]] bool     NeedsTitanoxArm() const noexcept {
+#if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+        return mode_ == Mode::NativeHook;
+#else
+        return false;
+#endif
+    }
 
+    // Safely invokes the original InternalCall across all modes and platforms.
+    // Automatically arms/disarms Titanox via OriginalCallGuard when Mode::NativeHook
+    // is active on Non-JB iOS, and PAC-signs the function pointer on arm64e.
+    // Prefer CallOriginal<Fn>(...) over Original<Fn>()(...) everywhere.
+    template <typename Fn, typename... Args>
+    auto CallOriginal(Args&&... args) const
+        -> typename Detail::ReturnTypeOf<typename Detail::FunctionPointerTraits<Fn>::FnPtr>::Type {
+        using FnPtr = typename Detail::FunctionPointerTraits<Fn>::FnPtr;
+        using Ret   = typename Detail::ReturnTypeOf<FnPtr>::Type;
+
+        void* fn = OriginalPtr();
+        if (fn == nullptr && NeedsTitanoxArm()) {
+            fn = target_;
+        }
+        if (fn == nullptr) {
+            if constexpr (std::is_void_v<Ret>) {
+                return;
+            } else if constexpr (std::is_default_constructible_v<Ret>) {
+                return Ret{};
+            } else {
+                std::abort();
+            }
+        }
+
+        fn = SX_SIGN_PAC_FN(fn);
+#if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+        OriginalCallGuard guard(NeedsTitanoxArm() ? (target_ != nullptr ? target_ : fn) : nullptr);
+#endif
+        return Detail::VoidToFnPtr<FnPtr>(fn)(std::forward<Args>(args)...);
+    }
+
+    // WARNING: Calling Original<FnPtr>()(...) directly does NOT arm Titanox!
+    // It is only safe on non-Titanox platforms or when ActiveTier() == HookTier::ICall
+    // (direct MethodInfo / ICallTable swap). On Non-JB iOS when Mode::NativeHook is
+    // active (Hardware/PageFault), invoking Original<FnPtr>()(...) directly will
+    // infinitely re-trigger the hook — use CallOriginal<FnPtr>(args...) instead!
     template <typename FnPtr>
     [[nodiscard]] FnPtr Original() const noexcept {
-        return Detail::VoidToFnPtr<FnPtr>(OriginalPtr());
+        return Detail::VoidToFnPtr<FnPtr>(SX_SIGN_PAC_FN(OriginalPtr()));
     }
 
     [[nodiscard]] explicit operator bool() const noexcept { return installed_; }
 
 private:
+    friend class SmartHookHandle;
+
+    bool InstallWithOptions(std::string_view icallName,
+                            void*            detour,
+                            EngineHint       fallbackEngine,
+                            bool             zeroSlotOnly,
+                            bool             allowICallTable);
+
     enum class Mode : uint8_t {
         None       = 0,
         MethodInfo = 1,
@@ -117,15 +173,18 @@ private:
         NativeHook = 3,
     };
 
-    Mode                 mode_       = Mode::None;
-    HookTier             activeTier_ = HookTier::Auto;
-    VTableHook           methodHook_{};
-    std::string          icallName_;
-    std::string          nativeHookName_;
-    void*                target_     = nullptr;
-    void*                original_   = nullptr;
-    Detail::OriginalSlot origSlot_;
-    bool                 installed_  = false;
+    Mode                      mode_            = Mode::None;
+    HookTier                  activeTier_      = HookTier::Auto;
+    Status                    lastStatus_      = Status::NotFound;
+    VTableHook                methodHook_{};
+    std::string               icallName_;
+    std::string               nativeHookName_;
+    void*                     target_          = nullptr;
+    void*                     original_        = nullptr;
+    void*                     installedDetour_ = nullptr;
+    Detail::OriginalSlot      origSlot_;
+    Detail::QuiescenceSlotPtr quiescenceSlot_;
+    bool                      installed_       = false;
 };
 
 class SmartHookHandle;
@@ -151,6 +210,7 @@ struct SmartHookState;
                                                  Il2CppClass*      klassOverride = nullptr) noexcept;
 [[nodiscard]] SmartMethodMeta InspectSmartMethodObj(const Sx::Method& method) noexcept;
 [[nodiscard]] void*           ResolveICallTargetRaw(std::string_view icallName) noexcept;
+[[nodiscard]] void*           ResolveCanonicalICallTarget(std::string_view icallName) noexcept;
 [[nodiscard]] bool            HasAddInternalCallExport() noexcept;
 
 [[nodiscard]] HookTier ResolveMethodTier(const SmartMethodMeta&  meta,
@@ -180,24 +240,46 @@ void                            RemoveICallBacking(void* ctx) noexcept;
 struct BudgetToken;
 struct DetachTokenHolder;
 
-[[nodiscard]] std::shared_ptr<BudgetToken> AcquireBudgetToken(HookTier tier);
+[[nodiscard]] std::shared_ptr<BudgetToken> CreateBudgetToken(HookTier tier);
+void                                       ActivateBudgetToken(const std::shared_ptr<BudgetToken>& token,
+                                                               HookTier                            effectiveTier) noexcept;
 [[nodiscard]] DetachTokenHolder*           CreateDetachTokenHolder(const std::shared_ptr<BudgetToken>& token);
 void                                       DestroyDetachTokenHolder(DetachTokenHolder* holder) noexcept;
-void                                       OnHubSubscriberDetached(void* holderCtx) noexcept;
+void                                       OnHubTargetTeardown(void* holderCtx) noexcept;
 
-[[nodiscard]] std::shared_ptr<SmartHookState> MakeHubSmartState(
-    ChainHandle                  chain,
-    std::shared_ptr<BudgetToken> token,
-    HookTier                     requestedTier,
-    HookTier                     activeTier,
-    void*                        target,
-    const MethodInfo*            methodInfo,
-    bool                         isStatic,
-    uint32_t                     paramCount,
-    bool                         needsTitanoxArm);
+[[nodiscard]] std::shared_ptr<SmartHookState> PrepareHubSmartState(
+    HookTier          requestedTier,
+    HookTier          activeTier,
+    void*             target,
+    const MethodInfo* methodInfo,
+    bool              isStatic,
+    uint32_t          paramCount,
+    bool              needsTitanoxArm,
+    void*             prePublishedOrig);
+
+[[nodiscard]] std::atomic<std::atomic<void*>*>* GetSmartStateEarlyOrigSlotPtr(SmartHookState* state) noexcept;
+
+void FinalizeHubSmartState(const std::shared_ptr<SmartHookState>& state,
+                           ChainHandle                            chain,
+                           HookTier                               effectiveTier,
+                           bool                                   effectiveNeedsTitanoxArm) noexcept;
 
 [[nodiscard]] std::shared_ptr<SmartHookState> MakeFailedSmartState(Status   st,
                                                                    HookTier requestedTier);
+
+[[nodiscard]] inline HookTier ResolveSharedHubTier(const ChainHandle& chain, HookTier fallbackTier) noexcept {
+    if (!chain.SharedExistingSlot()) {
+        return fallbackTier;
+    }
+    if (chain.OwnerTag() != 0u) {
+        return static_cast<HookTier>(chain.OwnerTag());
+    }
+#if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+    return (chain.InstalledEngine() == EngineHint::Page) ? HookTier::PageFault : HookTier::Hardware;
+#else
+    return HookTier::Inline;
+#endif
+}
 
 void     ResetSmartState(std::shared_ptr<SmartHookState>& state) noexcept;
 bool     IsSmartStateActive(const SmartHookState* state) noexcept;
@@ -269,17 +351,17 @@ template <typename Ret, typename NativeRet>
 }
 
 // Arguments are evaluated by the caller BEFORE entering InvokeOriginalWithArm,
-// ensuring Titanox ArmOriginalCall runs immediately before the indirect call.
+// ensuring Titanox OriginalCallGuard runs immediately before the indirect call
+// and cleans up safely on exceptions or unconsumed PAGE RX-window frames.
 template <typename NativeRet, typename FnPtr, typename... CallArgs>
 inline NativeRet InvokeOriginalWithArm(void* armTarget, void* origFn, CallArgs&&... callArgs) {
+    void* fn = SX_SIGN_PAC_FN(origFn);
 #if SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
-    if (armTarget != nullptr) {
-        ::Sx::Hook::Detail::ArmOriginalCall(armTarget);
-    }
+    OriginalCallGuard guard(armTarget);
 #else
     (void)armTarget;
 #endif
-    return VoidToFnPtr<FnPtr>(origFn)(std::forward<CallArgs>(callArgs)...);
+    return VoidToFnPtr<FnPtr>(fn)(std::forward<CallArgs>(callArgs)...);
 }
 
 // Adapter allowing direct Ret(*)(Args...) detours to share HookHub slots & OneShot.
@@ -341,6 +423,61 @@ public:
         Detail::ResetSmartState(state_);
     }
 
+    // In-place installation overloads: pre-publish target, metadata, and the
+    // original-pointer slot into *this BEFORE activating the underlying hook so
+    // immediate concurrent hits inside raw detours never observe an empty handle.
+    Status InstallMethod(const Sx::Method&       method,
+                         void*                   detour,
+                         const SmartHookOptions& opts = {});
+    Status InstallMethod(const MethodInfo*       method,
+                         void*                   detour,
+                         const SmartHookOptions& opts = {});
+    Status InstallMethod(Il2CppClass*            klass,
+                         const MethodInfo*       method,
+                         void*                   detour,
+                         const SmartHookOptions& opts = {});
+    Status InstallICall(std::string_view        icallName,
+                        void*                   detour,
+                        const SmartHookOptions& opts = {});
+    Status Install(void*                   target,
+                   void*                   detour,
+                   const SmartHookOptions& opts = {});
+
+    template <typename Signature>
+    Status InstallMethod(const Sx::Method&                              method,
+                         typename CallbackTraits<Signature>::CallbackFn callback,
+                         void*                                          userData = nullptr,
+                         const SmartHookOptions&                        opts     = {});
+    template <typename Signature>
+    Status InstallMethod(const MethodInfo*                              method,
+                         typename CallbackTraits<Signature>::CallbackFn callback,
+                         void*                                          userData = nullptr,
+                         const SmartHookOptions&                        opts     = {});
+    template <typename Signature>
+    Status InstallMethod(Il2CppClass*                                   klass,
+                         const MethodInfo*                              method,
+                         typename CallbackTraits<Signature>::CallbackFn callback,
+                         void*                                          userData = nullptr,
+                         const SmartHookOptions&                        opts     = {});
+    template <typename Signature>
+    Status InstallMethodDirect(const Sx::Method&                         method,
+                               typename CallbackTraits<Signature>::FnPtr detour,
+                               const SmartHookOptions&                   opts = {});
+    template <typename Signature>
+    Status InstallMethodDirect(const MethodInfo*                         method,
+                               typename CallbackTraits<Signature>::FnPtr detour,
+                               const SmartHookOptions&                   opts = {});
+    template <typename Signature>
+    Status InstallICall(std::string_view                               icallName,
+                        typename CallbackTraits<Signature>::CallbackFn callback,
+                        void*                                          userData = nullptr,
+                        const SmartHookOptions&                        opts     = {});
+    template <typename Signature>
+    Status Install(void*                                          target,
+                   typename CallbackTraits<Signature>::CallbackFn callback,
+                   void*                                          userData = nullptr,
+                   const SmartHookOptions&                        opts     = {});
+
     [[nodiscard]] bool              IsActive() const noexcept { return Detail::IsSmartStateActive(state_.get()); }
     [[nodiscard]] explicit operator bool() const noexcept { return IsActive(); }
     [[nodiscard]] Status            GetStatus() const noexcept { return Detail::GetSmartStateStatus(state_.get()); }
@@ -370,11 +507,16 @@ private:
 template <typename Ret, typename... Args>
 Ret CallMethodOriginal(const SmartHookHandle& h, Args&&... args) {
     void* orig = h.OriginalRaw();
+    if (orig == nullptr && h.NeedsTitanoxArm()) {
+        orig = h.Target();
+    }
     if (orig == nullptr) {
         if constexpr (std::is_void_v<Ret>) {
             return;
-        } else {
+        } else if constexpr (std::is_default_constructible_v<Ret>) {
             return Ret{};
+        } else {
+            std::abort();
         }
     }
 
@@ -491,8 +633,9 @@ public:
         typename CallbackTraits<Signature>::CallbackFn callback,
         void*                                          userData = nullptr,
         const SmartHookOptions&                        opts     = {}) {
-        const Detail::SmartMethodMeta meta = Detail::InspectSmartMethodObj(method);
-        return HookMethodTypedImpl<Signature>(meta, callback, userData, opts);
+        SmartHookHandle h;
+        (void)h.InstallMethod<Signature>(method, callback, userData, opts);
+        return h;
     }
 
     template <typename Signature>
@@ -501,8 +644,9 @@ public:
         typename CallbackTraits<Signature>::CallbackFn callback,
         void*                                          userData = nullptr,
         const SmartHookOptions&                        opts     = {}) {
-        const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method);
-        return HookMethodTypedImpl<Signature>(meta, callback, userData, opts);
+        SmartHookHandle h;
+        (void)h.InstallMethod<Signature>(method, callback, userData, opts);
+        return h;
     }
 
     template <typename Signature>
@@ -512,26 +656,23 @@ public:
         typename CallbackTraits<Signature>::CallbackFn callback,
         void*                                          userData = nullptr,
         const SmartHookOptions&                        opts     = {}) {
-        const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method, klass);
-        return HookMethodTypedImpl<Signature>(meta, callback, userData, opts);
+        SmartHookHandle h;
+        (void)h.InstallMethod<Signature>(klass, method, callback, userData, opts);
+        return h;
     }
 
     // Typed direct detour overload (`Ret(*)(Args...)`) routed through HookHub for
     // automatic same-target slot sharing, OneShot auto-unhook, and Quiescence.
+    // To avoid activation races when calling CallMethodOriginal(g_hook, ...) from
+    // the detour, prefer `g_hook.InstallMethodDirect<Sig>(method, detour, opts)`.
     template <typename Signature>
     [[nodiscard]] static SmartHookHandle HookMethodDirect(
         const Sx::Method&                         method,
         typename CallbackTraits<Signature>::FnPtr detour,
         const SmartHookOptions&                   opts = {}) {
-        if (detour == nullptr) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
-        }
-        const Detail::SmartMethodMeta meta = Detail::InspectSmartMethodObj(method);
-        return HookMethodTypedImpl<Signature>(
-            meta,
-            &Detail::DirectDetourAdapter<Signature>::Invoke,
-            Detail::FnPtrToVoid(detour),
-            opts);
+        SmartHookHandle h;
+        (void)h.InstallMethodDirect<Signature>(method, detour, opts);
+        return h;
     }
 
     template <typename Signature>
@@ -539,15 +680,9 @@ public:
         const MethodInfo*                         method,
         typename CallbackTraits<Signature>::FnPtr detour,
         const SmartHookOptions&                   opts = {}) {
-        if (detour == nullptr) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
-        }
-        const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method);
-        return HookMethodTypedImpl<Signature>(
-            meta,
-            &Detail::DirectDetourAdapter<Signature>::Invoke,
-            Detail::FnPtrToVoid(detour),
-            opts);
+        SmartHookHandle h;
+        (void)h.InstallMethodDirect<Signature>(method, detour, opts);
+        return h;
     }
 
     // -------------------------------------------------------------------------
@@ -563,61 +698,9 @@ public:
         typename CallbackTraits<Signature>::CallbackFn callback,
         void*                                          userData = nullptr,
         const SmartHookOptions&                        opts     = {}) {
-        if (icallName.empty() || callback == nullptr) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
-        }
-        void* target = Detail::ResolveICallTargetRaw(icallName);
-        if (target == nullptr) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::NotFound, opts.tier));
-        }
-
-        const bool oneShot = (opts.freq == HookFreq::OneShot);
-
-        // Prefer 0-slot il2cpp_add_internal_call table swap when explicitly requested
-        // (ZeroSlotOnly / ICall) and the export is present.
-        if ((opts.tier == HookTier::ZeroSlotOnly || opts.tier == HookTier::ICall) &&
-            Detail::HasAddInternalCallExport()) {
-            Detail::ICallBackingCtx* backing = Detail::CreateICallTableBackingCtx(icallName, target);
-            auto token = Detail::AcquireBudgetToken(HookTier::ICall);
-            auto* holder = Detail::CreateDetachTokenHolder(token);
-
-            ChainHandle chain = HookHub::AttachBacked<Signature>(
-                target,
-                nullptr,
-                Detail::HubBacking::Custom,
-                opts.priority,
-                callback,
-                userData,
-                InstallOptions{},
-                oneShot,
-                false,
-                &Detail::InstallICallBacking,
-                &Detail::RemoveICallBacking,
-                backing,
-                &Detail::OnHubSubscriberDetached,
-                holder);
-
-            if (chain.GetStatus() != Status::Ok) {
-                Detail::DestroyICallBackingCtx(backing);
-                Detail::DestroyDetachTokenHolder(holder);
-                return SmartHookHandle(Detail::MakeFailedSmartState(chain.GetStatus(), opts.tier));
-            }
-            if (chain.SharedExistingSlot()) {
-                Detail::DestroyICallBackingCtx(backing);
-            }
-
-            return SmartHookHandle(Detail::MakeHubSmartState(
-                std::move(chain), std::move(token), opts.tier, HookTier::ICall,
-                target, nullptr, false, 0u, false));
-        }
-
-        if (opts.tier == HookTier::ICall) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::Unsupported, opts.tier));
-        }
-
-        // Fallback to tiered native HookHub attach (PageFault on Non-JB iOS Cold/OneShot/ZeroSlotOnly,
-        // Hardware on Non-JB iOS Hot/Normal, Inline on Windows/Linux/Android/JB-iOS).
-        return Install<Signature>(target, callback, userData, opts);
+        SmartHookHandle h;
+        (void)h.InstallICall<Signature>(icallName, callback, userData, opts);
+        return h;
     }
 
     // -------------------------------------------------------------------------
@@ -633,14 +716,133 @@ public:
         typename CallbackTraits<Signature>::CallbackFn callback,
         void*                                          userData = nullptr,
         const SmartHookOptions&                        opts     = {}) {
+        SmartHookHandle h;
+        (void)h.Install<Signature>(target, callback, userData, opts);
+        return h;
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Budget & Telemetry Report
+    // -------------------------------------------------------------------------
+    [[nodiscard]] static TierBudget  GetBudget() noexcept;
+    [[nodiscard]] static std::string BudgetSummary();
+
+private:
+    friend class SmartHookHandle;
+
+    template <typename Signature>
+    static Status InstallICallInto(
+        SmartHookHandle&                               outHandle,
+        std::string_view                               icallName,
+        typename CallbackTraits<Signature>::CallbackFn callback,
+        void*                                          userData,
+        const SmartHookOptions&                        opts) {
+        outHandle.Reset();
+
+        if (icallName.empty() || callback == nullptr) {
+            outHandle.state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+            return Status::InvalidArgument;
+        }
+        if (opts.tier == HookTier::VTable) {
+            outHandle.state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+            return Status::InvalidArgument;
+        }
+
+        // Resolve via canonical icall registry so a 2nd InstallICall<Sig> on the
+        // same name gets the ORIGINAL target (not stub1) and shares the HookHub slot!
+        void* target = Detail::ResolveCanonicalICallTarget(icallName);
+        if (target == nullptr) {
+            outHandle.state_ = Detail::MakeFailedSmartState(Status::NotFound, opts.tier);
+            return Status::NotFound;
+        }
+
+        const bool oneShot = (opts.freq == HookFreq::OneShot);
+
+        // Prefer 0-slot il2cpp_add_internal_call table swap FIRST under Auto,
+        // ZeroSlotOnly, and ICall whenever the export is present!
+        const bool preferICallTable =
+            (opts.tier == HookTier::Auto ||
+             opts.tier == HookTier::ZeroSlotOnly ||
+             opts.tier == HookTier::ICall);
+
+        if (preferICallTable && Detail::HasAddInternalCallExport()) {
+            auto st = Detail::PrepareHubSmartState(
+                opts.tier, HookTier::ICall, target, nullptr, false, 0u, false, target);
+            outHandle.state_ = st;
+
+            Detail::ICallBackingCtx* backing = Detail::CreateICallTableBackingCtx(icallName, target);
+            auto  token  = Detail::CreateBudgetToken(HookTier::ICall);
+            auto* holder = Detail::CreateDetachTokenHolder(token);
+
+            ChainHandle chain = HookHub::AttachBacked<Signature>(
+                target,
+                target,
+                Detail::HubBacking::ICall,
+                opts.priority,
+                callback,
+                userData,
+                InstallOptions{},
+                oneShot,
+                false,
+                static_cast<uint8_t>(HookTier::ICall),
+                &Detail::InstallICallBacking,
+                &Detail::RemoveICallBacking,
+                backing,
+                nullptr,
+                nullptr,
+                &Detail::OnHubTargetTeardown,
+                holder,
+                Detail::GetSmartStateEarlyOrigSlotPtr(st.get()));
+
+            if (chain.GetStatus() != Status::Ok) {
+                const Status err = chain.GetStatus();
+                Detail::DestroyICallBackingCtx(backing);
+                Detail::DestroyDetachTokenHolder(holder);
+                outHandle.state_ = Detail::MakeFailedSmartState(err, opts.tier);
+                return err;
+            }
+            if (chain.SharedExistingSlot()) {
+                Detail::DestroyICallBackingCtx(backing);
+            }
+            if (chain.AdoptedTargetTeardown()) {
+                Detail::ActivateBudgetToken(token, HookTier::ICall);
+            } else {
+                Detail::DestroyDetachTokenHolder(holder);
+            }
+
+            Detail::FinalizeHubSmartState(st, std::move(chain), HookTier::ICall, false);
+            return Status::Ok;
+        }
+
+        if (opts.tier == HookTier::ICall) {
+            outHandle.state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
+            return Status::Unsupported;
+        }
+
+        // Fallback to tiered native HookHub attach (PageFault on Non-JB iOS Cold/OneShot/ZeroSlotOnly,
+        // Hardware on Non-JB iOS Hot/Normal, Inline on Windows/Linux/Android/JB-iOS).
+        return InstallInto<Signature>(outHandle, target, callback, userData, opts);
+    }
+
+    template <typename Signature>
+    static Status InstallInto(
+        SmartHookHandle&                               outHandle,
+        void*                                          target,
+        typename CallbackTraits<Signature>::CallbackFn callback,
+        void*                                          userData,
+        const SmartHookOptions&                        opts) {
+        outHandle.Reset();
+
         if (target == nullptr || callback == nullptr) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
+            outHandle.state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+            return Status::InvalidArgument;
         }
 
         Status resolveStatus = Status::Ok;
         const HookTier activeTier = Detail::ResolveRawTier(opts, resolveStatus);
         if (resolveStatus != Status::Ok) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(resolveStatus, opts.tier));
+            outHandle.state_ = Detail::MakeFailedSmartState(resolveStatus, opts.tier);
+            return resolveStatus;
         }
 
         InstallOptions installOpts{};
@@ -652,16 +854,21 @@ public:
             installOpts.engine = EngineHint::Auto;
         }
 
-        const bool oneShot   = (opts.freq == HookFreq::OneShot);
-        const bool needsArm  = (SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN) &&
-                               (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
+        const bool oneShot  = (opts.freq == HookFreq::OneShot);
+        const bool needsArm = (SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN) &&
+                              (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
 
-        auto token  = Detail::AcquireBudgetToken(activeTier);
+        auto st = Detail::PrepareHubSmartState(
+            opts.tier, activeTier, target, nullptr, false, 0u, needsArm,
+            needsArm ? SX_SIGN_PAC_FN(target) : nullptr);
+        outHandle.state_ = st;
+
+        auto  token  = Detail::CreateBudgetToken(activeTier);
         auto* holder = Detail::CreateDetachTokenHolder(token);
 
         ChainHandle chain = HookHub::AttachBacked<Signature>(
             target,
-            needsArm ? target : nullptr,
+            target,
             Detail::HubBacking::Native,
             opts.priority,
             callback,
@@ -669,121 +876,163 @@ public:
             installOpts,
             oneShot,
             needsArm,
+            static_cast<uint8_t>(activeTier),
             nullptr,
             nullptr,
             nullptr,
-            &Detail::OnHubSubscriberDetached,
-            holder);
+            nullptr,
+            nullptr,
+            &Detail::OnHubTargetTeardown,
+            holder,
+            Detail::GetSmartStateEarlyOrigSlotPtr(st.get()));
 
         if (chain.GetStatus() != Status::Ok) {
+            const Status err = chain.GetStatus();
             Detail::DestroyDetachTokenHolder(holder);
-            return SmartHookHandle(Detail::MakeFailedSmartState(chain.GetStatus(), opts.tier));
+            outHandle.state_ = Detail::MakeFailedSmartState(err, opts.tier);
+            return err;
         }
 
-        return SmartHookHandle(Detail::MakeHubSmartState(
-            std::move(chain), std::move(token), opts.tier, activeTier,
-            target, nullptr, false, 0u, needsArm));
+        const HookTier effectiveTier     = Detail::ResolveSharedHubTier(chain, activeTier);
+        const bool     effectiveNeedsArm = chain.SharedExistingSlot() ? chain.NeedsTitanoxArm() : needsArm;
+        if (chain.AdoptedTargetTeardown()) {
+            Detail::ActivateBudgetToken(token, effectiveTier);
+        } else {
+            Detail::DestroyDetachTokenHolder(holder);
+        }
+
+        Detail::FinalizeHubSmartState(st, std::move(chain), effectiveTier, effectiveNeedsArm);
+        return Status::Ok;
     }
 
-    // -------------------------------------------------------------------------
-    // 5. Budget & Telemetry Report
-    // -------------------------------------------------------------------------
-    [[nodiscard]] static TierBudget  GetBudget() noexcept;
-    [[nodiscard]] static std::string BudgetSummary();
-
-private:
     template <typename Signature>
-    [[nodiscard]] static SmartHookHandle HookMethodTypedImpl(
+    static Status HookMethodTypedInto(
+        SmartHookHandle&                               outHandle,
         const Detail::SmartMethodMeta&                 meta,
         typename CallbackTraits<Signature>::CallbackFn callback,
         void*                                          userData,
         const SmartHookOptions&                        opts) {
+        outHandle.Reset();
+
         if (meta.method == nullptr || callback == nullptr) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
+            outHandle.state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+            return Status::InvalidArgument;
         }
 
         Status resolveStatus = Status::Ok;
         const HookTier activeTier = Detail::ResolveMethodTier(meta, opts, resolveStatus);
         if (resolveStatus != Status::Ok) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(resolveStatus, opts.tier));
+            outHandle.state_ = Detail::MakeFailedSmartState(resolveStatus, opts.tier);
+            return resolveStatus;
         }
 
         const bool oneShot = (opts.freq == HookFreq::OneShot);
 
         if (activeTier == HookTier::ICall) {
+            auto st = Detail::PrepareHubSmartState(
+                opts.tier, HookTier::ICall, meta.methodPointer, meta.method,
+                meta.isStatic, meta.paramCount, false, meta.methodPointer);
+            outHandle.state_ = st;
+
             Detail::ICallBackingCtx* backing = Detail::CreateICallMethodBackingCtx(meta.method);
-            auto token  = Detail::AcquireBudgetToken(HookTier::ICall);
+            auto  token  = Detail::CreateBudgetToken(HookTier::ICall);
             auto* holder = Detail::CreateDetachTokenHolder(token);
 
             ChainHandle chain = HookHub::AttachBacked<Signature>(
                 const_cast<MethodInfo*>(meta.method),
-                nullptr,
-                Detail::HubBacking::Custom,
+                meta.methodPointer,
+                Detail::HubBacking::ICall,
                 opts.priority,
                 callback,
                 userData,
                 InstallOptions{},
                 oneShot,
                 false,
+                static_cast<uint8_t>(HookTier::ICall),
                 &Detail::InstallICallBacking,
                 &Detail::RemoveICallBacking,
                 backing,
-                &Detail::OnHubSubscriberDetached,
-                holder);
+                nullptr,
+                nullptr,
+                &Detail::OnHubTargetTeardown,
+                holder,
+                Detail::GetSmartStateEarlyOrigSlotPtr(st.get()));
 
             if (chain.GetStatus() != Status::Ok) {
+                const Status err = chain.GetStatus();
                 Detail::DestroyICallBackingCtx(backing);
                 Detail::DestroyDetachTokenHolder(holder);
-                return SmartHookHandle(Detail::MakeFailedSmartState(chain.GetStatus(), opts.tier));
+                outHandle.state_ = Detail::MakeFailedSmartState(err, opts.tier);
+                return err;
             }
             if (chain.SharedExistingSlot()) {
                 Detail::DestroyICallBackingCtx(backing);
             }
+            if (chain.AdoptedTargetTeardown()) {
+                Detail::ActivateBudgetToken(token, HookTier::ICall);
+            } else {
+                Detail::DestroyDetachTokenHolder(holder);
+            }
 
-            return SmartHookHandle(Detail::MakeHubSmartState(
-                std::move(chain), std::move(token), opts.tier, HookTier::ICall,
-                meta.methodPointer, meta.method, meta.isStatic, meta.paramCount, false));
+            Detail::FinalizeHubSmartState(st, std::move(chain), HookTier::ICall, false);
+            return Status::Ok;
         }
 
         if (activeTier == HookTier::VTable) {
+            auto st = Detail::PrepareHubSmartState(
+                opts.tier, HookTier::VTable, meta.methodPointer, meta.method,
+                meta.isStatic, meta.paramCount, false, meta.methodPointer);
+            outHandle.state_ = st;
+
             Detail::VTableBackingCtx* backing =
                 Detail::CreateVTableBackingCtx(meta.declaringClass, meta.method, opts.propagateSubclasses);
-            auto token  = Detail::AcquireBudgetToken(HookTier::VTable);
+            auto  token  = Detail::CreateBudgetToken(HookTier::VTable);
             auto* holder = Detail::CreateDetachTokenHolder(token);
 
             ChainHandle chain = HookHub::AttachBacked<Signature>(
                 const_cast<MethodInfo*>(meta.method),
-                nullptr,
-                Detail::HubBacking::Custom,
+                meta.methodPointer,
+                Detail::HubBacking::VTable,
                 opts.priority,
                 callback,
                 userData,
                 InstallOptions{},
                 oneShot,
                 false,
+                static_cast<uint8_t>(HookTier::VTable),
                 &Detail::InstallVTableBacking,
                 &Detail::RemoveVTableBacking,
                 backing,
-                &Detail::OnHubSubscriberDetached,
-                holder);
+                nullptr,
+                nullptr,
+                &Detail::OnHubTargetTeardown,
+                holder,
+                Detail::GetSmartStateEarlyOrigSlotPtr(st.get()));
 
             if (chain.GetStatus() != Status::Ok) {
+                const Status err = chain.GetStatus();
                 Detail::DestroyVTableBackingCtx(backing);
                 Detail::DestroyDetachTokenHolder(holder);
-                return SmartHookHandle(Detail::MakeFailedSmartState(chain.GetStatus(), opts.tier));
+                outHandle.state_ = Detail::MakeFailedSmartState(err, opts.tier);
+                return err;
             }
             if (chain.SharedExistingSlot()) {
                 Detail::DestroyVTableBackingCtx(backing);
             }
+            if (chain.AdoptedTargetTeardown()) {
+                Detail::ActivateBudgetToken(token, HookTier::VTable);
+            } else {
+                Detail::DestroyDetachTokenHolder(holder);
+            }
 
-            return SmartHookHandle(Detail::MakeHubSmartState(
-                std::move(chain), std::move(token), opts.tier, HookTier::VTable,
-                meta.methodPointer, meta.method, meta.isStatic, meta.paramCount, false));
+            Detail::FinalizeHubSmartState(st, std::move(chain), HookTier::VTable, false);
+            return Status::Ok;
         }
 
         // Native tier (PageFault / Hardware / Inline) via HookHub sharing!
         if (meta.methodPointer == nullptr) {
-            return SmartHookHandle(Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier));
+            outHandle.state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+            return Status::InvalidArgument;
         }
 
         InstallOptions installOpts{};
@@ -798,12 +1047,18 @@ private:
         const bool needsArm = (SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN) &&
                               (activeTier == HookTier::Hardware || activeTier == HookTier::PageFault);
 
-        auto token  = Detail::AcquireBudgetToken(activeTier);
+        auto st = Detail::PrepareHubSmartState(
+            opts.tier, activeTier, meta.methodPointer, meta.method,
+            meta.isStatic, meta.paramCount, needsArm,
+            needsArm ? SX_SIGN_PAC_FN(meta.methodPointer) : nullptr);
+        outHandle.state_ = st;
+
+        auto  token  = Detail::CreateBudgetToken(activeTier);
         auto* holder = Detail::CreateDetachTokenHolder(token);
 
         ChainHandle chain = HookHub::AttachBacked<Signature>(
             meta.methodPointer,
-            needsArm ? meta.methodPointer : nullptr,
+            meta.methodPointer,
             Detail::HubBacking::Native,
             opts.priority,
             callback,
@@ -811,21 +1066,124 @@ private:
             installOpts,
             oneShot,
             needsArm,
+            static_cast<uint8_t>(activeTier),
             nullptr,
             nullptr,
             nullptr,
-            &Detail::OnHubSubscriberDetached,
-            holder);
+            nullptr,
+            nullptr,
+            &Detail::OnHubTargetTeardown,
+            holder,
+            Detail::GetSmartStateEarlyOrigSlotPtr(st.get()));
 
         if (chain.GetStatus() != Status::Ok) {
+            const Status err = chain.GetStatus();
             Detail::DestroyDetachTokenHolder(holder);
-            return SmartHookHandle(Detail::MakeFailedSmartState(chain.GetStatus(), opts.tier));
+            outHandle.state_ = Detail::MakeFailedSmartState(err, opts.tier);
+            return err;
         }
 
-        return SmartHookHandle(Detail::MakeHubSmartState(
-            std::move(chain), std::move(token), opts.tier, activeTier,
-            meta.methodPointer, meta.method, meta.isStatic, meta.paramCount, needsArm));
+        const HookTier effectiveTier     = Detail::ResolveSharedHubTier(chain, activeTier);
+        const bool     effectiveNeedsArm = chain.SharedExistingSlot() ? chain.NeedsTitanoxArm() : needsArm;
+        if (chain.AdoptedTargetTeardown()) {
+            Detail::ActivateBudgetToken(token, effectiveTier);
+        } else {
+            Detail::DestroyDetachTokenHolder(holder);
+        }
+
+        Detail::FinalizeHubSmartState(st, std::move(chain), effectiveTier, effectiveNeedsArm);
+        return Status::Ok;
     }
 };
+
+// -----------------------------------------------------------------------------
+// Inline Template Implementations for SmartHookHandle In-Place Installation
+// -----------------------------------------------------------------------------
+template <typename Signature>
+Status SmartHookHandle::InstallMethod(
+    const Sx::Method&                              method,
+    typename CallbackTraits<Signature>::CallbackFn callback,
+    void*                                          userData,
+    const SmartHookOptions&                        opts) {
+    const Detail::SmartMethodMeta meta = Detail::InspectSmartMethodObj(method);
+    return SmartRouter::HookMethodTypedInto<Signature>(*this, meta, callback, userData, opts);
+}
+
+template <typename Signature>
+Status SmartHookHandle::InstallMethod(
+    const MethodInfo*                              method,
+    typename CallbackTraits<Signature>::CallbackFn callback,
+    void*                                          userData,
+    const SmartHookOptions&                        opts) {
+    const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method);
+    return SmartRouter::HookMethodTypedInto<Signature>(*this, meta, callback, userData, opts);
+}
+
+template <typename Signature>
+Status SmartHookHandle::InstallMethod(
+    Il2CppClass*                                   klass,
+    const MethodInfo*                              method,
+    typename CallbackTraits<Signature>::CallbackFn callback,
+    void*                                          userData,
+    const SmartHookOptions&                        opts) {
+    const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method, klass);
+    return SmartRouter::HookMethodTypedInto<Signature>(*this, meta, callback, userData, opts);
+}
+
+template <typename Signature>
+Status SmartHookHandle::InstallMethodDirect(
+    const Sx::Method&                         method,
+    typename CallbackTraits<Signature>::FnPtr detour,
+    const SmartHookOptions&                   opts) {
+    if (detour == nullptr) {
+        Reset();
+        state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+        return Status::InvalidArgument;
+    }
+    const Detail::SmartMethodMeta meta = Detail::InspectSmartMethodObj(method);
+    return SmartRouter::HookMethodTypedInto<Signature>(
+        *this,
+        meta,
+        &Detail::DirectDetourAdapter<Signature>::Invoke,
+        Detail::FnPtrToVoid(detour),
+        opts);
+}
+
+template <typename Signature>
+Status SmartHookHandle::InstallMethodDirect(
+    const MethodInfo*                         method,
+    typename CallbackTraits<Signature>::FnPtr detour,
+    const SmartHookOptions&                   opts) {
+    if (detour == nullptr) {
+        Reset();
+        state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);
+        return Status::InvalidArgument;
+    }
+    const Detail::SmartMethodMeta meta = Detail::InspectSmartMethod(method);
+    return SmartRouter::HookMethodTypedInto<Signature>(
+        *this,
+        meta,
+        &Detail::DirectDetourAdapter<Signature>::Invoke,
+        Detail::FnPtrToVoid(detour),
+        opts);
+}
+
+template <typename Signature>
+Status SmartHookHandle::InstallICall(
+    std::string_view                               icallName,
+    typename CallbackTraits<Signature>::CallbackFn callback,
+    void*                                          userData,
+    const SmartHookOptions&                        opts) {
+    return SmartRouter::InstallICallInto<Signature>(*this, icallName, callback, userData, opts);
+}
+
+template <typename Signature>
+Status SmartHookHandle::Install(
+    void*                                          target,
+    typename CallbackTraits<Signature>::CallbackFn callback,
+    void*                                          userData,
+    const SmartHookOptions&                        opts) {
+    return SmartRouter::InstallInto<Signature>(*this, target, callback, userData, opts);
+}
 
 } // namespace Sx::Hook

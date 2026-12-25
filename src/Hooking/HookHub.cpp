@@ -46,16 +46,21 @@ struct SubscriberRecord {
 };
 
 struct TargetRecord {
-    uint64_t                             recordId      = 0u;
+    uint64_t                             recordId            = 0u;
     TargetKey                            key{};
-    const void*                          signatureTag  = nullptr;
-    size_t                               slotIndex     = 0u;
-    Detail::HubSlotRuntime*              slot          = nullptr;
+    const void*                          signatureTag        = nullptr;
+    size_t                               slotIndex           = 0u;
+    Detail::HubSlotRuntime*              slot                = nullptr;
     std::string                          nativeHookName;
-    Detail::CustomRemoveFn               customRemove  = nullptr;
-    void*                                customCtx     = nullptr;
-    bool                                 installing    = false;
-    bool                                 tearingDown   = false;
+    Detail::CustomRemoveFn               customRemove        = nullptr;
+    void*                                customCtx           = nullptr;
+    uint8_t                              ownerTag            = 0u;
+    EngineHint                           installedEngine     = EngineHint::Auto;
+    bool                                 needsTitanoxArm     = false;
+    Detail::OnDetachFn                   onTargetTeardown    = nullptr;
+    void*                                onTargetTeardownCtx = nullptr;
+    bool                                 installing          = false;
+    bool                                 tearingDown         = false;
     std::vector<SubscriberRecord>        subscribers;
     std::unique_ptr<Detail::ChainSnapshot> activeSnapshot;
     std::vector<std::unique_ptr<Detail::ChainSnapshot>> retiredSnapshots;
@@ -223,44 +228,57 @@ void TeardownTargetRecordUnlocked(const std::shared_ptr<TargetRecord>& rec) noex
         }
     }
 
-    auto& reg = GetRegistry();
-    std::lock_guard<std::mutex> lock(reg.mutex);
+    Detail::OnDetachFn targetTeardownFn  = nullptr;
+    void*              targetTeardownCtx = nullptr;
+    {
+        auto& reg = GetRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
 
-    reg.byRecordId.erase(rec->recordId);
-    auto itTarget = reg.byTarget.find(rec->key);
-    if (itTarget != reg.byTarget.end() && itTarget->second.get() == rec.get()) {
-        reg.byTarget.erase(itTarget);
+        targetTeardownFn        = rec->onTargetTeardown;
+        targetTeardownCtx       = rec->onTargetTeardownCtx;
+        rec->onTargetTeardown    = nullptr;
+        rec->onTargetTeardownCtx = nullptr;
+
+        reg.byRecordId.erase(rec->recordId);
+        auto itTarget = reg.byTarget.find(rec->key);
+        if (itTarget != reg.byTarget.end() && itTarget->second.get() == rec.get()) {
+            reg.byTarget.erase(itTarget);
+        }
+
+        auto& pool = reg.poolAlloc[rec->signatureTag];
+        const uint64_t bit = (rec->slotIndex < 64u) ? (uint64_t{1u} << rec->slotIndex) : 0u;
+
+        if (fullyIdle) {
+            slot.snapshot.store(nullptr, std::memory_order_release);
+            slot.target.store(nullptr, std::memory_order_release);
+            slot.targetRecordId.store(0u, std::memory_order_release);
+            slot.needsTitanoxArm.store(false, std::memory_order_release);
+            slot.pendingCleanup.store(false, std::memory_order_release);
+            if (slot.originalSlot) {
+                slot.originalSlot->store(nullptr, std::memory_order_release);
+            }
+            rec->activeSnapshot.reset();
+            rec->retiredSnapshots.clear();
+            pool.usedMask &= ~bit;
+        } else {
+            // Quarantine the slot & snapshots so no UAF can ever occur on a hung thread.
+            slot.pendingCleanup.store(false, std::memory_order_release);
+            pool.usedMask &= ~bit;
+            pool.quarantinedMask |= bit;
+            if (rec->activeSnapshot) {
+                pool.quarantinedSnapshots.push_back(std::move(rec->activeSnapshot));
+            }
+            for (auto& oldSnap : rec->retiredSnapshots) {
+                pool.quarantinedSnapshots.push_back(std::move(oldSnap));
+            }
+            rec->retiredSnapshots.clear();
+        }
+        reg.stateCv.notify_all();
     }
 
-    auto& pool = reg.poolAlloc[rec->signatureTag];
-    const uint64_t bit = (rec->slotIndex < 64u) ? (uint64_t{1u} << rec->slotIndex) : 0u;
-
-    if (fullyIdle) {
-        slot.snapshot.store(nullptr, std::memory_order_release);
-        slot.target.store(nullptr, std::memory_order_release);
-        slot.targetRecordId.store(0u, std::memory_order_release);
-        slot.needsTitanoxArm.store(false, std::memory_order_release);
-        slot.pendingCleanup.store(false, std::memory_order_release);
-        if (slot.originalSlot) {
-            slot.originalSlot->store(nullptr, std::memory_order_release);
-        }
-        rec->activeSnapshot.reset();
-        rec->retiredSnapshots.clear();
-        pool.usedMask &= ~bit;
-    } else {
-        // Quarantine the slot & snapshots so no UAF can ever occur on a hung thread.
-        slot.pendingCleanup.store(false, std::memory_order_release);
-        pool.usedMask &= ~bit;
-        pool.quarantinedMask |= bit;
-        if (rec->activeSnapshot) {
-            pool.quarantinedSnapshots.push_back(std::move(rec->activeSnapshot));
-        }
-        for (auto& oldSnap : rec->retiredSnapshots) {
-            pool.quarantinedSnapshots.push_back(std::move(oldSnap));
-        }
-        rec->retiredSnapshots.clear();
+    if (targetTeardownFn != nullptr) {
+        targetTeardownFn(targetTeardownCtx);
     }
-    reg.stateCv.notify_all();
 }
 
 void RemoveSubscribersLocked(HubRegistry&                                         reg,
@@ -377,11 +395,10 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
         std::unique_lock<std::mutex> lock(reg.mutex);
 
         if (!reg.shutdownReg) {
-            if (params.backing == HubBacking::Native) {
-                // Ensure Hook::Shutdown registers BEFORE HookHub::Shutdown so
-                // LIFO shutdown runs HookHub::Shutdown first.
-                (void)Hook::Init();
-            }
+            // Always initialize Hook BEFORE registering HookHub::Shutdown regardless
+            // of whether the first HookHub attachment is Native or Custom/VTable/ICall,
+            // so LIFO Sx::Shutdown() always tears down HookHub before Hook/Titanox.
+            (void)Hook::Init();
             Sx::RegisterShutdownHook(&HookHub::Shutdown);
             reg.shutdownReg = true;
         }
@@ -437,12 +454,31 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
                 existingRec->retiredSnapshots.clear();
             }
 
-            result.subscriptionId = subId;
-            result.status         = Status::Ok;
-            result.originalSlot   = existingRec->slot->originalSlot;
-            result.activeFlag     = sub.activeFlag;
-            result.target         = params.key;
-            result.reusedExisting = true;
+            if (params.earlyOriginalSlotOut != nullptr) {
+                params.earlyOriginalSlotOut->store(existingRec->slot->originalSlot.get(),
+                                                   std::memory_order_release);
+            }
+
+            bool adoptedTargetTeardown = false;
+            if (existingRec->onTargetTeardown == nullptr && params.onTargetTeardown != nullptr) {
+                existingRec->onTargetTeardown    = params.onTargetTeardown;
+                existingRec->onTargetTeardownCtx = params.onTargetTeardownCtx;
+                if (existingRec->ownerTag == 0u && params.ownerTag != 0u) {
+                    existingRec->ownerTag = params.ownerTag;
+                }
+                adoptedTargetTeardown = true;
+            }
+
+            result.subscriptionId        = subId;
+            result.status                = Status::Ok;
+            result.originalSlot          = existingRec->slot->originalSlot;
+            result.activeFlag            = sub.activeFlag;
+            result.target                = params.key;
+            result.reusedExisting        = true;
+            result.ownerTag              = existingRec->ownerTag;
+            result.installedEngine       = existingRec->installedEngine;
+            result.needsTitanoxArm       = existingRec->needsTitanoxArm;
+            result.adoptedTargetTeardown = adoptedTargetTeardown;
         } else {
             auto& pool = reg.poolAlloc[params.signatureTag];
             if (!AllocateSlotIndexLocked(pool, params.poolCapacity, slotIndex)) {
@@ -461,14 +497,19 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
             activeFlag = std::make_shared<std::atomic<bool>>(true);
 
             newRec = std::make_shared<TargetRecord>();
-            newRec->recordId     = recordId;
-            newRec->key          = tKey;
-            newRec->signatureTag = params.signatureTag;
-            newRec->slotIndex    = slotIndex;
-            newRec->slot         = &slot;
-            newRec->customRemove = params.customRemove;
-            newRec->customCtx    = params.customCtx;
-            newRec->installing   = true;
+            newRec->recordId            = recordId;
+            newRec->key                 = tKey;
+            newRec->signatureTag        = params.signatureTag;
+            newRec->slotIndex           = slotIndex;
+            newRec->slot                = &slot;
+            newRec->customRemove        = params.customRemove;
+            newRec->customCtx           = params.customCtx;
+            newRec->ownerTag            = params.ownerTag;
+            newRec->installedEngine     = params.installOpts.engine;
+            newRec->needsTitanoxArm     = params.needsTitanoxArm;
+            newRec->onTargetTeardown    = params.onTargetTeardown;
+            newRec->onTargetTeardownCtx = params.onTargetTeardownCtx;
+            newRec->installing          = true;
 
             SubscriberRecord sub{};
             sub.id          = subId;
@@ -490,6 +531,9 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
             slot.needsTitanoxArm.store(params.needsTitanoxArm, std::memory_order_release);
             slot.pendingCleanup.store(false, std::memory_order_release);
             slot.snapshot.store(snap.get(), std::memory_order_release);
+            if (params.earlyOriginalSlotOut != nullptr) {
+                params.earlyOriginalSlotOut->store(slot.originalSlot.get(), std::memory_order_release);
+            }
 
             newRec->activeSnapshot = std::move(snap);
             if (params.backing == HubBacking::Native) {
@@ -523,12 +567,23 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
             newRec->slot->quiescenceSlot,
             params.installOpts.engine);
     } else {
+        // Pre-publish known original target (if non-null) BEFORE customInstall
+        // swaps MethodInfo::methodPointer or the icall table so immediate
+        // concurrent hits never see a null originalSlot.
+        if (params.armTarget != nullptr) {
+            newRec->slot->originalSlot->store(params.armTarget, std::memory_order_release);
+        }
         void* customOrig = nullptr;
         if (params.customInstall == nullptr ||
             !params.customInstall(params.customCtx, stubDetour, &customOrig)) {
             installStatus = Status::BackendFailed;
         } else {
-            newRec->slot->originalSlot->store(customOrig, std::memory_order_release);
+            if (customOrig != nullptr) {
+                newRec->slot->originalSlot->store(customOrig, std::memory_order_release);
+                if (params.armTarget == nullptr) {
+                    newRec->slot->target.store(customOrig, std::memory_order_release);
+                }
+            }
             installStatus = Status::Ok;
         }
     }
@@ -536,7 +591,9 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
     if (installStatus != Status::Ok) {
         // Roll back slot and registry state cleanly on failure.
         std::lock_guard<std::mutex> lock(reg.mutex);
-        newRec->installing = false;
+        newRec->installing          = false;
+        newRec->onTargetTeardown    = nullptr;
+        newRec->onTargetTeardownCtx = nullptr;
         activeFlag->store(false, std::memory_order_release);
         reg.subToTarget.erase(subId);
         reg.byRecordId.erase(newRec->recordId);
@@ -552,6 +609,9 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
         slot.needsTitanoxArm.store(false, std::memory_order_release);
         slot.pendingCleanup.store(false, std::memory_order_release);
         slot.originalSlot->store(nullptr, std::memory_order_release);
+        if (params.earlyOriginalSlotOut != nullptr) {
+            params.earlyOriginalSlotOut->store(nullptr, std::memory_order_release);
+        }
 
         auto& pool = reg.poolAlloc[params.signatureTag];
         if (slotIndex < 64u) {
@@ -569,12 +629,16 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
     }
     reg.stateCv.notify_all();
 
-    result.subscriptionId = subId;
-    result.status         = Status::Ok;
-    result.originalSlot   = newRec->slot->originalSlot;
-    result.activeFlag     = std::move(activeFlag);
-    result.target         = params.key;
-    result.reusedExisting = false;
+    result.subscriptionId        = subId;
+    result.status                = Status::Ok;
+    result.originalSlot          = newRec->slot->originalSlot;
+    result.activeFlag            = std::move(activeFlag);
+    result.target                = params.key;
+    result.reusedExisting        = false;
+    result.ownerTag              = newRec->ownerTag;
+    result.installedEngine       = newRec->installedEngine;
+    result.needsTitanoxArm       = newRec->needsTitanoxArm;
+    result.adoptedTargetTeardown = (params.onTargetTeardown != nullptr);
     return result;
 }
 

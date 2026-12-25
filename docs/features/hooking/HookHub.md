@@ -64,11 +64,11 @@ auto once = Sx::Hook::HookHub::AttachOneShot<DamageSig>(
 | --- | --- |
 | `HookHub::Attach<Sig>(target, priority, cb, userData, opts)` | Subscribes a callback to `target` (lower `priority` runs first) and returns a `ChainHandle`. |
 | `HookHub::AttachOneShot<Sig>(target, priority, cb, userData, opts)` | Subscribes a callback that fires once and removes itself right after. |
-| `HookContext::Original(args...)` | Calls the underlying original function safely (auto-arms Titanox on Non-JB iOS). |
+| `HookContext::Original(args...)` | Calls the underlying original function safely using token-based `OriginalCallGuard` (Titanox) and `arm64e` PAC signing. |
 | `HookContext::SkipOriginal()` / `SkipOriginal(val)` | Prevents automatic original invocation at the end of the chain (and sets return value). |
 | `HookContext::SetReturnValue(val)` / `ReturnValue()` | Sets or reads the return value for non-`void` signatures. |
 | `HookContext::StopPropagation()` | Prevents remaining lower-priority subscribers from running on this call. |
-| `HookContext::UserData()` / `UserDataAs<T>()` / `Target()` | Reads per-subscriber `userData` or the hooked target address. |
+| `HookContext::UserData()` / `UserDataAs<T>()` / `Target()` | Reads per-subscriber `userData` or the hooked target address (populated for `VTable`, `ICall`, and `Native` hooks). |
 | `ChainHandle::Reset()` / `IsActive()` / `SharedExistingSlot()` | Detaches the subscription (also runs in `~ChainHandle()`) or checks slot reuse. |
 | `HookHub::ActiveTargetCount()` / `ActiveSubscriberCount()` / `SlotsSaved()` | Reports active targets, subscribers, and native slots saved by sharing. |
 | `HookHub::Shutdown()` | Detaches and unhooks every `HookHub`-managed target (called by `Sx::Shutdown()`). |
@@ -76,7 +76,8 @@ auto once = Sx::Hook::HookHub::AttachOneShot<DamageSig>(
 ## Good to Know
 
 - Subscribers #2 through #N on an already-hooked address spend **0 extra hardware or inline slots**; the target is unhooked automatically after quiescence when the last subscriber detaches.
-- Supports up to `kHookHubSlotsPerSignature` (`32`) distinct targets per unique C++ function signature with zero runtime code generation (100% W^X and arm64e PAC safe).
+- `HookContext::Target()` is populated across **`VTable`**, **`ICall`**, and **`Native`** hooks, and `HookContext::Original(...)` uses token-based `OriginalCallGuard` plus `SX_SIGN_PAC_FN` so nested same-target calls, C++ exceptions, and `arm64e` PAC pointers are handled safely.
+- Supports up to `kHookHubSlotsPerSignature` (`32`) distinct targets per unique C++ function signature with zero runtime code generation (100% W^X and `arm64e` PAC safe).
 - Keep the returned `ChainHandle` alive; destroying it immediately detaches your callback.
 
 ## See Also

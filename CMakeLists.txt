@@ -263,7 +263,7 @@ set(SX_HOOK_SOURCES
     src/Hooking/SmartRouter.cpp
 )
 set(SX_HOOK_LIBS "")
-set(SX_HOOK_PRIVATE_INCLUDES "")
+set(SX_HOOK_PUBLIC_INCLUDES "")
 
 if(SX_ENABLE_HOOKS)
     if(WIN32)
@@ -294,7 +294,7 @@ if(SX_ENABLE_HOOKS)
                 third_party/titanox/src/hook.c
                 third_party/titanox/src/mach_excServer.c
             )
-            list(APPEND SX_HOOK_PRIVATE_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/titanox/include")
+            list(APPEND SX_HOOK_PUBLIC_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/titanox/include")
         endif()
 
     elseif(ANDROID OR UNIX)
@@ -306,8 +306,8 @@ add_library(SxIL2CPP_Hooks STATIC ${SX_HOOK_SOURCES})
 add_library(SxIL2CPP::Hooks ALIAS SxIL2CPP_Hooks)
 _sx_apply_target_defaults(SxIL2CPP_Hooks)
 target_link_libraries(SxIL2CPP_Hooks PUBLIC SxIL2CPP_Core)
-if(SX_HOOK_PRIVATE_INCLUDES)
-    target_include_directories(SxIL2CPP_Hooks PRIVATE ${SX_HOOK_PRIVATE_INCLUDES})
+if(SX_HOOK_PUBLIC_INCLUDES)
+    target_include_directories(SxIL2CPP_Hooks PUBLIC ${SX_HOOK_PUBLIC_INCLUDES})
 endif()
 if(SX_HOOK_LIBS)
     target_link_libraries(SxIL2CPP_Hooks PUBLIC ${SX_HOOK_LIBS})
@@ -638,4 +638,35 @@ if(SX_BUILD_TESTS)
             ENVIRONMENT "SX_MOCK_PROFILE=${_profile}"
         )
     endforeach()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/TestTitanox.cpp")
+        add_executable(SxIL2CPP_v2_TitanoxTests tests/TestTitanox.cpp)
+        target_compile_features(SxIL2CPP_v2_TitanoxTests PRIVATE cxx_std_20)
+        set_target_properties(SxIL2CPP_v2_TitanoxTests PROPERTIES
+            CXX_STANDARD 20
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+        target_include_directories(SxIL2CPP_v2_TitanoxTests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/titanox/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/titanox/src"
+        )
+        if(MSVC)
+            target_compile_options(SxIL2CPP_v2_TitanoxTests PRIVATE /W4 /EHsc)
+            if(SX_WARNINGS_AS_ERRORS)
+                target_compile_options(SxIL2CPP_v2_TitanoxTests PRIVATE /WX)
+            endif()
+        else()
+            target_compile_options(SxIL2CPP_v2_TitanoxTests PRIVATE -Wall -Wextra)
+            if(SX_WARNINGS_AS_ERRORS)
+                target_compile_options(SxIL2CPP_v2_TitanoxTests PRIVATE -Werror)
+            endif()
+        endif()
+        if(UNIX AND NOT APPLE AND NOT ANDROID)
+            target_link_libraries(SxIL2CPP_v2_TitanoxTests PRIVATE pthread)
+        endif()
+        add_test(NAME SxIL2CPP_v2_TitanoxTests
+                 COMMAND SxIL2CPP_v2_TitanoxTests
+                 WORKING_DIRECTORY $<TARGET_FILE_DIR:SxIL2CPP_v2_TitanoxTests>)
+    endif()
 endif()

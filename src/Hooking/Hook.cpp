@@ -3,6 +3,7 @@
 #include "../../include/SxIL2CPP/Core/Log.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
@@ -26,7 +27,14 @@
                 #include "../../third_party/dobby/include/dobby.h"
             #endif
         #else
+            #if defined(__clang__)
+                #pragma clang diagnostic push
+                #pragma clang diagnostic ignored "-W#pragma-messages"
+            #endif
             #pragma message("SxIL2CPP [Hook]: Non-jailbroken iOS mode (SX_IOS_JAILBROKEN == 0) uses Titanox — HW engine has a 6-slot limit; use EngineHint::Page or VTableHook for extra hooks.")
+            #if defined(__clang__)
+                #pragma clang diagnostic pop
+            #endif
             #include "../../third_party/titanox/include/titanox_hook.h"
         #endif
     #endif
@@ -36,7 +44,21 @@ namespace Sx::Hook {
 
 namespace {
 
-constexpr std::string_view kLogTag = "Hook";
+[[maybe_unused]] constexpr std::string_view kLogTag = "Hook";
+
+struct PendingLog {
+    enum class Kind : uint8_t { None = 0, Warn = 1, Error = 2 };
+    Kind kind = Kind::None;
+    char text[256]{};
+
+    void Flush() const noexcept {
+        if (kind == Kind::Error) {
+            SX_LOG_ERROR(kLogTag, "%s", text);
+        } else if (kind == Kind::Warn) {
+            SX_LOG_WARN(kLogTag, "%s", text);
+        }
+    }
+};
 
 struct HookEntry {
     std::string               name;
@@ -76,13 +98,30 @@ MSHookFunctionFn ResolveSubstrate() noexcept {
 titanox_engine_t ToTitanoxEngine(EngineHint hint) noexcept {
     return (hint == EngineHint::Page) ? TITANOX_ENGINE_PAGE : TITANOX_ENGINE_HW;
 }
+
+Status MapTitanoxError(titanox_error_t err) noexcept {
+    switch (err) {
+        case TITANOX_OK:                 return Status::Ok;
+        case TITANOX_ERR_INVALID_ARG:    return Status::InvalidArgument;
+        case TITANOX_ERR_ALREADY_HOOKED: return Status::AlreadyHooked;
+        case TITANOX_ERR_HW_LIMIT:
+        case TITANOX_ERR_TABLE_FULL:     return Status::LimitReached;
+        case TITANOX_ERR_UNSUPPORTED:    return Status::Unsupported;
+        case TITANOX_ERR_SELF_PAGE:
+        case TITANOX_ERR_LLSC_PROLOGUE:
+        case TITANOX_ERR_BACKEND:
+        default:                         return Status::BackendFailed;
+    }
+}
 #endif
 
-Status InitLocked(HookState& state) {
+Status InitLocked(HookState& state, PendingLog& pendingLog) {
 #if !SX_ENABLE_HOOKS
     (void)state;
+    (void)pendingLog;
     return Status::Unsupported;
 #else
+    (void)pendingLog;
     if (state.initialized) {
         return Status::Ok;
     }
@@ -90,7 +129,9 @@ Status InitLocked(HookState& state) {
 #if SX_PLATFORM_WINDOWS
     const MH_STATUS mh = MH_Initialize();
     if (mh != MH_OK && mh != MH_ERROR_ALREADY_INITIALIZED) {
-        SX_LOG_ERROR(kLogTag, "MH_Initialize failed: %s", MH_StatusToString(mh));
+        pendingLog.kind = PendingLog::Kind::Error;
+        std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                      "MH_Initialize failed: %s", MH_StatusToString(mh));
         return Status::BackendFailed;
     }
 #endif
@@ -105,21 +146,25 @@ Status InitLocked(HookState& state) {
 #endif
 }
 
-Status BackendEnable(HookEntry& entry) {
-#if !SX_ENABLE_HOOKS
-    (void)entry;
-    return Status::Unsupported;
-#elif SX_PLATFORM_WINDOWS
+#if SX_ENABLE_HOOKS
+
+Status BackendEnable(HookEntry& entry, PendingLog& pendingLog) {
+    (void)pendingLog;
+#if SX_PLATFORM_WINDOWS
     const MH_STATUS mh = MH_EnableHook(entry.target);
     if (mh != MH_OK && mh != MH_ERROR_ENABLED) {
-        SX_LOG_ERROR(kLogTag, "MH_EnableHook(%p) failed: %s", entry.target, MH_StatusToString(mh));
+        pendingLog.kind = PendingLog::Kind::Error;
+        std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                      "MH_EnableHook(%p) failed: %s", entry.target, MH_StatusToString(mh));
         return Status::BackendFailed;
     }
     return Status::Ok;
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
     void* orig = nullptr;
     if (DobbyHook(entry.target, entry.detour, &orig) != 0) {
-        SX_LOG_ERROR(kLogTag, "DobbyHook(%p) failed on re-enable", entry.target);
+        pendingLog.kind = PendingLog::Kind::Error;
+        std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                      "DobbyHook(%p) failed on re-enable", entry.target);
         return Status::BackendFailed;
     }
     if (entry.originalSlot) {
@@ -129,23 +174,31 @@ Status BackendEnable(HookEntry& entry) {
 #elif SX_PLATFORM_IOS
     #if !SX_IOS_JAILBROKEN
         const titanox_engine_t engine = ToTitanoxEngine(entry.engine);
-        if (engine == TITANOX_ENGINE_HW &&
-            static_cast<size_t>(titanox::ActiveHwHookCount()) >= MaxHooks()) {
+        const size_t maxHw = MaxHooks();
+        if (engine == TITANOX_ENGINE_HW && maxHw > 0u &&
+            static_cast<size_t>(titanox_active_hw_hooks()) >= maxHw) {
             return Status::LimitReached;
         }
-        // Publish target as original BEFORE arming breakpoint/page hook.
+        // Save previous slot value in case re-enable fails, and publish PAC-signed
+        // target BEFORE arming the breakpoint/page hook.
+        void* const signedTarget = SX_SIGN_PAC_FN(entry.target);
+        void* prevOrig = nullptr;
         if (entry.originalSlot) {
-            entry.originalSlot->store(entry.target, std::memory_order_release);
+            prevOrig = entry.originalSlot->load(std::memory_order_acquire);
+            entry.originalSlot->store(signedTarget, std::memory_order_release);
         }
         void* orig = nullptr;
-        if (!titanox::InstallHook(entry.target, entry.detour, &orig, engine)) {
+        if (!titanox_hook_install(entry.target, entry.detour, &orig, engine)) {
+            const titanox_error_t txErr = titanox_last_error();
             if (entry.originalSlot) {
-                entry.originalSlot->store(nullptr, std::memory_order_release);
+                // Keep originalSlot intact for a still-tracked disabled hook.
+                entry.originalSlot->store(prevOrig != nullptr ? prevOrig : signedTarget,
+                                          std::memory_order_release);
             }
-            return Status::BackendFailed;
+            return MapTitanoxError(txErr);
         }
         if (entry.originalSlot && orig != nullptr) {
-            entry.originalSlot->store(orig, std::memory_order_release);
+            entry.originalSlot->store(SX_SIGN_PAC_FN(orig), std::memory_order_release);
         }
         return Status::Ok;
     #else
@@ -169,14 +222,14 @@ Status BackendEnable(HookEntry& entry) {
 #endif
 }
 
-Status BackendDisable(HookEntry& entry) {
-#if !SX_ENABLE_HOOKS
-    (void)entry;
-    return Status::Unsupported;
-#elif SX_PLATFORM_WINDOWS
+Status BackendDisable(HookEntry& entry, PendingLog& pendingLog) {
+    (void)pendingLog;
+#if SX_PLATFORM_WINDOWS
     const MH_STATUS mh = MH_DisableHook(entry.target);
     if (mh != MH_OK && mh != MH_ERROR_DISABLED) {
-        SX_LOG_ERROR(kLogTag, "MH_DisableHook(%p) failed: %s", entry.target, MH_StatusToString(mh));
+        pendingLog.kind = PendingLog::Kind::Error;
+        std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                      "MH_DisableHook(%p) failed: %s", entry.target, MH_StatusToString(mh));
         return Status::BackendFailed;
     }
     return Status::Ok;
@@ -192,14 +245,17 @@ Status BackendDisable(HookEntry& entry) {
     return Status::Ok;
 #elif SX_PLATFORM_IOS
     #if !SX_IOS_JAILBROKEN
-        if (!titanox::RemoveHook(entry.target)) {
-            return Status::BackendFailed;
+        if (!titanox_unhook(entry.target)) {
+            return MapTitanoxError(titanox_last_error());
         }
+        // Keep originalSlot alive while disabled or draining in Phase 2 quiescence.
         return Status::Ok;
     #else
         #if SX_IOS_USE_SUBSTRATE
         (void)entry;
-        SX_LOG_WARN(kLogTag, "Substrate/ElleKit does not support disabling hooks at runtime");
+        pendingLog.kind = PendingLog::Kind::Warn;
+        std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                      "Substrate/ElleKit does not support disabling hooks at runtime");
         return Status::Unsupported;
         #else
         if (DobbyDestroy(entry.target) != 0) {
@@ -217,43 +273,56 @@ Status BackendDisable(HookEntry& entry) {
 #endif
 }
 
-Status BackendRemove(HookEntry& entry) {
-#if !SX_ENABLE_HOOKS
-    (void)entry;
-    return Status::Unsupported;
-#elif SX_PLATFORM_WINDOWS
+Status BackendRemove(HookEntry& entry, PendingLog& pendingLog) {
+    (void)pendingLog;
+#if SX_PLATFORM_WINDOWS
     const MH_STATUS mh = MH_RemoveHook(entry.target);
+    if (mh != MH_OK && mh != MH_ERROR_NOT_CREATED) {
+        pendingLog.kind = PendingLog::Kind::Error;
+        std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                      "MH_RemoveHook(%p) failed: %s", entry.target, MH_StatusToString(mh));
+        return Status::BackendFailed;
+    }
     if (entry.originalSlot) {
         entry.originalSlot->store(nullptr, std::memory_order_release);
-    }
-    if (mh != MH_OK && mh != MH_ERROR_NOT_CREATED) {
-        SX_LOG_ERROR(kLogTag, "MH_RemoveHook(%p) failed: %s", entry.target, MH_StatusToString(mh));
-        return Status::BackendFailed;
     }
     return Status::Ok;
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
-    const int rc = entry.enabled ? DobbyDestroy(entry.target) : 0;
+    if (entry.enabled && DobbyDestroy(entry.target) != 0) {
+        return Status::BackendFailed;
+    }
+    entry.enabled = false;
     if (entry.originalSlot) {
         entry.originalSlot->store(nullptr, std::memory_order_release);
     }
-    return rc == 0 ? Status::Ok : Status::BackendFailed;
+    return Status::Ok;
 #elif SX_PLATFORM_IOS
     #if !SX_IOS_JAILBROKEN
-        const bool ok = !entry.enabled || titanox::RemoveHook(entry.target);
+        if (entry.enabled && !titanox_unhook(entry.target)) {
+            return MapTitanoxError(titanox_last_error());
+        }
+        entry.enabled = false;
         if (entry.originalSlot) {
             entry.originalSlot->store(nullptr, std::memory_order_release);
         }
-        return ok ? Status::Ok : Status::BackendFailed;
+        return Status::Ok;
     #else
         #if SX_IOS_USE_SUBSTRATE
-        SX_LOG_WARN(kLogTag, "Substrate/ElleKit does not support unhooking; untracking '%s'", entry.name.c_str());
+        pendingLog.kind = PendingLog::Kind::Warn;
+        std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                      "Substrate/ElleKit does not support unhooking; untracking '%s'", entry.name.c_str());
+        // Intentionally preserve entry.originalSlot: MSHookFunction cannot unhook
+        // target, so detours remain active and still need the trampoline pointer.
         return Status::Ok;
         #else
-        const int rc = entry.enabled ? DobbyDestroy(entry.target) : 0;
+        if (entry.enabled && DobbyDestroy(entry.target) != 0) {
+            return Status::BackendFailed;
+        }
+        entry.enabled = false;
         if (entry.originalSlot) {
             entry.originalSlot->store(nullptr, std::memory_order_release);
         }
-        return rc == 0 ? Status::Ok : Status::BackendFailed;
+        return Status::Ok;
         #endif
     #endif
 #else
@@ -261,6 +330,8 @@ Status BackendRemove(HookEntry& entry) {
     return Status::Unsupported;
 #endif
 }
+
+#endif // SX_ENABLE_HOOKS
 
 Status InstallImpl(std::string_view           name,
                    void*                      target,
@@ -283,133 +354,156 @@ Status InstallImpl(std::string_view           name,
         return Status::InvalidArgument;
     }
 
-    auto& state = GetState();
-    std::lock_guard<std::mutex> lock(state.mutex);
+    PendingLog pendingLog{};
+    Status     result = Status::Unsupported;
 
-    if (!state.initialized) {
-        const Status initStatus = InitLocked(state);
-        if (initStatus != Status::Ok) {
-            return initStatus;
+    {
+        auto& state = GetState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+
+        if (!state.initialized) {
+            const Status initStatus = InitLocked(state, pendingLog);
+            if (initStatus != Status::Ok) {
+                result = initStatus;
+                goto done;
+            }
         }
-    }
 
-    const std::string key(name);
-    if (state.hooks.find(key) != state.hooks.end()) {
-        return Status::AlreadyHooked;
-    }
-
-    for (const auto& [existingName, existingEntry] : state.hooks) {
-        if (existingEntry.target == target) {
-            return Status::AlreadyHooked;
+        const std::string key(name);
+        if (state.hooks.find(key) != state.hooks.end()) {
+            result = Status::AlreadyHooked;
+            goto done;
         }
-    }
 
-    Detail::OriginalSlot origSlot;
-    if (slotInOut && *slotInOut) {
-        origSlot = *slotInOut;
-        origSlot->store(nullptr, std::memory_order_release);
-    } else {
-        origSlot = std::make_shared<std::atomic<void*>>(nullptr);
-        if (slotInOut) {
-            *slotInOut = origSlot;
+        void* const strippedTarget = SX_STRIP_PAC(target);
+        for (const auto& [existingName, existingEntry] : state.hooks) {
+            if (SX_STRIP_PAC(existingEntry.target) == strippedTarget) {
+                result = Status::AlreadyHooked;
+                goto done;
+            }
         }
-    }
 
-    Detail::QuiescenceSlotPtr qSlot;
-    if (quiescenceInOut && *quiescenceInOut) {
-        qSlot = *quiescenceInOut;
-    } else {
-        qSlot = std::make_shared<QuiescenceSlot>();
-        if (quiescenceInOut) {
-            *quiescenceInOut = qSlot;
+        Detail::OriginalSlot origSlot;
+        if (slotInOut && *slotInOut) {
+            origSlot = *slotInOut;
+            origSlot->store(nullptr, std::memory_order_release);
+        } else {
+            origSlot = std::make_shared<std::atomic<void*>>(nullptr);
+            if (slotInOut) {
+                *slotInOut = origSlot;
+            }
         }
-    }
+
+        Detail::QuiescenceSlotPtr qSlot;
+        if (quiescenceInOut && *quiescenceInOut) {
+            qSlot = *quiescenceInOut;
+        } else {
+            qSlot = std::make_shared<QuiescenceSlot>();
+            if (quiescenceInOut) {
+                *quiescenceInOut = qSlot;
+            }
+        }
 
 #if SX_PLATFORM_WINDOWS
-    void* orig = nullptr;
-    const MH_STATUS createStatus = MH_CreateHook(target, detour, &orig);
-    if (createStatus == MH_ERROR_ALREADY_CREATED) {
-        return Status::AlreadyHooked;
-    }
-    if (createStatus != MH_OK) {
-        SX_LOG_ERROR(kLogTag, "MH_CreateHook(%p) failed: %s", target, MH_StatusToString(createStatus));
-        return Status::BackendFailed;
-    }
-
-    // Publish trampoline & state entry BEFORE enabling the hook so any thread
-    // entering the detour immediately after MH_EnableHook sees the valid original.
-    origSlot->store(orig, std::memory_order_release);
-    if (originalOut != nullptr) {
-        *originalOut = orig;
-    }
-
-    HookEntry entry;
-    entry.name           = key;
-    entry.target         = target;
-    entry.detour         = detour;
-    entry.originalSlot   = origSlot;
-    entry.quiescenceSlot = qSlot;
-    entry.engine         = engine;
-    entry.enabled        = true;
-
-    auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
-    (void)inserted;
-
-    const MH_STATUS enableStatus = MH_EnableHook(target);
-    if (enableStatus != MH_OK) {
-        SX_LOG_ERROR(kLogTag, "MH_EnableHook(%p) failed: %s", target, MH_StatusToString(enableStatus));
-        (void)MH_RemoveHook(target);
-        state.hooks.erase(it);
-        origSlot->store(nullptr, std::memory_order_release);
-        if (originalOut != nullptr) {
-            *originalOut = nullptr;
+        void* orig = nullptr;
+        const MH_STATUS createStatus = MH_CreateHook(target, detour, &orig);
+        if (createStatus == MH_ERROR_ALREADY_CREATED) {
+            result = Status::AlreadyHooked;
+            goto done;
         }
-        return Status::BackendFailed;
-    }
+        if (createStatus != MH_OK) {
+            pendingLog.kind = PendingLog::Kind::Error;
+            std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                          "MH_CreateHook(%p) failed: %s", target, MH_StatusToString(createStatus));
+            result = Status::BackendFailed;
+            goto done;
+        }
 
-    return Status::Ok;
+        // Publish trampoline & state entry BEFORE enabling the hook so any thread
+        // entering the detour immediately after MH_EnableHook sees the valid original.
+        origSlot->store(orig, std::memory_order_release);
+        if (originalOut != nullptr) {
+            *originalOut = orig;
+        }
+
+        HookEntry entry;
+        entry.name           = key;
+        entry.target         = target;
+        entry.detour         = detour;
+        entry.originalSlot   = origSlot;
+        entry.quiescenceSlot = qSlot;
+        entry.engine         = engine;
+        entry.enabled        = true;
+
+        auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
+        (void)inserted;
+
+        const MH_STATUS enableStatus = MH_EnableHook(target);
+        if (enableStatus != MH_OK) {
+            pendingLog.kind = PendingLog::Kind::Error;
+            std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                          "MH_EnableHook(%p) failed: %s", target, MH_StatusToString(enableStatus));
+            (void)MH_RemoveHook(target);
+            state.hooks.erase(it);
+            origSlot->store(nullptr, std::memory_order_release);
+            if (originalOut != nullptr) {
+                *originalOut = nullptr;
+            }
+            result = Status::BackendFailed;
+            goto done;
+        }
+
+        result = Status::Ok;
 
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
-    HookEntry entry;
-    entry.name           = key;
-    entry.target         = target;
-    entry.detour         = detour;
-    entry.originalSlot   = origSlot;
-    entry.quiescenceSlot = qSlot;
-    entry.engine         = engine;
-    entry.enabled        = true;
+        HookEntry entry;
+        entry.name           = key;
+        entry.target         = target;
+        entry.detour         = detour;
+        entry.originalSlot   = origSlot;
+        entry.quiescenceSlot = qSlot;
+        entry.engine         = engine;
+        entry.enabled        = true;
 
-    auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
-    (void)inserted;
+        auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
+        (void)inserted;
 
-    void* orig = nullptr;
-    if (DobbyHook(target, detour, &orig) != 0) {
-        SX_LOG_ERROR(kLogTag, "DobbyHook(%p) failed", target);
-        state.hooks.erase(it);
-        return Status::BackendFailed;
-    }
+        void* orig = nullptr;
+        if (DobbyHook(target, detour, &orig) != 0) {
+            pendingLog.kind = PendingLog::Kind::Error;
+            std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                          "DobbyHook(%p) failed", target);
+            state.hooks.erase(it);
+            result = Status::BackendFailed;
+            goto done;
+        }
 
-    origSlot->store(orig, std::memory_order_release);
-    if (originalOut != nullptr) {
-        *originalOut = orig;
-    }
-    return Status::Ok;
+        origSlot->store(orig, std::memory_order_release);
+        if (originalOut != nullptr) {
+            *originalOut = orig;
+        }
+        result = Status::Ok;
 
 #elif SX_PLATFORM_IOS
     #if !SX_IOS_JAILBROKEN
         const titanox_engine_t titanoxEngine = ToTitanoxEngine(engine);
-        if (titanoxEngine == TITANOX_ENGINE_HW &&
-            static_cast<size_t>(titanox::ActiveHwHookCount()) >= MaxHooks()) {
-            SX_LOG_WARN(kLogTag, "Titanox hardware breakpoint limit (%zu) reached (use EngineHint::Page or VTableHook)",
-                        MaxHooks());
-            return Status::LimitReached;
+        const size_t maxHw = MaxHooks();
+        if (titanoxEngine == TITANOX_ENGINE_HW && maxHw > 0u &&
+            static_cast<size_t>(titanox_active_hw_hooks()) >= maxHw) {
+            pendingLog.kind = PendingLog::Kind::Warn;
+            std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                          "Titanox hardware breakpoint limit (%zu) reached (use EngineHint::Page or VTableHook)",
+                          maxHw);
+            result = Status::LimitReached;
+            goto done;
         }
 
         // Titanox never rewrites instructions; original call targets `target` with
-        // single-step pass-through, so publish it BEFORE arming the hook.
-        origSlot->store(target, std::memory_order_release);
+        // single-step pass-through, so publish PAC-signed target BEFORE arming.
+        void* const signedTarget = SX_SIGN_PAC_FN(target);
+        origSlot->store(signedTarget, std::memory_order_release);
         if (originalOut != nullptr) {
-            *originalOut = target;
+            *originalOut = signedTarget;
         }
 
         HookEntry entry;
@@ -425,30 +519,38 @@ Status InstallImpl(std::string_view           name,
         (void)inserted;
 
         void* orig = nullptr;
-        if (!titanox::InstallHook(target, detour, &orig, titanoxEngine)) {
-            SX_LOG_ERROR(kLogTag, "titanox::InstallHook(%p) failed", target);
+        if (!titanox_hook_install(target, detour, &orig, titanoxEngine)) {
+            const titanox_error_t txErr = titanox_last_error();
+            pendingLog.kind = PendingLog::Kind::Error;
+            std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                          "titanox_hook_install(%p) failed (err=%d)", target, static_cast<int>(txErr));
             state.hooks.erase(it);
             origSlot->store(nullptr, std::memory_order_release);
             if (originalOut != nullptr) {
                 *originalOut = nullptr;
             }
-            return Status::BackendFailed;
+            result = MapTitanoxError(txErr);
+            goto done;
         }
 
-        if (orig != nullptr && orig != target) {
-            origSlot->store(orig, std::memory_order_release);
+        if (orig != nullptr) {
+            void* const signedOrig = SX_SIGN_PAC_FN(orig);
+            origSlot->store(signedOrig, std::memory_order_release);
             if (originalOut != nullptr) {
-                *originalOut = orig;
+                *originalOut = signedOrig;
             }
         }
-        return Status::Ok;
+        result = Status::Ok;
 
     #else
         #if SX_IOS_USE_SUBSTRATE
         auto msHook = ResolveSubstrate();
         if (msHook == nullptr) {
-            SX_LOG_ERROR(kLogTag, "MSHookFunction symbol not found (Substrate/ElleKit unavailable)");
-            return Status::BackendFailed;
+            pendingLog.kind = PendingLog::Kind::Error;
+            std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                          "MSHookFunction symbol not found (Substrate/ElleKit unavailable)");
+            result = Status::BackendFailed;
+            goto done;
         }
 
         HookEntry entry;
@@ -468,7 +570,7 @@ Status InstallImpl(std::string_view           name,
         if (originalOut != nullptr) {
             *originalOut = orig;
         }
-        return Status::Ok;
+        result = Status::Ok;
         #else
         HookEntry entry;
         entry.name           = key;
@@ -484,24 +586,32 @@ Status InstallImpl(std::string_view           name,
 
         void* orig = nullptr;
         if (DobbyHook(target, detour, &orig) != 0) {
-            SX_LOG_ERROR(kLogTag, "DobbyHook(%p) failed", target);
+            pendingLog.kind = PendingLog::Kind::Error;
+            std::snprintf(pendingLog.text, sizeof(pendingLog.text),
+                          "DobbyHook(%p) failed", target);
             state.hooks.erase(it);
-            return Status::BackendFailed;
+            result = Status::BackendFailed;
+            goto done;
         }
 
         origSlot->store(orig, std::memory_order_release);
         if (originalOut != nullptr) {
             *originalOut = orig;
         }
-        return Status::Ok;
+        result = Status::Ok;
         #endif
     #endif
 #else
-    (void)origSlot;
-    (void)qSlot;
-    (void)originalOut;
-    return Status::Unsupported;
+        (void)origSlot;
+        (void)qSlot;
+        (void)originalOut;
+        result = Status::Unsupported;
 #endif
+    }
+
+done:
+    pendingLog.Flush();
+    return result;
 #endif
 }
 
@@ -516,15 +626,16 @@ Status DrainAndRemoveAll(bool uninitializeBackend) {
     Status lastError = Status::Ok;
     std::vector<std::string> ownedKeys;
     std::vector<Detail::QuiescenceSlotPtr> waitSlots;
+    PendingLog phase1Log{};
 
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         waitSlots.reserve(state.hooks.size());
         ownedKeys.reserve(state.hooks.size());
 
-#if SX_PLATFORM_WINDOWS
-        // Phase 1 (Windows MinHook): disable hooks so no new calls enter detours
-        // while keeping trampolines valid for in-flight calls until quiescence.
+        // Phase 1 (all platforms): disable active hooks so no new callers enter
+        // detours while keeping entries tracked (and MinHook/Titanox originalSlot
+        // valid) until quiescence completes.
         for (auto& [key, entry] : state.hooks) {
             if (entry.quiescenceSlot) {
                 waitSlots.push_back(entry.quiescenceSlot);
@@ -532,33 +643,18 @@ Status DrainAndRemoveAll(bool uninitializeBackend) {
             if (!entry.removing) {
                 entry.removing = true;
                 if (entry.enabled) {
-                    const Status st = BackendDisable(entry);
-                    if (st != Status::Ok) {
+                    const Status st = BackendDisable(entry, phase1Log);
+                    if (st == Status::Ok) {
+                        entry.enabled = false;
+                    } else if (st != Status::Unsupported) {
                         lastError = st;
                     }
-                    entry.enabled = false;
                 }
                 ownedKeys.push_back(key);
             }
         }
-#else
-        for (auto it = state.hooks.begin(); it != state.hooks.end(); ) {
-            if (it->second.quiescenceSlot) {
-                waitSlots.push_back(it->second.quiescenceSlot);
-            }
-            if (!it->second.removing) {
-                it->second.removing = true;
-                const Status st = BackendRemove(it->second);
-                if (st != Status::Ok) {
-                    lastError = st;
-                }
-                it = state.hooks.erase(it);
-            } else {
-                ++it;
-            }
-        }
-#endif
     }
+    phase1Log.Flush();
 
     // Phase 2 (unlocked): wait for all in-flight detours across all hooks + global slot.
     std::vector<QuiescenceSlot*> rawSlots;
@@ -575,13 +671,14 @@ Status DrainAndRemoveAll(bool uninitializeBackend) {
                     timeoutMs, uninitializeBackend ? "Shutdown" : "RemoveAll");
     }
 
-    // Phase 3 (re-locked): finalize trampoline removal & optional backend uninit.
+    // Phase 3 (re-locked): finalize backend removal, clear original slots, and
+    // erase entries whose removal succeeded (plus optional backend shutdown).
+    PendingLog phase3Log{};
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-#if SX_PLATFORM_WINDOWS
         if (uninitializeBackend) {
             for (auto& [key, entry] : state.hooks) {
-                const Status st = BackendRemove(entry);
+                const Status st = BackendRemove(entry, phase3Log);
                 if (st != Status::Ok) {
                     lastError = st;
                 }
@@ -591,28 +688,27 @@ Status DrainAndRemoveAll(bool uninitializeBackend) {
             for (const std::string& key : ownedKeys) {
                 auto it = state.hooks.find(key);
                 if (it != state.hooks.end()) {
-                    const Status st = BackendRemove(it->second);
-                    if (st != Status::Ok) {
+                    const Status st = BackendRemove(it->second, phase3Log);
+                    if (st == Status::Ok) {
+                        state.hooks.erase(it);
+                    } else {
+                        it->second.removing = false;
                         lastError = st;
                     }
-                    state.hooks.erase(it);
                 }
             }
         }
-#else
-        (void)ownedKeys;
-        if (uninitializeBackend) {
-            state.hooks.clear();
-        }
-#endif
 
         if (uninitializeBackend && state.initialized) {
 #if SX_PLATFORM_WINDOWS
             (void)MH_Uninitialize();
+#elif SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+            titanox_shutdown();
 #endif
             state.initialized = false;
         }
     }
+    phase3Log.Flush();
 
     return lastError;
 #endif
@@ -622,10 +718,42 @@ Status DrainAndRemoveAll(bool uninitializeBackend) {
 
 namespace Detail {
 
-void ArmOriginalCall(void* target) noexcept {
+uint64_t ArmOriginalCallToken(void* target) noexcept {
 #if SX_ENABLE_HOOKS && SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
     if (target != nullptr) {
-        titanox::ArmOrig(target);
+        return titanox_orig_arm_token(target);
+    }
+#else
+    (void)target;
+#endif
+    return 0u;
+}
+
+void DisarmOriginalCallToken(uint64_t token) noexcept {
+#if SX_ENABLE_HOOKS && SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+    if (token != 0u) {
+        titanox_orig_disarm_token(token);
+    }
+#else
+    (void)token;
+#endif
+}
+
+bool ArmOriginalCall(void* target) noexcept {
+#if SX_ENABLE_HOOKS && SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+    if (target != nullptr) {
+        return titanox_orig_arm(target);
+    }
+#else
+    (void)target;
+#endif
+    return false;
+}
+
+void DisarmOriginalCall(void* target) noexcept {
+#if SX_ENABLE_HOOKS && SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
+    if (target != nullptr) {
+        titanox_orig_disarm(target);
     }
 #else
     (void)target;
@@ -690,8 +818,8 @@ size_t MaxHooks() noexcept {
 #if !SX_ENABLE_HOOKS
     return 0u;
 #elif SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
-    const int slots = titanox::MaxHooks();
-    return slots > 0 ? static_cast<size_t>(slots) : 6u;
+    const int slots = titanox_hw_slots();
+    return slots > 0 ? static_cast<size_t>(slots) : 0u;
 #else
     return (std::numeric_limits<size_t>::max)();
 #endif
@@ -722,16 +850,17 @@ Telemetry GetTelemetry() noexcept {
 #if !SX_ENABLE_HOOKS
     return t;
 #elif SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN
-    const int active   = titanox::ActiveHookCount();
-    const int activeHw = titanox::ActiveHwHookCount();
+    const int active   = titanox_active_hooks();
+    const int activeHw = titanox_active_hw_hooks();
     t.activeHooks      = active > 0 ? static_cast<size_t>(active) : 0u;
     t.activeHwHooks    = activeHw > 0 ? static_cast<size_t>(activeHw) : 0u;
     t.maxHwHooks       = MaxHooks();
 
-    const titanox_stats_t s = titanox::Stats();
+    const titanox_stats_t s = titanox_stats();
     t.exceptionsHandled     = s.exceptions_handled;
     t.strayBreakpoints      = s.stray_breakpoints;
     t.foreignBreakpoints    = s.foreign_breakpoints;
+    t.lastForeignPc         = s.last_foreign_pc;
     t.handlerBusyMs         = s.handler_busy_ms;
     return t;
 #else
@@ -743,9 +872,15 @@ Telemetry GetTelemetry() noexcept {
 }
 
 Status Init() {
-    auto& state = GetState();
-    std::lock_guard<std::mutex> lock(state.mutex);
-    return InitLocked(state);
+    PendingLog pendingLog{};
+    Status     st = Status::Unsupported;
+    {
+        auto& state = GetState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        st = InitLocked(state, pendingLog);
+    }
+    pendingLog.Flush();
+    return st;
 }
 
 void Shutdown() {
@@ -784,21 +919,26 @@ Status Enable(std::string_view name) {
         return Status::InvalidArgument;
     }
 
-    auto& state = GetState();
-    std::lock_guard<std::mutex> lock(state.mutex);
+    PendingLog pendingLog{};
+    Status     st = Status::NotFound;
+    {
+        auto& state = GetState();
+        std::lock_guard<std::mutex> lock(state.mutex);
 
-    auto it = state.hooks.find(std::string(name));
-    if (it == state.hooks.end() || it->second.removing) {
-        return Status::NotFound;
-    }
-    if (it->second.enabled) {
-        return Status::Ok;
-    }
+        auto it = state.hooks.find(std::string(name));
+        if (it == state.hooks.end() || it->second.removing) {
+            return Status::NotFound;
+        }
+        if (it->second.enabled) {
+            return Status::Ok;
+        }
 
-    const Status st = BackendEnable(it->second);
-    if (st == Status::Ok) {
-        it->second.enabled = true;
+        st = BackendEnable(it->second, pendingLog);
+        if (st == Status::Ok) {
+            it->second.enabled = true;
+        }
     }
+    pendingLog.Flush();
     return st;
 #endif
 }
@@ -812,21 +952,26 @@ Status Disable(std::string_view name) {
         return Status::InvalidArgument;
     }
 
-    auto& state = GetState();
-    std::lock_guard<std::mutex> lock(state.mutex);
+    PendingLog pendingLog{};
+    Status     st = Status::NotFound;
+    {
+        auto& state = GetState();
+        std::lock_guard<std::mutex> lock(state.mutex);
 
-    auto it = state.hooks.find(std::string(name));
-    if (it == state.hooks.end() || it->second.removing) {
-        return Status::NotFound;
-    }
-    if (!it->second.enabled) {
-        return Status::Ok;
-    }
+        auto it = state.hooks.find(std::string(name));
+        if (it == state.hooks.end() || it->second.removing) {
+            return Status::NotFound;
+        }
+        if (!it->second.enabled) {
+            return Status::Ok;
+        }
 
-    const Status st = BackendDisable(it->second);
-    if (st == Status::Ok) {
-        it->second.enabled = false;
+        st = BackendDisable(it->second, pendingLog);
+        if (st == Status::Ok) {
+            it->second.enabled = false;
+        }
     }
+    pendingLog.Flush();
     return st;
 #endif
 }
@@ -845,7 +990,8 @@ Status Remove(std::string_view name) {
     const uint32_t timeoutMs = g_quiescenceTimeoutMs.load(std::memory_order_relaxed);
 
     Detail::QuiescenceSlotPtr qSlot;
-    Status phase1Status = Status::Ok;
+    Status     phase1Status = Status::Ok;
+    PendingLog phase1Log{};
 
     {
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -857,38 +1003,45 @@ Status Remove(std::string_view name) {
         it->second.removing = true;
         qSlot = it->second.quiescenceSlot;
 
-#if SX_PLATFORM_WINDOWS
-        // Disable first so new callers bypass the detour while the MinHook
-        // trampoline remains valid for any in-flight detours draining below.
+        // Phase 1 (all platforms): disable the hook so no new callers enter the
+        // detour while keeping the entry tracked (and MinHook/Titanox originalSlot
+        // alive) until in-flight detours finish draining below.
         if (it->second.enabled) {
-            phase1Status = BackendDisable(it->second);
-            it->second.enabled = false;
+            const Status dis = BackendDisable(it->second, phase1Log);
+            if (dis == Status::Ok) {
+                it->second.enabled = false;
+            } else if (dis != Status::Unsupported) {
+                phase1Status = dis;
+            }
         }
-#else
-        phase1Status = BackendRemove(it->second);
-        state.hooks.erase(it);
-#endif
     }
+    phase1Log.Flush();
 
+    // Phase 2 (unlocked): wait for in-flight detours on this hook to quiesce.
     if (qSlot && !WaitForQuiescence(*qSlot, timeoutMs)) {
         SX_LOG_WARN(kLogTag, "Timed out (%u ms) waiting for hook '%s' to quiesce on Remove",
                     timeoutMs, key.c_str());
     }
 
-#if SX_PLATFORM_WINDOWS
+    // Phase 3 (re-locked): finalize backend removal and erase ONLY on success.
+    PendingLog phase3Log{};
+    Status     finalStatus = phase1Status;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         auto it = state.hooks.find(key);
-        if (it == state.hooks.end()) {
-            return phase1Status;
+        if (it != state.hooks.end()) {
+            const Status removeStatus = BackendRemove(it->second, phase3Log);
+            if (removeStatus == Status::Ok) {
+                state.hooks.erase(it);
+                finalStatus = Status::Ok;
+            } else {
+                it->second.removing = false;
+                finalStatus = removeStatus;
+            }
         }
-        const Status removeStatus = BackendRemove(it->second);
-        state.hooks.erase(it);
-        return removeStatus != Status::Ok ? removeStatus : phase1Status;
     }
-#else
-    return phase1Status;
-#endif
+    phase3Log.Flush();
+    return finalStatus;
 #endif
 }
 
@@ -913,7 +1066,9 @@ void* Original(std::string_view name) {
     auto& state = GetState();
     std::lock_guard<std::mutex> lock(state.mutex);
     auto it = state.hooks.find(std::string(name));
-    if (it == state.hooks.end() || it->second.removing || !it->second.originalSlot) {
+    // Intentionally keep returning originalSlot while `removing` is true during
+    // Phase 2 quiescence so in-flight detours can finish invoking the original.
+    if (it == state.hooks.end() || !it->second.originalSlot) {
         return nullptr;
     }
     return it->second.originalSlot->load(std::memory_order_acquire);

@@ -68,8 +68,8 @@ if (p.LastStatus() == PatchStatus::CodesignForbidden) {
 ## Good to Know
 
 - `Patch` is move-only RAII: destroying an active `Patch` restores the exact original bytes and memory protections automatically.
-- On non-jailbroken iOS, executable code pages cannot be made writable due to codesigning, so `Patch` detects `VM_PROT_EXECUTE` and returns `PatchStatus::CodesignForbidden` safely (writable data pages still work).
-- Aligned patches up to 8 bytes use atomic exchanges (`std::atomic_ref`) followed by a platform instruction-cache flush so other threads never see half-written instructions.
+- On non-jailbroken iOS, executable code pages cannot be made writable due to codesigning, so `Patch` checks both current and maximum page protections (`VM_PROT_EXECUTE` / non-writable `maxProt`) and returns `PatchStatus::CodesignForbidden` safely—even if a `TITANOX_ENGINE_PAGE` hook temporarily stripped execute (writable data pages still work).
+- Aligned patches up to 8 bytes use atomic exchanges (`std::atomic_ref` when available, with Clang/GCC `__atomic_*` fallback for Clang 14–18) followed by a platform instruction-cache flush so other threads never see half-written instructions.
 
 ## See Also
 

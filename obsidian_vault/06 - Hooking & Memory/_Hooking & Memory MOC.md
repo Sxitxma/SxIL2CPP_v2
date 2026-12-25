@@ -56,7 +56,7 @@ flowchart TD
     VT -- "No (Non-Virtual AOT)" --> PLAT{"Non-JB iOS (Titanox)?"}
 
     PLAT -- "Yes" --> FREQ{"opts.freq == Cold or OneShot?"}
-    FREQ -- "Yes" --> T_PAGE["Tier 3: Titanox NX Page-Fault Engine (0 HW slots, unlimited)"]
+    FREQ -- "Yes" --> T_PAGE["Tier 3: Titanox NX Page-Fault Engine (0 HW slots, up to 256 combined, cold pages)"]
     FREQ -- "No (Hot / Normal)" --> T_HW["Tier 4: Titanox ARM64 HW Breakpoint (consumes 1 of 6 BVR/BCR slots)"]
 
     PLAT -- "No (Win / Linux / Android / JB-iOS)" --> T_INLINE["Tier 5: Native Inline Hook (MinHook / Dobby / Substrate)"]
@@ -71,13 +71,13 @@ flowchart TD
 
 | Note | Header | Core Types & Responsibilities | Toggle / Target |
 | --- | --- | --- | --- |
-| [Hook & ScopedHook](Hook%20&%20ScopedHook.md) | `Hooking/Hook.hpp` | Low-level 4-platform hook registry (`Install`, `Enable`, `Disable`, `Remove`, `RemoveAll`, `GetTelemetry`), `ScopedHook<Ret(Args...)>`, `EngineHint`, `Backend`, `Status` | `SX_ENABLE_HOOKS` (`SxIL2CPP_Hooks`) |
+| [Hook & ScopedHook](Hook%20&%20ScopedHook.md) | `Hooking/Hook.hpp` | Low-level 4-platform hook registry (`Install`, `Enable`, `Disable`, `Remove`, `RemoveAll`, `GetTelemetry`), `CallOriginal<Fn>`, `OriginalCallGuard`, `HookTelemetry` (`lastForeignPc`), `ScopedHook<Ret(Args...)>`, `EngineHint`, `Backend`, `Status` | `SX_ENABLE_HOOKS` (`SxIL2CPP_Hooks`) |
 | [VTableHook](VTableHook.md) | `Hooking/VTableHook.hpp` | Zero-`.text`-patch `MethodInfo::methodPointer` + Unity 2021.2+ `virtualMethodPointer` + `Il2CppClass::vtable` + automatic subclass propagation | Always On (`SxIL2CPP_Core`) |
 | [Quiescence](Quiescence.md) | `Hooking/Quiescence.hpp` | 16x64B cache-line-striped lock-free active-detour tracker (`QuiescenceSlot`, `QuiescenceGuard`, `WaitForQuiescence`, `WaitForQuiescenceBatch`) for crash-free unhooking & DLL unload | `SxIL2CPP_Hooks` |
 | [HookHub](HookHub.md) | `Hooking/HookHub.hpp` | Zero-JIT 32-slot-per-signature compile-time stub pool, lock-free RCU priority hook chains (`HookContext<Sig>`, `ChainHandle`, `Attach`, `AttachOneShot`), 0-extra-slot target sharing | `SX_ENABLE_HOOKS` (`SxIL2CPP_Hooks`) |
 | [SmartRouter & ICallHook](SmartRouter%20&%20ICallHook.md) | `Hooking/SmartRouter.hpp` | Zero-slot-first routing engine (`SmartRouter`, `SmartHookHandle`, `SmartHookOptions`, `HookTier`, `HookFreq`, `TierBudget`), `ICallHook`, ABI-aware `CallMethodOriginal<Ret>` | `SX_ENABLE_HOOKS` (`SxIL2CPP_Hooks`) |
 | [Memory Patch](Memory%20Patch.md) | `Memory/Patch.hpp` | Move-only RAII atomic byte/code patcher (`Patch::Create`, `Nop`, `ReturnVoid`, `ReturnBool`, `ReturnInt`) across x64/x86/ARM64/ARM32 with exact original-perm restoration & Non-JB iOS codesign guard | Always On (`SxIL2CPP_Core`) |
-| [Titanox Non-JB iOS](Titanox%20Non-JB%20iOS.md) | `third_party/titanox/include/titanox_hook.h` | Vendored, audited ARM64 Mach exception hooking backend (`TITANOX_ENGINE_HW` + `TITANOX_ENGINE_PAGE`, `titanox::OrigFn`, 12 critical bugfixes + zero-syscall hot path) | `SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN` |
+| [Titanox Non-JB iOS](Titanox%20Non-JB%20iOS.md) | `third_party/titanox/include/titanox_hook.h` | Vendored, audited ARM64 Mach exception hooking backend (`TITANOX_ENGINE_HW` + `TITANOX_ENGINE_PAGE`, `TITANOX_MAX_HOOKS = 256`, `titanox::OrigFn`, `OrigGuard`, `Shutdown`, `LastError`, saved port chaining, watchpoint preservation, 35+ audit fixes) | `SX_PLATFORM_IOS && !SX_IOS_JAILBROKEN` |
 
 ---
 
@@ -88,8 +88,8 @@ flowchart TD
 | Hooking any managed IL2CPP method (`Sx::Method` / `MethodInfo*`) | [`SmartRouter::HookMethod<Sig>`](SmartRouter%20&%20ICallHook.md) | Automatically picks 0-slot `ICall` / `VTable` / `PageFault` before touching HW/inline slots, shares slots via `HookHub`, and handles Unity ABI + Titanox arming automatically. |
 | Multiple independent features hooking the same native/managed function | [`HookHub::Attach<Sig>`](HookHub.md) (or `SmartRouter::HookMethod<Sig>`) | Priority-ordered RCU chain spending **0 extra hardware/inline slots** for subscribers #2..#N, with `SkipOriginal` / `StopPropagation` and auto-detaching `AttachOneShot`. |
 | Hooking a Unity frame loop or virtual method without `SX_ENABLE_HOOKS` | [Sx::Hook::VTableHook](VTableHook.md) | Zero `.text` patches, zero dependencies, automatic subclass propagation, works in `SxIL2CPP_Core`. |
-| Simple single-owner native C/C++ function hook (e.g., DX11 `Present`, engine C++ export) | [`ScopedHook<Ret(Args...)>`](Hook%20&%20ScopedHook.md) | Type-safe RAII wrapper with `Original(args...)`, shared atomic trampoline slot, `QuiescenceGuard`, and automatic Titanox `ArmOriginalCall`. |
-| Patching a constant, NOPing an anti-cheat check, or forcing `return true`/`false`/`int` | [Sx::Memory::Patch](Memory%20Patch.md) | Atomic `<= 8B` `std::atomic_ref` writes + exact OS protection restore + cross-arch opcode generation (note: returns `CodesignForbidden` on jailed iOS `.text` pages—use `SmartRouter` instead). |
+| Simple single-owner native C/C++ function hook (e.g., DX11 `Present`, engine C++ export) | [`ScopedHook<Ret(Args...)>`](Hook%20&%20ScopedHook.md) | Type-safe RAII wrapper with `Original(args...)`, shared atomic trampoline slot, `QuiescenceGuard`, and automatic Titanox `OriginalCallGuard`. |
+| Patching a constant, NOPing an anti-cheat check, or forcing `return true`/`false`/`int` | [Sx::Memory::Patch](Memory%20Patch.md) | Atomic `<= 8B` writes (`std::atomic_ref` / `__atomic_*` fallback) + exact OS protection restore + cross-arch opcode generation (note: returns `CodesignForbidden` on jailed iOS `.text` pages—use `SmartRouter` instead). |
 
 ---
 

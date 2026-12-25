@@ -11,6 +11,9 @@ tags:
 aliases:
   - Sx::Hook
   - ScopedHook
+  - OriginalCallGuard
+  - CallOriginal
+  - HookTelemetry
   - EngineHint
   - Hook::Backend
   - Hook::Status
@@ -33,16 +36,17 @@ platforms:
 > **Plain-English Overview**
 > `include/SxIL2CPP/Hooking/Hook.hpp` is the foundational native hooking facade of SxIL2CPP_v2. It abstracts four platform-native backends (**MinHook**, **Dobby**, **Titanox**, and **ElleKit/Substrate**) behind one uniform, thread-safe registry (`Install`, `Enable`, `Disable`, `Remove`, `RemoveAll`, `GetTelemetry`), integrated with [Quiescence](Quiescence.md) for crash-free unhooking and DLL unloading.
 >
-> For C++ callers, `ScopedHook<Ret(Args...)>` provides a move-only, type-safe RAII wrapper backed by a shared atomic trampoline pointer (`OriginalSlot`) and a per-hook `QuiescenceSlot`—ensuring `Original(args...)` never dereferences a freed trampoline across `Disable()` → `Enable()` cycles and automatically arms Titanox single-stepping right before the indirect call on Non-JB iOS.
+> For C++ callers, `ScopedHook<Ret(Args...)>` provides a move-only, type-safe RAII wrapper backed by a shared atomic trampoline pointer (`OriginalSlot`) and a per-hook `QuiescenceSlot`—ensuring `Original(args...)` never dereferences a freed trampoline across `Disable()` → `Enable()` cycles and automatically arms Titanox single-stepping via token-based `OriginalCallGuard` (with `SX_SIGN_PAC_FN` on `arm64e`) right before the indirect call on Non-JB iOS. Raw `Install()` callers can invoke originals safely across all platforms via `Sx::Hook::CallOriginal<Fn>(target, origFn, args...)` or `Sx::Hook::OriginalCallGuard`.
 
 > [!NOTE]
 > **4-Platform & Unity 2018–6000+ Compatibility**
-> - **Windows (`Backend::MinHook`):** Uses vendored MinHook (`MH_CreateHook` / `MH_EnableHook` / `MH_DisableHook` / `MH_RemoveHook`). On `Remove()`, `RemoveAll()`, and `Shutdown()`, executes a safe **3-phase drain**: disable hook first (so new callers stop entering the detour while the trampoline stays alive) → `WaitForQuiescence` unlocked → remove trampoline & `MH_Uninitialize`.
-> - **Linux & Android Non-Root / BlueStacks (`Backend::Dobby`):** Uses Dobby (`DobbyHook` / `DobbyDestroy`) across ARM64, ARM32, x86, and x86_64—works seamlessly in non-root Android apps and BlueStacks emulators with zero root required. On `Disable()`, clears the shared atomic `originalSlot` immediately so no `ScopedHook` can dereference a freed Dobby trampoline.
-> - **iOS Non-Jailbroken (`SX_IOS_JAILBROKEN == 0`, `Backend::Titanox`):** Uses [Titanox](Titanox%20Non-JB%20iOS.md) with `EngineHint::Hardware` (strict 6-slot ARM64 BVR/BCR comparator limit; returns `Status::LimitReached` if full) or `EngineHint::Page` (NX page-fault engine, 0 HW slots). `ScopedHook::Original(args...)` evaluates all call arguments *before* calling `Detail::ArmOriginalCall(target_)`, preserving ARM64 ABI registers and avoiding nested-argument arm clobbering.
+> - **All-Platform 2-Phase Quiescence Teardown:** `Remove()`, `RemoveAll()`, and `Shutdown()` execute a safe 2-phase drain across **every** backend (Windows MinHook, Linux/Android/JB-iOS Dobby, and Non-JB iOS Titanox): `BackendDisable` first (keeping `originalSlot` and `Hook::Original(name)` valid during in-flight detours) → `WaitForQuiescence` unlocked → `BackendRemove` + erase (only on backend success). All `SX_LOG_*` diagnostics are buffered (`PendingLog`) and emitted strictly **outside** `state.mutex` so custom log sinks querying `ListHooks()`/`ActiveHookCount()` can never self-deadlock.
+> - **Windows (`Backend::MinHook`):** Uses vendored MinHook (`MH_CreateHook` / `MH_EnableHook` / `MH_DisableHook` / `MH_RemoveHook` / `MH_Uninitialize`).
+> - **Linux & Android Non-Root / BlueStacks (`Backend::Dobby`):** Uses Dobby (`DobbyHook` / `DobbyDestroy`) across ARM64, ARM32, x86, and x86_64—works seamlessly in non-root Android apps and BlueStacks emulators with zero root required. On `Disable()`, clears `originalSlot` cleanly once drained so no `ScopedHook` dereferences a freed Dobby trampoline.
+> - **iOS Non-Jailbroken (`SX_IOS_JAILBROKEN == 0`, `Backend::Titanox`):** Uses [Titanox](Titanox%20Non-JB%20iOS.md) with `EngineHint::Hardware` (strict ~6-slot ARM64 BVR/BCR comparator limit) or `EngineHint::Page` (NX page-fault engine, 0 HW slots, up to `TITANOX_MAX_HOOKS = 256` combined hooks). Maps `titanox_last_error()` accurately (`TITANOX_ERR_HW_LIMIT` / `TITANOX_ERR_TABLE_FULL` -> `Status::LimitReached`, `UNSUPPORTED` -> `Unsupported`, `ALREADY_HOOKED` -> `AlreadyHooked`, `INVALID_ARG` -> `InvalidArgument`), wires `titanox_shutdown()` inside `Hook::Shutdown()`, strips PAC (`SX_STRIP_PAC`) on duplicate-target checks (including disabled/removing entries), returns `0` from `MaxHooks()` when `titanox_hw_slots() <= 0`, and populates `Telemetry::lastForeignPc`. `ScopedHook::Original`, `CallOriginal<Fn>`, and `OriginalCallGuard` use token-based `titanox_orig_arm_token` / `titanox_orig_disarm_token` + `SX_SIGN_PAC_FN`.
 > - **iOS Jailbroken (`SX_IOS_JAILBROKEN == 1`):** Uses **Dobby** (`Backend::Dobby`) by default, or dynamically resolves `MSHookFunction` via `dlsym(RTLD_DEFAULT, ...)` for **ElleKit / Cydia Substrate** (`Backend::Substrate`) when `SX_IOS_USE_SUBSTRATE == 1` (note: Substrate/ElleKit cannot disable or unhook at runtime, so `Disable()` returns `Status::Unsupported`).
 > - **Unity 2018 – Unity 6 (6000+):** Pure native address hooking—independent of Unity version (for IL2CPP `MethodInfo*` ABI bridging, prefer [SmartRouter](SmartRouter%20&%20ICallHook.md)).
-> - **Compile-Time Toggle:** Controlled by `SX_ENABLE_HOOKS` (default `1`). When `0`, `ActiveBackend()` returns `Backend::None`, `MaxHooks()` returns `0`, and mutating calls return `Status::Unsupported`.
+> - **Compile-Time Toggle & `-Werror` Hygiene:** Controlled by `SX_ENABLE_HOOKS` (default `1`). When `0`, `ActiveBackend()` returns `Backend::None`, `MaxHooks()` returns `0`, mutating calls return `Status::Unsupported`, and backend helpers are `#if SX_ENABLE_HOOKS`-guarded for zero `-Wunused-function` warnings under `-Wall -Werror` (and `#pragma message` is guarded under `-W#pragma-messages` on Clang).
 
 ---
 
@@ -94,8 +98,11 @@ struct Telemetry {
     uint64_t exceptionsHandled  = 0;
     uint64_t strayBreakpoints   = 0;
     uint64_t foreignBreakpoints = 0;
+    uint64_t lastForeignPc      = 0;
     uint64_t handlerBusyMs      = 0;
 };
+
+using HookTelemetry = Telemetry;
 ```
 
 ### Registry, Inspection & Quiescence Functions (`namespace Sx::Hook`)
@@ -103,15 +110,17 @@ struct Telemetry {
 | Signature | Description |
 | --- | --- |
 | `Backend ActiveBackend() noexcept` | Returns active compile-time/runtime backend (`MinHook`, `Dobby`, `Titanox`, `Substrate`, or `None`). |
-| `size_t MaxHooks() noexcept` | Returns hardware comparator limit on Non-JB iOS (typically `6`, queried via `titanox::MaxHooks()`), `0` if hooks disabled, or `SIZE_MAX` on unlimited inline backends. |
+| `size_t MaxHooks() noexcept` | Returns hardware comparator limit on Non-JB iOS (`titanox::MaxHooks()`, typically `6`; returns `0` if `titanox_hw_slots() <= 0`), `0` if hooks disabled, or `SIZE_MAX` on unlimited inline backends. |
 | `size_t ActiveHookCount() noexcept` | Count of currently enabled, non-removing hooks tracked in the registry. |
-| `Telemetry GetTelemetry() noexcept` | Returns active hook counts plus live Titanox Mach exception diagnostics on Non-JB iOS (`exceptionsHandled`, `strayBreakpoints`, `foreignBreakpoints`, `handlerBusyMs`). |
+| `Telemetry GetTelemetry() noexcept` | Returns `Telemetry` (`HookTelemetry` alias) with active hook counts plus live Titanox Mach exception diagnostics on Non-JB iOS (`exceptionsHandled`, `strayBreakpoints`, `foreignBreakpoints`, `lastForeignPc`, `handlerBusyMs`). |
 | `Status Init()` | Initializes the hooking backend (e.g., `MH_Initialize`) and registers `Sx::Hook::Shutdown` with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md). Also called automatically on first `Install()`. |
-| `void Shutdown()` | Drains quiescence across all per-hook slots + `GlobalQuiescenceSlot()`, removes all hooks, and uninitializes the backend. |
-| `Status Install(std::string_view name, void* target, void* detour, void** originalOut = nullptr, EngineHint engine = EngineHint::Auto)` | Installs and enables a named hook on `target`. Rejects duplicate names OR duplicate target addresses with `Status::AlreadyHooked`. |
+| `void Shutdown()` | Drains quiescence across all per-hook slots + `GlobalQuiescenceSlot()`, removes all hooks, and uninitializes the backend (calls `titanox::Shutdown()` on Non-JB iOS). |
+| `Status Install(std::string_view name, void* target, void* detour, void** originalOut = nullptr, EngineHint engine = EngineHint::Auto)` | Installs and enables a named hook on `target`. Rejects duplicate names OR PAC-stripped duplicate target addresses (even while disabled) with `Status::AlreadyHooked`. |
 | `Status Install(std::string_view name, void* target, void* detour, EngineHint engine)` | Convenience overload when `originalOut` is not needed. |
 | `Status Install(std::string_view name, void* target, void* detour, const InstallOptions& options, void** originalOut = nullptr)` | Options-struct overload. |
-| `Status Enable(std::string_view name)` | Re-enables a previously disabled hook (on Dobby/Titanox, reinstalls and atomically updates `originalSlot`). |
+| `class OriginalCallGuard` | Move-only token-based RAII guard (`OriginalCallGuard(target)`, `IsArmed()`) arming `Detail::ArmOriginalCallToken` and disarming ONLY its exact token in destructor (zero-overhead no-op on non-Titanox backends). |
+| `template <typename Fn, typename... Args> auto CallOriginal(void* target, void* origFn, Args&&... args)` | Portable safe original invoker accepting `Ret(*)(Args...)` or `Ret(Args...)`. Evaluates args first, null-safe (even for non-default-constructible `Ret`), PAC-signs via `SX_SIGN_PAC_FN`, and guards with `OriginalCallGuard` on Titanox. |
+| `Status Enable(std::string_view name)` | Re-enables a previously disabled hook (preserves `originalSlot` if `BackendEnable` fails). |
 | `Status Disable(std::string_view name)` | Disables an active hook while keeping its registry entry (`Status::Unsupported` on Substrate). |
 | `Status Remove(std::string_view name)` | Unhooks `name` and waits for its `QuiescenceSlot` to drain within `GetQuiescenceTimeoutMs()`. |
 | `Status RemoveAll()` | Drains quiescence and removes every tracked hook (without uninitializing the backend). |
@@ -139,7 +148,7 @@ Move-only RAII typed hook wrapper.
 | `ScopedHook(ScopedHook&&)` / `operator=(ScopedHook&&)` | Move-only ownership transfer. |
 | `Status InstallHook(std::string_view name, void* target, void* detour, EngineHint engine = EngineHint::Auto)` | Resets any prior hook, allocates shared `OriginalSlot` + `QuiescenceSlot`, and installs via `Detail::InstallWithSlot`. |
 | `void Reset()` | Removes the hook if active and clears state. |
-| `Ret Original(Args... args) const` | Loads the atomic original pointer (with `ResolveOriginalSlow` fallback during the Dobby install race window), calls `Detail::ArmOriginalCall(target_)` on Non-JB iOS, and invokes the original function. |
+| `Ret Original(Args... args) const` | Loads the atomic original pointer (with `ResolveOriginalSlow` and Titanox `target_` fallback, null-safe including non-default-constructible `Ret`), PAC-signs via `SX_SIGN_PAC_FN`, arms `OriginalCallGuard` on Non-JB iOS, and invokes the original function. |
 | `bool IsActive() const noexcept` / `explicit operator bool() const noexcept` | Returns whether the hook installed successfully and is active. |
 | `Status GetStatus() const noexcept` | Returns last `InstallHook` status. |
 | `std::string_view Name() const noexcept` / `void* Target() const noexcept` | Hook metadata. |
@@ -181,13 +190,14 @@ bool InstallDamageHook(void* targetAddr) {
 
 ```cpp
 void LogHookDiagnostics() {
-    auto tel = Sx::Hook::GetTelemetry();
-    SX_LOG_INFO("Hooks", "Backend=%u Active=%zu HW=%zu/%zu Exc=%llu Stray=%llu Foreign=%llu BusyMs=%llu",
+    Sx::Hook::HookTelemetry tel = Sx::Hook::GetTelemetry();
+    SX_LOG_INFO("Hooks", "Backend=%u Active=%zu HW=%zu/%zu Exc=%llu Stray=%llu Foreign=%llu LastForeignPc=0x%llx BusyMs=%llu",
                 static_cast<unsigned>(Sx::Hook::ActiveBackend()),
                 tel.activeHooks, tel.activeHwHooks, tel.maxHwHooks,
                 static_cast<unsigned long long>(tel.exceptionsHandled),
                 static_cast<unsigned long long>(tel.strayBreakpoints),
                 static_cast<unsigned long long>(tel.foreignBreakpoints),
+                static_cast<unsigned long long>(tel.lastForeignPc),
                 static_cast<unsigned long long>(tel.handlerBusyMs));
 }
 ```
@@ -197,8 +207,8 @@ void LogHookDiagnostics() {
 ## Pitfalls & Best Practices
 
 > [!WARNING]
-> **Never Call `OriginalFn()` Directly on Non-JB iOS!**
-> On Non-JB iOS (Titanox), `OriginalFn()` points directly to `target` without a trampoline. Calling `g_hook.OriginalFn()(args...)` bypasses `Detail::ArmOriginalCall(target_)` and causes **infinite recursion** back into your detour! Always call `g_hook.Original(args...)` instead.
+> **Never Call Raw `*origOut`, `Hook::Original()`, or `ScopedHook::OriginalFn()` Directly on Non-JB iOS!**
+> On Non-JB iOS (Titanox), raw original pointers point directly to `target` without a trampoline. Invoking `origFn(args...)`, `Hook::Original(name)`, or `g_hook.OriginalFn()(args...)` directly without `OriginalCallGuard` causes **infinite breakpoint/page-fault recursion** back into your detour! Always use `g_hook.Original(args...)`, `Sx::Hook::CallOriginal<Fn>(target, origFn, args...)`, or wrap manual calls in `Sx::Hook::OriginalCallGuard guard(target)`.
 
 > [!CAUTION]
 > **Always Place `auto q = g_hook.EnterQuiescence();` at the Top of Manual `ScopedHook` Detours**
