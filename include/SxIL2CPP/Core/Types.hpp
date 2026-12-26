@@ -2,7 +2,6 @@
 
 #include "../Platform/Platform.hpp"
 
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>

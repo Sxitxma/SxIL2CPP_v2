@@ -95,6 +95,11 @@ namespace Sx::Dumper
 				}
 			}
 
+			if (!CanReadScalarLiteralKind(kind)) {
+				w.Lit("null");
+				return;
+			}
+
 			const uint64_t raw = ReadLiteral(api, field);
 			switch (kind) {
 			case Kind::Boolean:
@@ -716,7 +721,7 @@ namespace Sx::Dumper
 							return true;
 					}
 
-					try {
+					SXD_TRY {
 						CollectClassData(sc, klass, classId, number, imageName);
 						if (options.FieldPatterns || options.MethodPatterns) {
 							BuildAndLintPatterns(sc, options.FieldPatterns, options.MethodPatterns,
@@ -727,7 +732,7 @@ namespace Sx::Dumper
 						result.PatternCollisions += sc.classPatternCollisions;
 						++classId;
 						++result.Classes;
-					} catch (...) {
+					} SXD_CATCH_ALL {
 						++result.Skipped;
 					}
 					return !w.Failed();

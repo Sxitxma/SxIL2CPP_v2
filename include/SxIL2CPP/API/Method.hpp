@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -27,7 +28,122 @@ namespace Detail {
                                              void* instance,
                                              void** params,
                                              Il2CppException** exc) noexcept;
-[[nodiscard]] void* ObjectUnboxRaw(Il2CppObject* obj) noexcept;
+[[nodiscard]] bool          RuntimeInvokeRawChecked(const MethodInfo* method,
+                                                    void* instance,
+                                                    void** params,
+                                                    Il2CppObject*& outRet,
+                                                    Il2CppException*& outExc) noexcept;
+[[nodiscard]] void*         ObjectUnboxRaw(Il2CppObject* obj) noexcept;
+[[nodiscard]] bool          ValidateRuntimeReturnUnboxSize(Il2CppObject* retObj,
+                                                           size_t expectedSize) noexcept;
+[[nodiscard]] bool          MethodParamByRefInfoRaw(const MethodInfo* method,
+                                                    uint32_t index,
+                                                    bool& outIsPointerOrIntPtr) noexcept;
+
+// Stages ByRef (out/ref/in) parameters safely for il2cpp_runtime_invoke while passing
+// normal by-value lvalue ManagedHandles as Il2CppObject* (and never dangling across tuple moves).
+template <typename Arg, size_t N>
+struct RuntimeInvokeArgStage {
+    using Decayed = std::decay_t<Arg>;
+    using Clean   = std::remove_cvref_t<Arg>;
+
+    static constexpr bool kIsMutableLvalue =
+        std::is_lvalue_reference_v<Arg> && !std::is_const_v<std::remove_reference_t<Arg>>;
+    static constexpr bool kIsHandle        = ManagedHandle<Clean>;
+    static constexpr bool kIsMutableHandle = kIsMutableLvalue && kIsHandle;
+    static constexpr bool kIsMutableStdStr =
+        kIsMutableLvalue && std::is_same_v<Clean, std::string>;
+
+    void*         paramPtr       = nullptr;
+    Clean*        target         = nullptr;
+    Il2CppObject* rawSlot        = nullptr;
+    bool          useRawSlotAddr = false;
+
+    RuntimeInvokeArgStage(Arg&& arg,
+                          MarshalScope<N>& scope,
+                          const MethodInfo* method,
+                          uint32_t paramIndex) noexcept {
+        bool underlyingIsPtr = false;
+        const bool isByRef   = MethodParamByRefInfoRaw(method, paramIndex, underlyingIsPtr);
+
+        if constexpr (kIsHandle) {
+            (void)scope;
+            rawSlot = ToRawHandle(arg);
+            if (isByRef) {
+                useRawSlotAddr = true;
+                if constexpr (kIsMutableHandle) {
+                    target = std::addressof(arg);
+                }
+            } else {
+                paramPtr = rawSlot;
+            }
+        } else if constexpr (IsStringLikeArgV<Arg>) {
+            Il2CppString* str = nullptr;
+            if constexpr (std::is_same_v<Decayed, const char*> || std::is_same_v<Decayed, char*>) {
+                const char* cstr = arg;
+                str              = cstr ? scope.AllocTempString(cstr, std::strlen(cstr)) : nullptr;
+            } else {
+                str = scope.AllocTempString(arg.data(), arg.size());
+            }
+            rawSlot = reinterpret_cast<Il2CppObject*>(str);
+            if (isByRef) {
+                useRawSlotAddr = true;
+                if constexpr (kIsMutableStdStr) {
+                    target = std::addressof(arg);
+                }
+            } else {
+                paramPtr = rawSlot;
+            }
+        } else if constexpr (IsVmManagedObjectPtrV<Decayed>) {
+            if (isByRef) {
+                (void)scope;
+                if constexpr (kIsMutableLvalue) {
+                    paramPtr = const_cast<void*>(static_cast<const void*>(std::addressof(arg)));
+                } else {
+                    rawSlot = reinterpret_cast<Il2CppObject*>(
+                        const_cast<std::remove_const_t<std::remove_pointer_t<Decayed>>*>(arg));
+                    useRawSlotAddr = true;
+                }
+            } else {
+                paramPtr = MarshalRuntimeArg(arg, scope);
+            }
+        } else if constexpr (std::is_pointer_v<Decayed> && !IsStringLikeArgV<Arg>) {
+            if (isByRef && !underlyingIsPtr) {
+                (void)scope;
+                paramPtr = reinterpret_cast<void*>(
+                    const_cast<std::remove_const_t<std::remove_pointer_t<Decayed>>*>(arg));
+            } else {
+                paramPtr = MarshalRuntimeArg(arg, scope);
+            }
+        } else {
+            paramPtr = MarshalRuntimeArg(arg, scope);
+        }
+    }
+
+    RuntimeInvokeArgStage(const RuntimeInvokeArgStage&)            = delete;
+    RuntimeInvokeArgStage& operator=(const RuntimeInvokeArgStage&) = delete;
+
+    RuntimeInvokeArgStage(RuntimeInvokeArgStage&& other) noexcept
+        : paramPtr(other.paramPtr),
+          target(std::exchange(other.target, nullptr)),
+          rawSlot(other.rawSlot),
+          useRawSlotAddr(other.useRawSlotAddr) {}
+
+    RuntimeInvokeArgStage& operator=(RuntimeInvokeArgStage&&) = delete;
+
+    [[nodiscard]] void* ParamPtr() noexcept {
+        return useRawSlotAddr ? static_cast<void*>(&rawSlot) : paramPtr;
+    }
+
+    void Commit() {
+        if (!target) return;
+        if constexpr (kIsMutableHandle) {
+            *target = FromRawHandle<Clean>(rawSlot);
+        } else if constexpr (kIsMutableStdStr) {
+            *target = ManagedStringToUtf8(reinterpret_cast<Il2CppString*>(rawSlot));
+        }
+    }
+};
 
 } // namespace Detail
 
@@ -132,17 +248,36 @@ public:
         Il2CppObject* instPtr = Detail::UnwrapObject(instance);
         Il2CppException* exc = nullptr;
         Il2CppObject* retObj = nullptr;
+        bool invoked = false;
 
         if constexpr (sizeof...(Args) == 0) {
-            retObj = Detail::RuntimeInvokeRaw(raw_, instPtr, nullptr, &exc);
+            invoked = Detail::RuntimeInvokeRawChecked(raw_, instPtr, nullptr, retObj, exc);
         } else {
             constexpr size_t kStrCount =
                 (size_t{0} + ... + (Detail::IsStringLikeArgV<Args> ? size_t{1} : size_t{0}));
             Detail::MarshalScope<kStrCount> scope;
-            void* params[sizeof...(Args)] = { Detail::MarshalRuntimeArg(args, scope)... };
-            retObj = Detail::RuntimeInvokeRaw(raw_, instPtr, params, &exc);
+            auto staged = [&]<size_t... Is>(std::index_sequence<Is...>) {
+                return std::tuple<Detail::RuntimeInvokeArgStage<Args, kStrCount>...>{
+                    Detail::RuntimeInvokeArgStage<Args, kStrCount>(
+                        std::forward<Args>(args), scope, raw_, static_cast<uint32_t>(Is))...
+                };
+            }(std::index_sequence_for<Args...>{});
+            void* params[sizeof...(Args)]{};
+            std::apply([&params](auto&... s) noexcept {
+                size_t idx = 0u;
+                ((params[idx++] = s.ParamPtr()), ...);
+            }, staged);
+            invoked = Detail::RuntimeInvokeRawChecked(raw_, instPtr, params, retObj, exc);
+            if (invoked && exc == nullptr) {
+                std::apply([](auto&... s) {
+                    (s.Commit(), ...);
+                }, staged);
+            }
         }
 
+        if (!invoked) {
+            return InvokeResult<R>::Failure();
+        }
         if (exc != nullptr) {
             return InvokeResult<R>::Failure(Sx::Exception(exc));
         }
@@ -150,13 +285,17 @@ public:
         using DecayedR = std::remove_cvref_t<R>;
         if constexpr (std::is_void_v<DecayedR>) {
             return InvokeResult<void>::Success();
-        } else if constexpr (ManagedHandle<DecayedR> ||
+        } else if constexpr (Detail::NullableTraits<DecayedR>::kIsNullable ||
+                             ManagedHandle<DecayedR> ||
                              std::is_same_v<DecayedR, std::string> ||
                              std::is_pointer_v<DecayedR>) {
             return InvokeResult<R>::Success(Detail::UnwrapRuntimeReturn<R>(retObj));
         } else {
             if (!retObj) {
                 return InvokeResult<R>::Success(R{});
+            }
+            if (!Detail::ValidateRuntimeReturnUnboxSize(retObj, sizeof(R))) {
+                return InvokeResult<R>::Failure();
             }
             void* unboxed = Detail::ObjectUnboxRaw(retObj);
             if (!unboxed) {

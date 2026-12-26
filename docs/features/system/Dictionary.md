@@ -79,7 +79,7 @@ sendMethod.Invoke<void>(client, root);                   // Auto-unwraps GcRoot 
 ## Good to Know
 
 - `Count()` subtracts `_freeCount` from `_count`, so it stays accurate even after entries have been removed.
-- `ForEach()` reads the `_entries` array directly for speed — do not add or remove entries from inside the `ForEach` callback.
+- `ForEach()` pins `_entries` with `GcPinned` and handles both Mono (`hashCode < 0`) and Unity 2021.2+/CoreFX (`next < -1`) free slots automatically — do not add or remove entries from inside the `ForEach` callback.
 - `Sx::Dictionary<K, V>` is non-owning (`sizeof == void*`); store `dict.Raw()` in `Sx::GcRoot<Il2CppObject>` to keep it alive across frames.
 
 ## See Also

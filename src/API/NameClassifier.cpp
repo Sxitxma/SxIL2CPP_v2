@@ -43,9 +43,9 @@ void EnsureClassifierShutdownHook() {
         ud = g_customClassifierData;
     }
     if (!fn) return false;
-    try {
+    SX_TRY {
         return fn(name, ud);
-    } catch (...) {
+    } SX_CATCH_ALL {
         return false;
     }
 }
@@ -383,12 +383,12 @@ constexpr uint32_t kCommonBigrams[26] = {
 
 [[nodiscard]] bool IsDelegateClass(Class cls) noexcept {
     if (!cls.Valid()) return false;
-    try {
+    SX_TRY {
         const Class delegateCls = Class::WellKnown::Delegate();
         if (delegateCls.Valid() && (cls == delegateCls || cls.IsSubclassOf(delegateCls))) {
             return true;
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
 
     Class cur = cls;
@@ -456,9 +456,9 @@ bool NameClassifier::IsLikelyObfuscated(std::string_view name) noexcept {
 }
 
 void NameClassifier::SetCustomClassifier(CustomNameClassifier fn, void* userData) noexcept {
-    try {
+    SX_TRY {
         EnsureClassifierShutdownHook();
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
     std::lock_guard lock(g_customClassifierMutex);
     g_customClassifierFn   = fn;

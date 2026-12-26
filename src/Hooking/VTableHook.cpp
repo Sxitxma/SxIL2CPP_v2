@@ -51,6 +51,17 @@ void* StripPac(void* ptr) noexcept {
     return SX_STRIP_PAC(ptr);
 }
 
+void* NormalizeCodePtr(void* ptr) noexcept {
+    if (ptr == nullptr) {
+        return nullptr;
+    }
+    void* stripped = StripPac(ptr);
+#if SX_ARCH_ARM32
+    stripped = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(stripped) & ~static_cast<uintptr_t>(1u));
+#endif
+    return stripped;
+}
+
 void* SignPacFn(void* ptr) noexcept {
     return SX_SIGN_PAC_FN(ptr);
 }
@@ -136,8 +147,8 @@ MethodPointers InspectMethodInfo(const MethodInfo* method) noexcept {
     }
 
     // Fallback if exports could not disambiguate: only treat slot[1] as virtualMethodPointer
-    // when it holds the exact same stripped code pointer as methodPointer.
-    if (slots[1] != nullptr && StripPac(slots[1]) == StripPac(slots[0])) {
+    // when it holds the exact same normalized code pointer as methodPointer.
+    if (slots[1] != nullptr && NormalizeCodePtr(slots[1]) == NormalizeCodePtr(slots[0])) {
         out.hasVirtualSlot   = true;
         out.virtualMethodPtr = slots[1];
     }
@@ -222,7 +233,7 @@ VTableLayout ProbeVTableLayout() noexcept {
         const MethodPointers mp = InspectMethodInfo(m);
         void* p = mp.virtualMethodPtr != nullptr ? mp.virtualMethodPtr : mp.methodPtr;
         objVirtuals[objVirtualCount]     = m;
-        objStrippedPtrs[objVirtualCount] = StripPac(p);
+        objStrippedPtrs[objVirtualCount] = NormalizeCodePtr(p);
         ++objVirtualCount;
     };
 
@@ -260,7 +271,7 @@ VTableLayout ProbeVTableLayout() noexcept {
         if (!IsAlignedPtr(entry.method) || entry.methodPtr == nullptr) {
             continue;
         }
-        void* strippedEntryPtr = StripPac(entry.methodPtr);
+        void* strippedEntryPtr = NormalizeCodePtr(entry.methodPtr);
         for (size_t i = 0u; i < objVirtualCount; ++i) {
             if (entry.method == objVirtuals[i] &&
                 objStrippedPtrs[i] != nullptr &&
@@ -552,19 +563,20 @@ void CollectClassVTableSlots(const Exports&          ex,
         }
 
         bool matched = false;
+        void* const normSlotPtr = NormalizeCodePtr(view.methodPtr);
+        const bool hasKnownBasePtr = (strippedOrig != nullptr || strippedOrigVirt != nullptr);
+        const bool sameUnderlyingImpl =
+            !hasKnownBasePtr ||
+            (normSlotPtr == strippedOrig) ||
+            (strippedOrigVirt != nullptr && normSlotPtr == strippedOrigVirt);
+
         if (view.method == targetMethod) {
-            if (strippedOrig == nullptr && strippedOrigVirt == nullptr) {
-                matched = true;
-            } else {
-                void* strippedSlotPtr = StripPac(view.methodPtr);
-                matched = (strippedSlotPtr == strippedOrig) ||
-                          (strippedOrigVirt != nullptr && strippedSlotPtr == strippedOrigVirt);
-            }
-        } else if (allowOverrideMatch) {
-            // Concrete subclasses overriding a virtual method (or classes implementing an
-            // interface method) populate their vtable slot with their own overriding MethodInfo*
-            // and methodPtr. Match via exact vtable slot index (for class inheritance) or
-            // verified method name + parameter signature (for interface / override dispatch).
+            matched = sameUnderlyingImpl;
+        } else if (allowOverrideMatch && sameUnderlyingImpl) {
+            // Only propagate into derived/implementer vtable slots whose normalized
+            // pre-hook methodPtr still equals the base method's pre-hook methodPtr
+            // (non-overridden inherited slot), never hijacking distinct overriding
+            // subclass implementations into a single-original detour!
             const bool slotIndexHit =
                 (!baseIsInterface && hintSlotIndex != kInvalidOffset && i == hintSlotIndex);
             if (slotIndexHit || baseIsInterface || hintSlotIndex == kInvalidOffset) {
@@ -584,9 +596,9 @@ void CollectClassVTableSlots(const Exports&          ex,
                 }
             }
             if (!duplicate) {
-                try {
+                SX_TRY {
                     outMatches.push_back(SlotMatch{ptrAddr, view.methodPtr, i});
-                } catch (...) {
+                } SX_CATCH_ALL {
                     return;
                 }
             }
@@ -722,9 +734,9 @@ bool VTableHook::Install(Il2CppClass*      klass,
         ex.il2cpp_class_is_interface ? ex.il2cpp_class_is_interface(klass) : false;
 
     const VTableLayout layout           = ProbeVTableLayout();
-    void* const        strippedOrig     = mp.methodPtr != nullptr ? StripPac(mp.methodPtr) : nullptr;
+    void* const        strippedOrig     = mp.methodPtr != nullptr ? NormalizeCodePtr(mp.methodPtr) : nullptr;
     void* const        strippedOrigVirt = (mp.hasVirtualSlot && mp.virtualMethodPtr != nullptr)
-                                              ? StripPac(mp.virtualMethodPtr)
+                                              ? NormalizeCodePtr(mp.virtualMethodPtr)
                                               : nullptr;
 
     std::vector<SlotMatch> matches;
@@ -761,15 +773,28 @@ bool VTableHook::Install(Il2CppClass*      klass,
 
     // For concrete methods, patch MethodInfo::methodPointer (and virtualMethodPointer).
     // For abstract/interface methods where MethodInfo::methodPointer is null, succeed
-    // iff at least one concrete implementer/derived vtable slot was matched.
+    // iff all matched concrete vtable slots share one identical target implementation
+    // (never redirecting multiple distinct concrete implementations into a single-original detour).
     if (mp.methodPtr != nullptr) {
         if (!Install(method, detour)) {
             return false;
         }
-    } else if (matches.empty()) {
-        SX_LOG_WARN(kLogTag, "MethodInfo %p has null methodPointer and matched 0 vtable slots",
-                    static_cast<const void*>(method));
-        return false;
+    } else {
+        if (matches.empty()) {
+            SX_LOG_WARN(kLogTag, "MethodInfo %p has null methodPointer and matched 0 vtable slots",
+                        static_cast<const void*>(method));
+            return false;
+        }
+        void* const canonicalAbstractImpl = NormalizeCodePtr(matches[0].original);
+        for (size_t i = 1u; i < matches.size(); ++i) {
+            if (NormalizeCodePtr(matches[i].original) != canonicalAbstractImpl) {
+                SX_LOG_WARN(kLogTag,
+                            "Abstract/interface MethodInfo %p matched multiple distinct implementations; "
+                            "hook concrete implementer classes individually to avoid type confusion",
+                            static_cast<const void*>(method));
+                return false;
+            }
+        }
     }
 
     if (!matches.empty()) {
@@ -779,13 +804,13 @@ bool VTableHook::Install(Il2CppClass*      klass,
         AtomicStorePtr(primaryVTableSlot_.slot, signedDetour);
 
         if (matches.size() > 1u) {
-            try {
+            SX_TRY {
                 extraVTableSlots_.reserve(matches.size() - 1u);
                 for (size_t i = 1u; i < matches.size(); ++i) {
                     extraVTableSlots_.push_back(PatchedSlot{matches[i].slot, matches[i].original});
                     AtomicStorePtr(matches[i].slot, signedDetour);
                 }
-            } catch (...) {
+            } SX_CATCH_ALL {
                 // Keep already-recorded slots safely restorable.
             }
         }

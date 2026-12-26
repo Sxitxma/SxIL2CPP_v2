@@ -37,7 +37,7 @@ void                                        CancelInitAsync() noexcept;
 void                                        Shutdown() noexcept;
 [[nodiscard]] bool                          IsInitialized() noexcept;
 [[nodiscard]] uintptr_t                     ModuleBase() noexcept;
-[[nodiscard]] const Platform::ModuleHandle& Module() noexcept;
+[[nodiscard]] Platform::ModuleHandle        Module() noexcept;
 [[nodiscard]] Il2CppDomain*                 RawDomain() noexcept;
 
 } // namespace Sx

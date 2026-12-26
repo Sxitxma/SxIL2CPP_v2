@@ -75,9 +75,9 @@ Validates:
   - `I`/`U`/`Ptr`/`FnPtr` (`sizeof(void*)` pointer or integer).
   - `String` (`ManagedHandle`, `GcRoot`/`GcPinned`, `nullptr_t`, string-like, or non-arithmetic pointer).
   - `Object`/`Class`/`SzArray`/`Array`/reference `GenericInst` (`ManagedHandle`, `GcRoot`/`GcPinned`, `nullptr_t`, or raw pointer).
-  - `ValueType`/`TypedByRef` (by-value, trivially copyable C++ struct whose `sizeof(T)` matches `il2cpp_class_value_size`!).
-  - Managed `ByRef` (`ref`/`out`/`in`) requiring `T*` or non-handle `T&` (and explicitly catching `ManagedHandle&` since `MarshalDirectArg` passes handles by value!).
-  - Non-`ByRef` C++ references (`const Vector3&`) rejected on by-value managed parameters!
+  - `ValueType`/`TypedByRef` (by-value, trivially copyable C++ struct whose `sizeof(T)` matches `il2cpp_class_value_size`; on Windows `x64`/`x86`, 1/2/4/8B structs with constructors are accepted because [Marshal](Marshal.md) coerces `DirectReturnTypeT<R>` to integer registers, whereas on System V `x86_64` Linux/Android, 16-byte float-containing `Nullable<double>` / `Nullable<Vector2>` by-value returns/args are rejected with `ErrorCode::AbiMismatch` due to `INTEGER` vs `SSE` eightbyte classification).
+  - Managed `ByRef` (`ref`/`out`/`in`) requiring `T*` or `T&` (`CallMode::Instance` and `CallMode::Static` also accept staged mutable `ManagedHandle&` and `std::string&` for `BoundMethod` / `MirrorMethod`, while raw `CallMode::Direct` requires `Il2CppObject**` / `T*`).
+  - Non-`ByRef` C++ references (`const Vector3&`, or staged mutable `ManagedHandle&` / `std::string&`) rejected on by-value managed parameters!
   - Managed `Enum` unwrapped to its underlying integer width via `il2cpp_class_enum_basetype` / `il2cpp_class_value_size`.
 
 Returns `Result<void, Error>::Success()` on match, or a detailed `Error` (`ErrorCode::AbiMismatch` / `ErrorCode::Unsupported` / `ErrorCode::NullHandle`) pinpointing the exact slot and byte sizes.

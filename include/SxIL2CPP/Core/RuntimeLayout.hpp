@@ -44,16 +44,17 @@ struct RuntimeLayout {
 
     // System.Collections.Generic.Dictionary`2
     struct DictionaryLayout {
-        size_t       buckets   = kInvalidOffset;
-        size_t       entries   = kInvalidOffset;
-        size_t       count     = kInvalidOffset;
-        size_t       freeList  = kInvalidOffset;
-        size_t       freeCount = kInvalidOffset;
-        size_t       version   = kInvalidOffset;
-        size_t       comparer  = kInvalidOffset;
-        size_t       keys      = kInvalidOffset;
-        size_t       values    = kInvalidOffset;
-        LayoutSource source    = LayoutSource::Fallback;
+        size_t       buckets           = kInvalidOffset;
+        size_t       entries           = kInvalidOffset;
+        size_t       count             = kInvalidOffset;
+        size_t       freeList          = kInvalidOffset;
+        size_t       freeCount         = kInvalidOffset;
+        size_t       version           = kInvalidOffset;
+        size_t       comparer          = kInvalidOffset;
+        size_t       keys              = kInvalidOffset;
+        size_t       values            = kInvalidOffset;
+        bool         entryFreeUsesNext = false;
+        LayoutSource source            = LayoutSource::Fallback;
     } dictionary{};
 
     // System.Delegate

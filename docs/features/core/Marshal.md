@@ -69,7 +69,8 @@ Il2CppObject* ExtractRaw(const Obj& handleOrPtr) noexcept {
 
 - Always size `MarshalScope<N>` to at least the number of C++ string arguments in the call; `MarshalScope<0>` allocates strings without rooting them.
 - In everyday mod code, prefer [`BoundMethod`](../core/Bindings.md), [`Method`](../api/Method.md), or [`Sx::String`](../system/String.md) — they use `Marshal.hpp` automatically.
-- `MarshalDirectArg` passes a `ManagedHandle` by its raw pointer value, so for C# `ref`/`out` parameters you must pass a pointer (`T*`) rather than a `ManagedHandle&`.
+- `DirectReturnTypeT<R>` and `UnwrapDirectReturn<R>` automatically map 1-, 2-, 4-, and 8-byte trivially copyable structs (`Vector2`, `Color32`, `TimeSpan`) to integer return registers on Windows `x64`/`x86` so C++ structs with constructors match IL2CPP's native C return ABI.
+- Raw `MarshalDirectArg` passes a `ManagedHandle` by its raw pointer value (so raw `Method::Invoke` needs `T*` for `ref`/`out`), whereas `BoundMethod` and `MirrorMethod` use `DirectCallParamStage` to stage `ManagedHandle&` and `std::string&` automatically and commit changes only on normal return.
 
 ## See Also
 

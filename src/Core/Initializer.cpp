@@ -21,14 +21,19 @@ using SteadyClock = std::chrono::steady_clock;
 
 std::mutex                 g_initMutex;
 std::atomic<bool>          g_initialized{false};
+std::atomic<void*>         g_moduleNative{nullptr};
 std::atomic<uintptr_t>     g_moduleBase{0};
 std::atomic<Il2CppDomain*> g_domain{nullptr};
-Platform::ModuleHandle     g_module{};
 
 InitResult InitWithModule(Platform::ModuleHandle     mod,
                           const InitOptions&         options,
                           const std::atomic<bool>*   cancelFlag,
-                          SteadyClock::time_point    deadline) noexcept {
+                          SteadyClock::time_point    deadline,
+                          Il2CppThread**             outAttachedHere = nullptr) noexcept {
+    if (outAttachedHere != nullptr) {
+        *outAttachedHere = nullptr;
+    }
+
     std::lock_guard lock(g_initMutex);
 
     if (g_initialized.load(std::memory_order_acquire)) {
@@ -75,12 +80,16 @@ InitResult InitWithModule(Platform::ModuleHandle     mod,
 
     if (options.attachThread && ex.il2cpp_thread_current && ex.il2cpp_thread_attach) {
         if (!ex.il2cpp_thread_current()) {
-            (void)ex.il2cpp_thread_attach(domain);
+            Il2CppThread* attached = ex.il2cpp_thread_attach(domain);
+            if (outAttachedHere != nullptr) {
+                *outAttachedHere = attached;
+            }
         }
     }
 
-    g_module = mod;
-    g_moduleBase.store(Platform::GetModuleBase(mod), std::memory_order_release);
+    const uintptr_t resolvedBase = Platform::GetModuleBase(mod);
+    g_moduleNative.store(mod.native, std::memory_order_release);
+    g_moduleBase.store(resolvedBase, std::memory_order_release);
     g_domain.store(domain, std::memory_order_release);
 
     if (options.probeLayout) {
@@ -90,8 +99,26 @@ InitResult InitWithModule(Platform::ModuleHandle     mod,
     g_initialized.store(true, std::memory_order_release);
 
     SX_LOG_INFO("Init", "SxIL2CPP initialized (module base: 0x%llx).",
-                static_cast<unsigned long long>(g_moduleBase.load(std::memory_order_relaxed)));
+                static_cast<unsigned long long>(resolvedBase));
     return InitResult::Ok;
+}
+
+void DetachAsyncWorkerThread(Il2CppThread* attachedThread) noexcept {
+    if (attachedThread == nullptr) {
+        return;
+    }
+    std::lock_guard lock(g_initMutex);
+    if (!g_initialized.load(std::memory_order_acquire)) {
+        return;
+    }
+    const Exports& ex = GetExports();
+    if (!ex.il2cpp_thread_detach) {
+        return;
+    }
+    if (ex.il2cpp_thread_current && ex.il2cpp_thread_current() != attachedThread) {
+        return;
+    }
+    ex.il2cpp_thread_detach(attachedThread);
 }
 
 struct AsyncInitSession {
@@ -115,10 +142,10 @@ struct AsyncInitController {
     std::thread                       worker;
 
     ~AsyncInitController() {
-        Cancel();
+        Cancel(/*fromDestructor=*/true);
     }
 
-    void Cancel() noexcept;
+    void Cancel(bool fromDestructor = false) noexcept;
 };
 
 AsyncInitController& AsyncController() noexcept {
@@ -139,18 +166,27 @@ void OnAsyncModuleLoaded(Platform::ModuleHandle mod, void* userData) {
     session->cv.notify_all();
 }
 
+void InvokeAsyncInitCallbackSafe(InitCallback cb, InitResult res, void* userData) noexcept {
+    if (cb == nullptr) return;
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
+    try {
+        cb(res, userData);
+    } catch (...) {
+        SX_LOG_ERROR("Init", "Unhandled exception inside InitAsync callback.");
+    }
+#else
+    cb(res, userData);
+#endif
+}
+
 void AsyncInitWorker(std::shared_ptr<AsyncInitSession> session) {
     if (!session || session->cancelled.load(std::memory_order_acquire)) {
         return;
     }
 
     if (g_initialized.load(std::memory_order_acquire)) {
-        if (!session->cancelled.load(std::memory_order_acquire) && session->callback != nullptr) {
-            try {
-                session->callback(InitResult::AlreadyInitialized, session->userData);
-            } catch (...) {
-                SX_LOG_ERROR("Init", "Unhandled exception inside InitAsync callback.");
-            }
+        if (!session->cancelled.load(std::memory_order_acquire)) {
+            InvokeAsyncInitCallbackSafe(session->callback, InitResult::AlreadyInitialized, session->userData);
         }
         return;
     }
@@ -181,34 +217,47 @@ void AsyncInitWorker(std::shared_ptr<AsyncInitSession> session) {
         return;
     }
 
-    const InitResult result = InitWithModule(
+    Il2CppThread*    attachedByWorker = nullptr;
+    const InitResult result           = InitWithModule(
         resolvedMod,
         session->options,
         &session->cancelled,
-        session->deadline);
+        session->deadline,
+        &attachedByWorker);
 
-    if (!session->cancelled.load(std::memory_order_acquire) && session->callback != nullptr) {
-        try {
-            session->callback(result, session->userData);
-        } catch (...) {
-            SX_LOG_ERROR("Init", "Unhandled exception inside InitAsync callback.");
-        }
+    if (!session->cancelled.load(std::memory_order_acquire)) {
+        InvokeAsyncInitCallbackSafe(session->callback, result, session->userData);
     }
+
+    // Detach the temporary worker thread from IL2CPP VM before its stack unmaps so Boehm GC
+    // never scans an exited worker thread's dead stack on subsequent collections.
+    DetachAsyncWorkerThread(attachedByWorker);
 }
 
-void AsyncInitController::Cancel() noexcept {
+void AsyncInitController::Cancel(bool fromDestructor) noexcept {
     std::shared_ptr<AsyncInitSession> session;
     std::thread                       toJoin;
 
     {
         std::lock_guard lock(mutex);
-        session       = std::move(activeSession);
+        session = std::move(activeSession);
         if (worker.joinable()) {
             if (worker.get_id() == std::this_thread::get_id()) {
                 // Called recursively from inside InitCallback — cannot self-join.
                 worker.detach();
             } else {
+#if SX_PLATFORM_WINDOWS
+                if (fromDestructor) {
+                    // During Windows static destruction (DLL_PROCESS_DETACH under LdrpLoaderLock),
+                    // std::thread::join() would deadlock waiting for DLL_THREAD_DETACH.
+                    worker.detach();
+                } else {
+                    toJoin = std::move(worker);
+                }
+#else
+                (void)fromDestructor;
                 toJoin = std::move(worker);
+#endif
             }
         }
     }
@@ -221,16 +270,26 @@ void AsyncInitController::Cancel() noexcept {
             watchHandle = session->watchHandle;
         }
         session->cv.notify_all();
+#if SX_PLATFORM_WINDOWS
+        if (watchHandle && !fromDestructor) {
+            Platform::CancelModuleWatch(watchHandle);
+        }
+#else
         if (watchHandle) {
             Platform::CancelModuleWatch(watchHandle);
         }
+#endif
     }
 
     if (toJoin.joinable()) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
             toJoin.join();
         } catch (...) {
         }
+#else
+        toJoin.join();
+#endif
     }
 }
 
@@ -250,28 +309,27 @@ void InitAsync(const InitOptions& options, InitCallback callback, void* userData
     // Cancel any previously pending async initialization cleanly first.
     CancelInitAsync();
 
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
     try {
-        auto session              = std::make_shared<AsyncInitSession>();
-        session->ownedModuleName  = std::string(options.moduleName);
-        session->options          = options;
+#endif
+        auto session                = std::make_shared<AsyncInitSession>();
+        session->ownedModuleName    = std::string(options.moduleName);
+        session->options            = options;
         session->options.moduleName = session->ownedModuleName;
-        session->callback         = callback;
-        session->userData         = userData;
-        session->deadline         = SteadyClock::now() + std::chrono::milliseconds(options.timeoutMs);
+        session->callback           = callback;
+        session->userData           = userData;
+        session->deadline           = SteadyClock::now() + std::chrono::milliseconds(options.timeoutMs);
 
         auto& ctrl = AsyncController();
         std::lock_guard lock(ctrl.mutex);
         ctrl.activeSession = session;
         ctrl.worker        = std::thread(&AsyncInitWorker, session);
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
     } catch (...) {
         SX_LOG_ERROR("Init", "Failed to start InitAsync worker thread.");
-        if (callback != nullptr) {
-            try {
-                callback(InitResult::ModuleNotFound, userData);
-            } catch (...) {
-            }
-        }
+        InvokeAsyncInitCallbackSafe(callback, InitResult::ModuleNotFound, userData);
     }
+#endif
 }
 
 void CancelInitAsync() noexcept {
@@ -297,8 +355,8 @@ void Shutdown() noexcept {
 
     g_initialized.store(false, std::memory_order_release);
     g_domain.store(nullptr, std::memory_order_release);
+    g_moduleNative.store(nullptr, std::memory_order_release);
     g_moduleBase.store(0, std::memory_order_release);
-    g_module = {};
 
     ResetRuntimeLayout();
     ResetExports();
@@ -314,8 +372,11 @@ uintptr_t ModuleBase() noexcept {
     return g_moduleBase.load(std::memory_order_acquire);
 }
 
-const Platform::ModuleHandle& Module() noexcept {
-    return g_module;
+Platform::ModuleHandle Module() noexcept {
+    return Platform::ModuleHandle{
+        g_moduleNative.load(std::memory_order_acquire),
+        g_moduleBase.load(std::memory_order_acquire),
+    };
 }
 
 Il2CppDomain* RawDomain() noexcept {

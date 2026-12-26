@@ -2,7 +2,7 @@
 
 `XRefEngine` decodes calls, jumps, and data references across x86_64, x86, and ARM64 binaries in a single pass with zero external disassembler libraries. Use it to find every caller of a function, list functions called inside a method, or locate obfuscated C# methods by a known log, error, or UI string.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/binary.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_BINARY_ANALYSIS 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Binary/XRefEngine.hpp`
 

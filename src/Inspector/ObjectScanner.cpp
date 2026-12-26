@@ -2,6 +2,7 @@
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
 #include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Core/Log.hpp"
+#include "../../include/SxIL2CPP/Core/ThreadGuard.hpp"
 #include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 
 #include <algorithm>
@@ -316,7 +317,7 @@ ClassSizeInfo ComputeClassSizeInfo(const Exports& ex, Il2CppClass* klass, uint32
 
     if (!info.isVariableSize && ex.il2cpp_class_get_type && ex.il2cpp_type_get_type) {
         if (const Il2CppType* t = ex.il2cpp_class_get_type(klass)) {
-            const auto te = static_cast<TypeEnum>(ex.il2cpp_type_get_type(t));
+            const auto te = static_cast<TypeEnum>(ex.il2cpp_type_get_type(t) & 0xFF);
             if (te == TypeEnum::String || te == TypeEnum::Array || te == TypeEnum::SzArray) {
                 info.isVariableSize = true;
             }
@@ -662,6 +663,7 @@ void HeapChunkCallback(void* chunkData, void* userData) noexcept {
     if (IsHblkAligned(prevAddr) &&
         prevAddr <= (std::numeric_limits<uintptr_t>::max)() - prevSize &&
         currAddr == prevAddr + prevSize &&
+        currAddr <= (std::numeric_limits<uintptr_t>::max)() - currSize &&
         prevSize <= (std::numeric_limits<size_t>::max)() - currSize) {
         const size_t totalSpan = prevSize + currSize;
 
@@ -721,7 +723,10 @@ void GcHandleTargetCallback(void* objPtr, void* userData) noexcept {
     }
 
     const uintptr_t objAddr = reinterpret_cast<uintptr_t>(objPtr);
-    if (!IsPlausibleMonitor(monitorVal, sum.classes, objAddr, objAddr + info.minInstanceSize)) {
+    const uintptr_t objEnd  = (objAddr <= (std::numeric_limits<uintptr_t>::max)() - info.minInstanceSize)
+                                  ? (objAddr + info.minInstanceSize)
+                                  : (std::numeric_limits<uintptr_t>::max)();
+    if (!IsPlausibleMonitor(monitorVal, sum.classes, objAddr, objEnd)) {
         return;
     }
 
@@ -762,6 +767,10 @@ std::vector<GcRoot<Il2CppObject>> FindHeapObjects(Il2CppClass* klass,
         SX_LOG_WARN(kLogTag, "Neither il2cpp_gc_foreach_heap nor il2cpp_gchandle_foreach_get_target is exported");
         return results;
     }
+
+    // Ensure the calling thread is registered with IL2CPP & BoehmGC before
+    // class enumeration, GC_stop_world, or GCHandle allocation.
+    ThreadGuard threadGuard;
 
     ValidClassSummary summary{};
     PopulateValidClasses(ex, klass, includeSubclasses, summary);
@@ -816,6 +825,8 @@ std::vector<GcRoot<Il2CppObject>> FindGCHandleObjects(Il2CppClass* klass,
         SX_LOG_WARN(kLogTag, "il2cpp_gchandle_foreach_get_target export is unavailable on this runtime");
         return results;
     }
+
+    ThreadGuard threadGuard;
 
     ValidClassSummary summary{};
     PopulateValidClasses(ex, klass, includeSubclasses, summary);

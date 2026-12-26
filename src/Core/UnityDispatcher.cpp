@@ -28,7 +28,7 @@ struct SyncState {
 };
 
 struct QueuedTask {
-    std::function<void()>      fn;
+    DispatchTask               fn;
     std::shared_ptr<SyncState> sync;
 };
 
@@ -59,7 +59,7 @@ bool IsMainThread() noexcept {
     return mainId != 0 && mainId == Platform::CurrentThreadId();
 }
 
-void Post(std::function<void()> task) {
+void Post(DispatchTask task) {
     if (!task) return;
     auto& st = State();
     if (st.shuttingDown.load(std::memory_order_acquire)) return;
@@ -69,13 +69,14 @@ void Post(std::function<void()> task) {
     st.queue.push_back(QueuedTask{std::move(task), nullptr});
 }
 
-bool RunSync(std::function<void()> task, uint32_t timeoutMs) {
+bool RunSync(DispatchTask task, uint32_t timeoutMs) {
     if (!task) return false;
     auto& st = State();
     if (st.shuttingDown.load(std::memory_order_acquire)) return false;
 
     // Deadlock-safe inline execution when already on the Unity main thread
     if (IsMainThread()) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
             task();
             return true;
@@ -83,6 +84,10 @@ bool RunSync(std::function<void()> task, uint32_t timeoutMs) {
             SX_LOG_ERROR("UnityDispatcher", "Unhandled exception in inline RunSync task.");
             return false;
         }
+#else
+        task();
+        return true;
+#endif
     }
 
     auto sync = std::make_shared<SyncState>();
@@ -126,6 +131,9 @@ bool RunSync(std::function<void()> task, uint32_t timeoutMs) {
 
 size_t Tick(size_t maxTasks) noexcept {
     auto& st = State();
+    if (st.shuttingDown.load(std::memory_order_acquire)) {
+        return 0;
+    }
     if (st.mainThreadId.load(std::memory_order_acquire) == 0) {
         st.mainThreadId.store(Platform::CurrentThreadId(), std::memory_order_release);
     }
@@ -133,7 +141,7 @@ size_t Tick(size_t maxTasks) noexcept {
     std::deque<QueuedTask> batch;
     {
         std::lock_guard lock(st.mutex);
-        if (st.queue.empty()) return 0;
+        if (st.shuttingDown.load(std::memory_order_acquire) || st.queue.empty()) return 0;
 
         if (maxTasks == 0 || maxTasks >= st.queue.size()) {
             batch.swap(st.queue);
@@ -147,11 +155,26 @@ size_t Tick(size_t maxTasks) noexcept {
 
     size_t executed = 0;
     for (auto& item : batch) {
+        if (st.shuttingDown.load(std::memory_order_acquire)) {
+            item.fn.Reset();
+            if (item.sync) {
+                {
+                    std::lock_guard lock(item.sync->mutex);
+                    if (item.sync->state == TaskState::Pending) {
+                        item.sync->succeeded = false;
+                        item.sync->state     = TaskState::Completed;
+                    }
+                }
+                item.sync->cv.notify_all();
+            }
+            continue;
+        }
+
         if (item.sync) {
             std::lock_guard lock(item.sync->mutex);
             if (item.sync->state != TaskState::Pending) {
                 // Timed out or cancelled before execution began — skip cleanly.
-                item.fn = nullptr;
+                item.fn.Reset();
                 continue;
             }
             item.sync->state = TaskState::Running;
@@ -159,15 +182,20 @@ size_t Tick(size_t maxTasks) noexcept {
 
         bool ok = false;
         if (item.fn) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
             try {
                 item.fn();
                 ok = true;
             } catch (...) {
                 SX_LOG_ERROR("UnityDispatcher", "Unhandled exception while executing dispatched task.");
             }
+#else
+            item.fn();
+            ok = true;
+#endif
             ++executed;
             // Release task captures on the main thread before notifying the waiter.
-            item.fn = nullptr;
+            item.fn.Reset();
         }
 
         if (item.sync) {

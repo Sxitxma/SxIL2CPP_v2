@@ -27,7 +27,19 @@ struct MemBuffer {
     return buffer;
   }
 
+  uint8_t *GetBuffer() {
+    return buffer;
+  }
+
   uint32_t size() {
+    return buffer_size;
+  }
+
+  uint32_t buffer_size_fn() {
+    return buffer_size;
+  }
+
+  uint32_t GetBufferSize() {
     return buffer_size;
   }
 
@@ -74,6 +86,12 @@ struct MemBuffer {
   }
 };
 
+#if defined(TARGET_ARCH_ARM)
+typedef int32_t  arm_inst_t;
+typedef uint16_t thumb1_inst_t;
+typedef uint32_t thumb2_inst_t;
+#endif
+
 struct CodeMemBuffer : MemBuffer {
   template <typename T> T Load(int offset) {
     return read<T>(offset);
@@ -89,6 +107,10 @@ struct CodeMemBuffer : MemBuffer {
 
   template <typename T> void Emit(T value) {
     EmitBuffer((uint8_t *)&value, sizeof(value));
+  }
+
+  void Emit16(int16_t value) {
+    Emit(value);
   }
 
 #if defined(TARGET_ARCH_ARM)
@@ -141,7 +163,7 @@ struct CodeMemBuffer : MemBuffer {
   void RewriteInst(uint32_t offset, arm64_inst_t instr) {
     *reinterpret_cast<arm64_inst_t *>(data() + offset) = instr;
   }
-#elif defined(TARGET_ARCH_X86) || defined(TARGET_ARCH_X64)
+#elif defined(TARGET_ARCH_IA32) || defined(TARGET_ARCH_X64)
   void FixBindLabel(int offset, int32_t disp) {
     Store(offset, disp);
   }

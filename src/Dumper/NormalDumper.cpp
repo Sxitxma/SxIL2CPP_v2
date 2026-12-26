@@ -22,64 +22,92 @@ namespace Sx::Dumper
 			}
 
 			const uint32_t kind = TypeKind(type);
+			if (const char* primitive = PrimitiveName(kind)) {
+				w.Put(primitive);
+				return;
+			}
 
-			if (kind != Kind::GenericInst) {
-				if (const char* primitive = PrimitiveName(kind))
-					w.Put(primitive);
-				else if (RtClass* klass = api.class_from_type(type))
-					w.Put(api.class_get_name(klass));
+			switch (kind) {
+			case Kind::SzArray:
+				WriteFullType(api, w, static_cast<const RtType*>(TypeData(type)), depth + 1);
+				w.Lit("[]");
+				return;
+			case Kind::Array: {
+				const auto* array = static_cast<const ArrayTypeView*>(TypeData(type));
+				if (!array) {
+					w.Lit("UnknownType[]");
+					return;
+				}
+				WriteFullType(api, w, array->elementType, depth + 1);
+				w.Put('[');
+				for (uint8_t r = 1; r < array->rank; ++r)
+					w.Put(',');
+				w.Put(']');
+				return;
+			}
+			case Kind::Ptr: {
+				const auto* elem = static_cast<const RtType*>(TypeData(type));
+				if (elem) {
+					WriteFullType(api, w, elem, depth + 1);
+					w.Put('*');
+				} else {
+					w.Lit("Void*");
+				}
+				return;
+			}
+			case Kind::Var:
+			case Kind::MVar: {
+				RtClass* gpClass = GetTypeClassNoInflate(api, type);
+				const char* gpName = gpClass ? api.class_get_name(gpClass) : nullptr;
+				if (gpName && *gpName)
+					w.Put(gpName);
+				else
+					w.Put('T');
+				return;
+			}
+			case Kind::GenericInst: {
+				const auto* generic = static_cast<const GenericClassView*>(TypeData(type));
+				if (!generic) {
+					w.Lit("UnknownType");
+					return;
+				}
+
+				RtClass* klass = GetTypeClassNoInflate(api, type);
+				const char* name = klass ? api.class_get_name(klass) : "";
+				const size_t rawLen = name ? std::strlen(name) : 0;
+				const size_t len = StripGenericArityLen(name, rawLen);
+
+				if (len > 0)
+					w.Put(name, len);
 				else
 					w.Lit("UnknownType");
-				return;
-			}
+				w.Put('<');
 
-			const auto* generic = static_cast<const GenericClassView*>(TypeData(type));
-			if (!generic) {
-				w.Lit("UnknownType");
-				return;
-			}
-
-			RtClass* klass = generic->cachedClass ? generic->cachedClass : api.class_from_type(type);
-			const char* name = klass ? api.class_get_name(klass) : "";
-			const size_t rawLen = name ? std::strlen(name) : 0;
-			const size_t len = StripGenericArityLen(name, rawLen);
-
-			w.Put(name, len);
-			w.Put('<');
-
-			const GenericInstView* inst = generic->classInst;
-			if (inst && inst->argv) {
-				for (uint32_t i = 0; i < inst->argc; ++i) {
-					const RtType* arg = inst->argv[i];
-					if (!arg) {
-						w.Lit("UnknownType");
-					} else {
-						const uint32_t argKind = TypeKind(arg);
-						if (const char* primitive = PrimitiveName(argKind)) {
-							w.Put(primitive);
-						} else if (argKind == Kind::GenericInst) {
-							WriteFullType(api, w, arg, depth + 1);
-						} else if (RtClass* argClass = api.class_from_type(arg)) {
-							w.Put(api.class_get_name(argClass));
-						} else {
-							w.Lit("UnknownType");
-						}
+				const GenericInstView* inst = generic->classInst;
+				if (inst && inst->argv) {
+					for (uint32_t i = 0; i < inst->argc; ++i) {
+						if (i)
+							w.Lit(", ");
+						WriteFullType(api, w, inst->argv[i], depth + 1);
 					}
-
-					if (i + 1 < inst->argc)
-						w.Lit(", ");
 				}
+
+				w.Put('>');
+				return;
 			}
-
-			w.Put('>');
-		}
-
-		void WriteFloat(Writer& w, double value)
-		{
-			char number[64];
-			const int n = std::snprintf(number, sizeof(number), "%#.6g", value);
-			if (n > 0)
-				w.Put(number, static_cast<size_t>(n) < sizeof(number) ? static_cast<size_t>(n) : sizeof(number) - 1);
+			default: {
+				if (RtClass* klass = GetTypeClassNoInflate(api, type)) {
+					const char* cname = api.class_get_name(klass);
+					if (cname && *cname)
+						w.Put(cname);
+					else
+						w.Lit("UnknownType");
+				} else {
+					w.Lit("UnknownType");
+				}
+				return;
+			}
+			}
 		}
 
 		void WriteConstant(const Api& api, Writer& w, RtField* field, const RtType* type)
@@ -88,65 +116,11 @@ namespace Sx::Dumper
 				return;
 
 			const uint32_t kind = TypeKind(type);
+			if (!CanReadScalarLiteralKind(kind))
+				return;
 
-			switch (kind) {
-			case Kind::String: {
-				w.Lit(" = ");
-				RtString* str = reinterpret_cast<RtString*>(static_cast<uintptr_t>(ReadLiteral(api, field)));
-				if (!str) {
-					w.Lit("null");
-					return;
-				}
-
-				const char16_t* chars = api.string_chars(str);
-				const int32_t rawLen = api.string_length(str);
-				if (!chars || rawLen <= 0) {
-					w.Lit("\"\"");
-					return;
-				}
-
-				const size_t len = static_cast<size_t>(rawLen);
-				const char quote = Utf8LengthUntilNul(chars, len) == 1 ? '\'' : '"';
-				w.Put(quote);
-				w.Utf16Raw(chars, len);
-				w.Put(quote);
-				return;
-			}
-			case Kind::Boolean:
-				w.Lit(" = ");
-				w.Put((ReadLiteral(api, field) & 0xFFu) ? "true" : "false");
-				return;
-			case Kind::I2:
-			case Kind::I4:
-			case Kind::I8:
-				w.Lit(" = ");
-				w.Dec(AsSigned(ReadLiteral(api, field), kind));
-				return;
-			case Kind::U2:
-			case Kind::U4:
-			case Kind::U8:
-				w.Lit(" = ");
-				w.UDec(AsUnsigned(ReadLiteral(api, field), kind));
-				return;
-			case Kind::R4: {
-				w.Lit(" = ");
-				const uint64_t raw = ReadLiteral(api, field);
-				float value = 0.0f;
-				std::memcpy(&value, &raw, sizeof(value));
-				WriteFloat(w, value);
-				return;
-			}
-			case Kind::R8: {
-				w.Lit(" = ");
-				const uint64_t raw = ReadLiteral(api, field);
-				double value = 0.0;
-				std::memcpy(&value, &raw, sizeof(value));
-				WriteFloat(w, value);
-				return;
-			}
-			default:
-				return;
-			}
+			w.Lit(" = ");
+			WriteScalar(api, w, kind, ReadLiteral(api, field));
 		}
 
 		void WriteFields(const Api& api, Writer& w, RtClass* klass)
@@ -173,12 +147,14 @@ namespace Sx::Dumper
 						if (!enumKind)
 							enumKind = EnumBaseKind(api, klass);
 
-						const uint64_t raw = ReadLiteral(api, field);
-						w.Lit(" = ");
-						if (IsSignedKind(enumKind))
-							w.Dec(AsSigned(raw, enumKind));
-						else
-							w.UDec(AsUnsigned(raw, enumKind));
+						if (CanReadScalarLiteralKind(enumKind)) {
+							const uint64_t raw = ReadLiteral(api, field);
+							w.Lit(" = ");
+							if (IsSignedKind(enumKind))
+								w.Dec(AsSigned(raw, enumKind));
+							else
+								w.UDec(AsUnsigned(raw, enumKind));
+						}
 					} else {
 						WriteConstant(api, w, field, type);
 					}
@@ -215,9 +191,10 @@ namespace Sx::Dumper
 						propType = api.method_get_param(set, setParams - 1);
 				}
 
-				RtClass* propClass = propType ? api.class_from_type(propType) : nullptr;
-				if (propClass) {
-					WriteFullType(api, w, api.class_get_type(propClass));
+				if (propType) {
+					if (IsByRef(api, propType))
+						w.Lit("ref ");
+					WriteFullType(api, w, propType);
 					w.Put(' ');
 					w.Put(name);
 					w.Lit(" { ");
@@ -244,7 +221,7 @@ namespace Sx::Dumper
 			while (const RtMethod* method = api.class_get_methods(klass, &iter)) {
 				if (const uintptr_t pointer = MethodPointer(method)) {
 					w.Lit("\t// RVA: 0x");
-					w.Hex(pointer - api.base);
+					w.Hex(pointer >= api.base ? (pointer - api.base) : 0u);
 					w.Lit(" VA: 0x");
 					w.Hex(pointer);
 				} else {
@@ -422,10 +399,10 @@ namespace Sx::Dumper
 					return false;
 
 				bool bodyOpen = false;
-				try {
+				SXD_TRY {
 					WriteClass(api, w, klass, imageName, defaults, bodyOpen);
 					++result.Classes;
-				} catch (...) {
+				} SXD_CATCH_ALL {
 					w.Lit("\n\t// [SxDumper] IL2CPP threw while reading this class, the rest of it was skipped\n");
 					if (bodyOpen)
 						w.Lit("}\n");

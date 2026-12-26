@@ -5,6 +5,7 @@
 #include "../../include/SxIL2CPP/Core/Bindings.hpp"
 #include "../../include/SxIL2CPP/Core/CacheRegistry.hpp"
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
+#include "../../include/SxIL2CPP/Core/GcHandle.hpp"
 #include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Core/RuntimeLayout.hpp"
 #include "../../include/SxIL2CPP/System/Array.hpp"
@@ -124,6 +125,18 @@ ProbedField ProbeStructField(const Exports& ex,
     return out;
 }
 
+[[nodiscard]] bool IsEnumOrI4Type(const Sx::Type& t) noexcept {
+    const TypeEnum k = t.Kind();
+    if (k == TypeEnum::I4 || k == TypeEnum::Enum) {
+        return true;
+    }
+    if (k == TypeEnum::ValueType) {
+        const Sx::Class cls = t.GetClass();
+        return cls.Valid() && cls.IsEnum();
+    }
+    return false;
+}
+
 size_t ProbeValueSize(const Exports& ex, Il2CppClass* klass, size_t objHeaderSize) noexcept {
     if (!klass) return 0u;
     if (ex.il2cpp_class_value_size) {
@@ -233,7 +246,24 @@ struct PhysicsBindings {
     BoundMethod<Vector3()>     physGetGravity{physicsClass, "get_gravity", 0};
     BoundMethod<void(Vector3)> physSetGravity{physicsClass, "set_gravity", 1};
 
-    // Raycast(Vector3, Vector3, out RaycastHit, float, int) + fallbacks
+    // Raycast(Vector3, Vector3, out RaycastHit, float, int[, QueryTriggerInteraction]) + fallbacks
+    BoundMethod<bool()> physRaycastHit6{
+        [this]() -> const MethodInfo* {
+            const Sx::Class cls(physicsClass.Raw());
+            if (!cls.Valid()) return nullptr;
+            for (const Sx::Method& m : cls.Methods()) {
+                if (m.Name() == "Raycast" && m.ParamCount() == 6u &&
+                    m.ParamType(0u).Kind() == TypeEnum::ValueType &&
+                    m.ParamType(1u).Kind() == TypeEnum::ValueType &&
+                    m.ParamType(2u).IsByRef() &&
+                    m.ParamType(3u).Kind() == TypeEnum::R4 &&
+                    m.ParamType(4u).Kind() == TypeEnum::I4 &&
+                    IsEnumOrI4Type(m.ParamType(5u))) {
+                    return m.Raw();
+                }
+            }
+            return nullptr;
+        }};
     BoundMethod<bool()> physRaycastHit5{
         [this]() -> const MethodInfo* {
             const Sx::Class cls(physicsClass.Raw());
@@ -279,6 +309,23 @@ struct PhysicsBindings {
             }
             return nullptr;
         }};
+    BoundMethod<bool()> physRaycastRayHit5{
+        [this]() -> const MethodInfo* {
+            const Sx::Class cls(physicsClass.Raw());
+            if (!cls.Valid()) return nullptr;
+            for (const Sx::Method& m : cls.Methods()) {
+                if (m.Name() == "Raycast" && m.ParamCount() == 5u &&
+                    m.ParamType(0u).Kind() == TypeEnum::ValueType &&
+                    m.ParamType(0u).GetClass().Name() == "Ray" &&
+                    m.ParamType(1u).IsByRef() &&
+                    m.ParamType(2u).Kind() == TypeEnum::R4 &&
+                    m.ParamType(3u).Kind() == TypeEnum::I4 &&
+                    IsEnumOrI4Type(m.ParamType(4u))) {
+                    return m.Raw();
+                }
+            }
+            return nullptr;
+        }};
     BoundMethod<bool()> physRaycastRayHit4{
         [this]() -> const MethodInfo* {
             const Sx::Class cls(physicsClass.Raw());
@@ -290,6 +337,23 @@ struct PhysicsBindings {
                     m.ParamType(1u).IsByRef() &&
                     m.ParamType(2u).Kind() == TypeEnum::R4 &&
                     m.ParamType(3u).Kind() == TypeEnum::I4) {
+                    return m.Raw();
+                }
+            }
+            return nullptr;
+        }};
+    BoundMethod<bool(Vector3, Vector3, float, int32_t, int32_t)> physRaycastBool5{
+        [this]() -> const MethodInfo* {
+            const Sx::Class cls(physicsClass.Raw());
+            if (!cls.Valid()) return nullptr;
+            for (const Sx::Method& m : cls.Methods()) {
+                if (m.Name() == "Raycast" && m.ParamCount() == 5u &&
+                    m.ParamType(0u).Kind() == TypeEnum::ValueType &&
+                    m.ParamType(1u).Kind() == TypeEnum::ValueType &&
+                    !m.ParamType(2u).IsByRef() &&
+                    m.ParamType(2u).Kind() == TypeEnum::R4 &&
+                    m.ParamType(3u).Kind() == TypeEnum::I4 &&
+                    IsEnumOrI4Type(m.ParamType(4u))) {
                     return m.Raw();
                 }
             }
@@ -342,6 +406,20 @@ struct PhysicsBindings {
         }};
 
     // Linecast
+    BoundMethod<bool()> physLinecastHit5{
+        [this]() -> const MethodInfo* {
+            const Sx::Class cls(physicsClass.Raw());
+            if (!cls.Valid()) return nullptr;
+            for (const Sx::Method& m : cls.Methods()) {
+                if (m.Name() == "Linecast" && m.ParamCount() == 5u &&
+                    m.ParamType(2u).IsByRef() &&
+                    m.ParamType(3u).Kind() == TypeEnum::I4 &&
+                    IsEnumOrI4Type(m.ParamType(4u))) {
+                    return m.Raw();
+                }
+            }
+            return nullptr;
+        }};
     BoundMethod<bool()> physLinecastHit4{
         [this]() -> const MethodInfo* {
             const Sx::Class cls(physicsClass.Raw());
@@ -362,6 +440,20 @@ struct PhysicsBindings {
             for (const Sx::Method& m : cls.Methods()) {
                 if (m.Name() == "Linecast" && m.ParamCount() == 3u &&
                     m.ParamType(2u).IsByRef()) {
+                    return m.Raw();
+                }
+            }
+            return nullptr;
+        }};
+    BoundMethod<bool(Vector3, Vector3, int32_t, int32_t)> physLinecastBool4{
+        [this]() -> const MethodInfo* {
+            const Sx::Class cls(physicsClass.Raw());
+            if (!cls.Valid()) return nullptr;
+            for (const Sx::Method& m : cls.Methods()) {
+                if (m.Name() == "Linecast" && m.ParamCount() == 4u &&
+                    !m.ParamType(2u).IsByRef() &&
+                    m.ParamType(2u).Kind() == TypeEnum::I4 &&
+                    IsEnumOrI4Type(m.ParamType(3u))) {
                     return m.Raw();
                 }
             }
@@ -393,6 +485,20 @@ struct PhysicsBindings {
         }};
 
     // OverlapSphere
+    BoundMethod<Il2CppArray*(Vector3, float, int32_t, int32_t)> physOverlapSphere4{
+        [this]() -> const MethodInfo* {
+            const Sx::Class cls(physicsClass.Raw());
+            if (!cls.Valid()) return nullptr;
+            for (const Sx::Method& m : cls.Methods()) {
+                if (m.Name() == "OverlapSphere" && m.ParamCount() == 4u &&
+                    m.ParamType(1u).Kind() == TypeEnum::R4 &&
+                    m.ParamType(2u).Kind() == TypeEnum::I4 &&
+                    IsEnumOrI4Type(m.ParamType(3u))) {
+                    return m.Raw();
+                }
+            }
+            return nullptr;
+        }};
     BoundMethod<Il2CppArray*(Vector3, float, int32_t)> physOverlapSphere3{
         [this]() -> const MethodInfo* {
             const Sx::Class cls(physicsClass.Raw());
@@ -529,12 +635,12 @@ struct PhysicsBindings {
 
         physicsClass.Reset(); raycastHitClass.Reset();
         physGetGravity.Reset(); physSetGravity.Reset();
-        physRaycastHit5.Reset(); physRaycastHit4.Reset(); physRaycastHit3.Reset();
-        physRaycastRayHit4.Reset();
-        physRaycastBool4.Reset(); physRaycastBool3.Reset(); physRaycastBool2.Reset();
-        physLinecastHit4.Reset(); physLinecastHit3.Reset();
-        physLinecastBool3.Reset(); physLinecastBool2.Reset();
-        physOverlapSphere3.Reset(); physOverlapSphere2.Reset();
+        physRaycastHit6.Reset(); physRaycastHit5.Reset(); physRaycastHit4.Reset(); physRaycastHit3.Reset();
+        physRaycastRayHit5.Reset(); physRaycastRayHit4.Reset();
+        physRaycastBool5.Reset(); physRaycastBool4.Reset(); physRaycastBool3.Reset(); physRaycastBool2.Reset();
+        physLinecastHit5.Reset(); physLinecastHit4.Reset(); physLinecastHit3.Reset();
+        physLinecastBool4.Reset(); physLinecastBool3.Reset(); physLinecastBool2.Reset();
+        physOverlapSphere4.Reset(); physOverlapSphere3.Reset(); physOverlapSphere2.Reset();
 
         physics2dClass.Reset(); raycastHit2dClass.Reset();
         phys2dGetGravity.Reset(); phys2dSetGravity.Reset();
@@ -562,7 +668,54 @@ bool ReadBufField(const uint8_t* buf, size_t bufSize, const ProbedField& pf, T& 
     return true;
 }
 
-void DecodeRaycastHit3D(const uint8_t* buf, size_t bufSize, const HitStructLayout& lo, RaycastHit& outHit) noexcept {
+Il2CppObject* InvokeHitGetCollider(const HitStructLayout& lo,
+                                   Il2CppClass*           hitClass,
+                                   const uint8_t*         unboxedBuf,
+                                   Il2CppObject*          alreadyBoxed) noexcept {
+    if (!lo.getCollider || !unboxedBuf) {
+        return nullptr;
+    }
+
+    // Fast path: direct AOT methodPointer for value-type instance method expects unboxed `this`!
+    const Il2CppMethodPointer directPtr = *reinterpret_cast<const Il2CppMethodPointer*>(lo.getCollider);
+    if (directPtr != nullptr) {
+        SX_TRY {
+            return Sx::Method(lo.getCollider).Invoke<Il2CppObject*>(const_cast<uint8_t*>(unboxedBuf));
+        } SX_CATCH_ALL {
+            return nullptr;
+        }
+    }
+
+    // Fallback: il2cpp_runtime_invoke ALWAYS expects a BOXED Il2CppObject* for value-type `this`!
+    const Exports& ex = GetExports();
+    if (!ex.il2cpp_runtime_invoke) {
+        return nullptr;
+    }
+
+    Il2CppObject*            boxedTarget = alreadyBoxed;
+    Sx::GcRoot<Il2CppObject> boxGuard{};
+    if (boxedTarget == nullptr) {
+        if (!hitClass || !ex.il2cpp_value_box) {
+            return nullptr;
+        }
+        boxedTarget = ex.il2cpp_value_box(hitClass, const_cast<uint8_t*>(unboxedBuf));
+        if (!boxedTarget) {
+            return nullptr;
+        }
+        boxGuard.Reset(boxedTarget);
+        boxedTarget = boxGuard.Valid() ? boxGuard.Get() : boxedTarget;
+    }
+
+    Il2CppException* exc    = nullptr;
+    Il2CppObject*    colObj = ex.il2cpp_runtime_invoke(lo.getCollider, boxedTarget, nullptr, &exc);
+    return (!exc && colObj) ? colObj : nullptr;
+}
+
+void DecodeRaycastHit3D(const uint8_t*         buf,
+                        size_t                 bufSize,
+                        const HitStructLayout& lo,
+                        Il2CppClass*           hitClass,
+                        RaycastHit&            outHit) noexcept {
     outHit = {};
     (void)ReadBufField(buf, bufSize, lo.point, outHit.point);
     (void)ReadBufField(buf, bufSize, lo.normal, outHit.normal);
@@ -581,19 +734,18 @@ void DecodeRaycastHit3D(const uint8_t* buf, size_t bufSize, const HitStructLayou
     }
 
     if (!outHit.collider.Valid() && lo.getCollider) {
-        const Exports& ex = GetExports();
-        if (ex.il2cpp_runtime_invoke) {
-            Il2CppException* exc = nullptr;
-            Il2CppObject* colObj = ex.il2cpp_runtime_invoke(
-                lo.getCollider, const_cast<uint8_t*>(buf), nullptr, &exc);
-            if (!exc && colObj) {
-                outHit.collider = Collider(colObj);
-            }
+        if (Il2CppObject* colObj = InvokeHitGetCollider(lo, hitClass, buf, nullptr)) {
+            outHit.collider = Collider(colObj);
         }
     }
 }
 
-void DecodeRaycastHit2D(const uint8_t* buf, size_t bufSize, const HitStructLayout& lo, RaycastHit2D& outHit) noexcept {
+void DecodeRaycastHit2D(const uint8_t*         buf,
+                        size_t                 bufSize,
+                        const HitStructLayout& lo,
+                        Il2CppClass*           hitClass,
+                        Il2CppObject*          boxedHit,
+                        RaycastHit2D&          outHit) noexcept {
     outHit = {};
     (void)ReadBufField(buf, bufSize, lo.point, outHit.point);
     (void)ReadBufField(buf, bufSize, lo.normal, outHit.normal);
@@ -612,14 +764,8 @@ void DecodeRaycastHit2D(const uint8_t* buf, size_t bufSize, const HitStructLayou
     }
 
     if (!outHit.collider.Valid() && lo.getCollider) {
-        const Exports& ex = GetExports();
-        if (ex.il2cpp_runtime_invoke) {
-            Il2CppException* exc = nullptr;
-            Il2CppObject* colObj = ex.il2cpp_runtime_invoke(
-                lo.getCollider, const_cast<uint8_t*>(buf), nullptr, &exc);
-            if (!exc && colObj) {
-                outHit.collider = Component(colObj);
-            }
+        if (Il2CppObject* colObj = InvokeHitGetCollider(lo, hitClass, buf, boxedHit)) {
+            outHit.collider = Component(colObj);
         }
     }
 }
@@ -799,12 +945,16 @@ bool Physics::Raycast(const Vector3& origin,
     float   distCopy = maxDistance;
     int32_t maskCopy = layerMask;
 
-    Il2CppException* exc = nullptr;
-    Il2CppObject* retObj = nullptr;
+    int32_t          qtiUseGlobal = 0; // QueryTriggerInteraction.UseGlobal = 0
+    Il2CppException* exc          = nullptr;
+    Il2CppObject*    retObj       = nullptr;
 
     if (const MethodInfo* m5 = b.physRaycastHit5.Raw()) {
         void* params[5] = { &origCopy, &dirCopy, hitBuf, &distCopy, &maskCopy };
         retObj = ex.il2cpp_runtime_invoke(m5, nullptr, params, &exc);
+    } else if (const MethodInfo* m6 = b.physRaycastHit6.Raw()) {
+        void* params[6] = { &origCopy, &dirCopy, hitBuf, &distCopy, &maskCopy, &qtiUseGlobal };
+        retObj = ex.il2cpp_runtime_invoke(m6, nullptr, params, &exc);
     } else if (const MethodInfo* m4 = b.physRaycastHit4.Raw()) {
         void* params[4] = { &origCopy, &dirCopy, hitBuf, &distCopy };
         retObj = ex.il2cpp_runtime_invoke(m4, nullptr, params, &exc);
@@ -819,7 +969,7 @@ bool Physics::Raycast(const Vector3& origin,
         return false;
     }
 
-    DecodeRaycastHit3D(hitBuf, bufSize, lo, outHit);
+    DecodeRaycastHit3D(hitBuf, bufSize, lo, b.raycastHitClass.Raw(), outHit);
     return true;
 }
 
@@ -833,22 +983,31 @@ bool Physics::Raycast(const Ray&  ray,
     if (!ex.il2cpp_runtime_invoke) return false;
 
     auto& b = GetPhysicsBindings();
-    if (const MethodInfo* m4 = b.physRaycastRayHit4.Raw()) {
+    const MethodInfo* mRay4 = b.physRaycastRayHit4.Raw();
+    const MethodInfo* mRay5 = mRay4 ? nullptr : b.physRaycastRayHit5.Raw();
+    if (mRay4 || mRay5) {
         const HitStructLayout& lo = b.GetHit3DLayout();
         const size_t bufSize = (lo.valueSize > 0u && lo.valueSize <= kMaxHitBuf) ? lo.valueSize : kMaxHitBuf;
 
         alignas(16) uint8_t hitBuf[kMaxHitBuf]{};
-        Ray     rayCopy  = ray;
-        float   distCopy = maxDistance;
-        int32_t maskCopy = layerMask;
-        void* params[4]  = { &rayCopy, hitBuf, &distCopy, &maskCopy };
+        Ray     rayCopy      = ray;
+        float   distCopy     = maxDistance;
+        int32_t maskCopy     = layerMask;
+        int32_t qtiUseGlobal = 0;
 
-        Il2CppException* exc = nullptr;
-        Il2CppObject* retObj = ex.il2cpp_runtime_invoke(m4, nullptr, params, &exc);
+        Il2CppException* exc    = nullptr;
+        Il2CppObject*    retObj = nullptr;
+        if (mRay4) {
+            void* params[4] = { &rayCopy, hitBuf, &distCopy, &maskCopy };
+            retObj = ex.il2cpp_runtime_invoke(mRay4, nullptr, params, &exc);
+        } else {
+            void* params[5] = { &rayCopy, hitBuf, &distCopy, &maskCopy, &qtiUseGlobal };
+            retObj = ex.il2cpp_runtime_invoke(mRay5, nullptr, params, &exc);
+        }
         if (exc || !UnboxBoolReturn(ex, retObj)) {
             return false;
         }
-        DecodeRaycastHit3D(hitBuf, bufSize, lo, outHit);
+        DecodeRaycastHit3D(hitBuf, bufSize, lo, b.raycastHitClass.Raw(), outHit);
         return true;
     }
 
@@ -863,6 +1022,9 @@ bool Physics::Raycast(const Vector3& origin,
     auto& b = GetPhysicsBindings();
     if (b.physRaycastBool4.Valid()) {
         return CallFastStatic(b.physRaycastBool4, origin, direction, maxDistance, layerMask);
+    }
+    if (b.physRaycastBool5.Valid()) {
+        return b.physRaycastBool5.InvokeStatic(origin, direction, maxDistance, layerMask, 0);
     }
     if (b.physRaycastBool3.Valid()) {
         return CallFastStatic(b.physRaycastBool3, origin, direction, maxDistance);
@@ -888,16 +1050,20 @@ bool Physics::Linecast(const Vector3& start,
     const size_t bufSize = (lo.valueSize > 0u && lo.valueSize <= kMaxHitBuf) ? lo.valueSize : kMaxHitBuf;
 
     alignas(16) uint8_t hitBuf[kMaxHitBuf]{};
-    Vector3 startCopy = start;
-    Vector3 endCopy   = end;
-    int32_t maskCopy  = layerMask;
+    Vector3 startCopy    = start;
+    Vector3 endCopy      = end;
+    int32_t maskCopy     = layerMask;
+    int32_t qtiUseGlobal = 0;
 
-    Il2CppException* exc = nullptr;
-    Il2CppObject* retObj = nullptr;
+    Il2CppException* exc    = nullptr;
+    Il2CppObject*    retObj = nullptr;
 
     if (const MethodInfo* m4 = b.physLinecastHit4.Raw()) {
         void* params[4] = { &startCopy, &endCopy, hitBuf, &maskCopy };
         retObj = ex.il2cpp_runtime_invoke(m4, nullptr, params, &exc);
+    } else if (const MethodInfo* m5 = b.physLinecastHit5.Raw()) {
+        void* params[5] = { &startCopy, &endCopy, hitBuf, &maskCopy, &qtiUseGlobal };
+        retObj = ex.il2cpp_runtime_invoke(m5, nullptr, params, &exc);
     } else if (const MethodInfo* m3 = b.physLinecastHit3.Raw()) {
         void* params[3] = { &startCopy, &endCopy, hitBuf };
         retObj = ex.il2cpp_runtime_invoke(m3, nullptr, params, &exc);
@@ -909,7 +1075,7 @@ bool Physics::Linecast(const Vector3& start,
         return false;
     }
 
-    DecodeRaycastHit3D(hitBuf, bufSize, lo, outHit);
+    DecodeRaycastHit3D(hitBuf, bufSize, lo, b.raycastHitClass.Raw(), outHit);
     return true;
 }
 
@@ -920,6 +1086,9 @@ bool Physics::Linecast(const Vector3& start,
     auto& b = GetPhysicsBindings();
     if (b.physLinecastBool3.Valid()) {
         return CallFastStatic(b.physLinecastBool3, start, end, layerMask);
+    }
+    if (b.physLinecastBool4.Valid()) {
+        return b.physLinecastBool4.InvokeStatic(start, end, layerMask, 0);
     }
     if (b.physLinecastBool2.Valid()) {
         return CallFastStatic(b.physLinecastBool2, start, end);
@@ -938,6 +1107,8 @@ std::vector<Collider> Physics::OverlapSphere(const Vector3& position,
     Il2CppArray* arr = nullptr;
     if (b.physOverlapSphere3.Valid()) {
         arr = b.physOverlapSphere3.InvokeStatic(position, radius, layerMask);
+    } else if (b.physOverlapSphere4.Valid()) {
+        arr = b.physOverlapSphere4.InvokeStatic(position, radius, layerMask, 0);
     } else if (b.physOverlapSphere2.Valid()) {
         arr = b.physOverlapSphere2.InvokeStatic(position, radius);
     }
@@ -1002,13 +1173,21 @@ bool Physics2D::Raycast(const Vector2& origin,
 
     if (exc || !boxed) return false;
 
-    void* unboxed = ex.il2cpp_object_unbox(boxed);
+    Sx::GcRoot<Il2CppObject> boxedGuard(boxed);
+    Il2CppObject* rootedBoxed = boxedGuard.Valid() ? boxedGuard.Get() : boxed;
+
+    void* unboxed = ex.il2cpp_object_unbox(rootedBoxed);
     if (!unboxed) return false;
 
     const HitStructLayout& lo = b.GetHit2DLayout();
     const size_t bufSize = (lo.valueSize > 0u && lo.valueSize <= kMaxHitBuf) ? lo.valueSize : kMaxHitBuf;
 
-    DecodeRaycastHit2D(static_cast<const uint8_t*>(unboxed), bufSize, lo, outHit);
+    DecodeRaycastHit2D(static_cast<const uint8_t*>(unboxed),
+                       bufSize,
+                       lo,
+                       b.raycastHit2dClass.Raw(),
+                       rootedBoxed,
+                       outHit);
     return outHit.collider.Valid() || outHit.colliderId != 0 || outHit.fraction > 0.0f;
 }
 

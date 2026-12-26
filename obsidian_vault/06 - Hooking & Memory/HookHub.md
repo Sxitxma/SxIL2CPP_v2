@@ -69,7 +69,7 @@ Passed by reference as the first parameter to every subscriber callback (`void(H
 | --- | --- |
 | `void SkipOriginal() noexcept` | Prevents `HookHub` from automatically invoking the original function after the subscriber chain completes (for `Ret != void`, returns `ReturnValue()` if set, else default-constructed `Ret{}`). |
 | `void SkipOriginal(U&& value)` (`!is_void_v<Ret>`) | Marks original skipped **and** sets the return value to deliver to the caller. |
-| `void SetReturnValue(U&& value)` (`!is_void_v<Ret>`) | Sets/overrides the return value stored on the context. |
+| `void SetReturnValue(U&& value)` (`!is_void_v<Ret>`) | Sets/overrides the return value stored on the context — works **both** with `SkipOriginal()` and without it (when `!IsSkipped()`, `Dispatch` invokes `Original(args...)` for its side effects and then returns `ReturnValue()`). |
 | `bool HasReturnValue() const noexcept` (`!is_void_v<Ret>`) | Returns `true` if a return value was emplaced. |
 | `const U& ReturnValue() const noexcept` / `U& ReturnValue() noexcept` | Accesses the emplaced return value. |
 | `bool IsSkipped() const noexcept` | Returns whether any subscriber called `SkipOriginal()`. |

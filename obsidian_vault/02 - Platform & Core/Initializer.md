@@ -87,7 +87,7 @@ void                                        CancelInitAsync() noexcept;
 void                                        Shutdown() noexcept;
 [[nodiscard]] bool                          IsInitialized() noexcept;
 [[nodiscard]] uintptr_t                     ModuleBase() noexcept;
-[[nodiscard]] const Platform::ModuleHandle& Module() noexcept;
+[[nodiscard]] Platform::ModuleHandle        Module() noexcept;
 [[nodiscard]] Il2CppDomain*                 RawDomain() noexcept;
 ```
 
@@ -99,7 +99,7 @@ void                                        Shutdown() noexcept;
 | `Shutdown()` | Clean teardown sequence: (1) `CancelInitAsync()`, (2) `Dispatcher::Shutdown()`, (3) `RunShutdownHooks()` in LIFO order **while `IsInitialized()` is still `true`**, (4) clears initialized flag, domain, module base/handle, (5) `ResetRuntimeLayout()`, (6) `ResetExports()`. |
 | `IsInitialized()` | Lock-free atomic check (`memory_order_acquire`) returning `true` while runtime is active. |
 | `ModuleBase()` | Returns the base load address (`uintptr_t`) of the loaded IL2CPP module, or `0`. |
-| `Module()` | Returns a `const Platform::ModuleHandle&` for the active IL2CPP module (useful for `Env::ModuleBuildId(Sx::Module())`). |
+| `Module()` | Returns a `Platform::ModuleHandle` by value from atomics for the active IL2CPP module (useful for `Env::ModuleBuildId(Sx::Module())` without data races). |
 | `RawDomain()` | Returns the cached `Il2CppDomain*` obtained during initialization, or `nullptr`. |
 
 ---

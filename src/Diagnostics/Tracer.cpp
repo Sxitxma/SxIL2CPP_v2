@@ -50,6 +50,7 @@ namespace {
 
 constexpr std::string_view kLogTag          = "Tracer";
 constexpr size_t           kDefaultMaxEvents = 65536u;
+constexpr size_t           kMaxPreReserveCap = 262144u;
 
 // Universal IL2CPP invoker ABI shim:
 //   - Unity <= 2021.x: void* (*)(Il2CppMethodPointer, const MethodInfo*, void*, void**)
@@ -58,18 +59,28 @@ constexpr size_t           kDefaultMaxEvents = 65536u;
 // cleanliness under x64 (Win64/SysV), x86 (cdecl), ARM64 (AAPCS64), and ARM32 (AAPCS).
 using InvokerFn = void* (*)(Il2CppMethodPointer, const MethodInfo*, void*, void**, void*);
 
+#if SX_COMPILER_MSVC
+    #pragma warning(push)
+    #pragma warning(disable : 4324) // structure was padded due to alignment specifier
+#endif
 struct TracedSlot {
-    const MethodInfo*     method       = nullptr;
-    void**                invokerSlot  = nullptr;
-    void*                 origInvoker  = nullptr;
-    std::string           displayName;
-    uintptr_t             va           = 0u;
-    uintptr_t             rva          = 0u;
-    std::atomic<bool>     active{false};
-    std::atomic<uint64_t> callCount{0u};
-    std::atomic<uint64_t> totalNs{0u};
-    std::atomic<uint64_t> maxNs{0u};
+    const MethodInfo* method      = nullptr;
+    void**            invokerSlot = nullptr;
+    void*             origInvoker = nullptr;
+    std::string       displayName;
+    uintptr_t         va          = 0u;
+    uintptr_t         rva         = 0u;
+    std::atomic<bool> active{false};
+    std::atomic<bool> hiddenFromStats{false};
+
+    // Isolate hot write-heavy counters on a separate cache line from read-mostly origInvoker/active.
+    alignas(64) std::atomic<uint64_t> callCount{0u};
+    std::atomic<uint64_t>             totalNs{0u};
+    std::atomic<uint64_t>             maxNs{0u};
 };
+#if SX_COMPILER_MSVC
+    #pragma warning(pop)
+#endif
 
 std::shared_mutex                                                g_slotsMutex;
 std::unordered_map<const MethodInfo*, std::shared_ptr<TracedSlot>> g_activeSlots;
@@ -141,7 +152,10 @@ void PushTraceEvent(const TraceEvent& ev) noexcept {
     if (g_epochNs == 0u) {
         g_epochNs = ev.timestampNs;
     }
-    try {
+    SX_TRY {
+        if (g_eventRing.empty()) {
+            g_eventRing.reserve((std::min)(g_eventCap, kMaxPreReserveCap));
+        }
         if (g_eventRing.size() < g_eventCap) {
             g_eventRing.push_back(ev);
             g_eventCount = g_eventRing.size();
@@ -151,7 +165,7 @@ void PushTraceEvent(const TraceEvent& ev) noexcept {
             g_eventHead              = (g_eventHead + 1u) % g_eventCap;
             g_eventCount             = g_eventCap;
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
 }
 
@@ -426,46 +440,71 @@ bool TraceMethod(const MethodInfo* method) {
         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&InvokerDispatch)));
 
     {
+        std::shared_lock rlock(g_slotsMutex);
+        if (g_activeSlots.find(method) != g_activeSlots.end()) {
+            return true;
+        }
+    }
+
+    // Probe invoker slot, format display metadata, and log OUTSIDE g_slotsMutex
+    // to eliminate hot-path reader stalls and lock-order inversions with log sinks.
+    void** probedSlot = nullptr;
+    void*  probedOrig = nullptr;
+    if (!LocateInvokerSlot(method, probedSlot, probedOrig)) {
+        SX_LOG_WARN(kLogTag, "MethodInfo %p has no hookable invoker_method slot",
+                    static_cast<const void*>(method));
+        return false;
+    }
+
+    std::string      displayName = FormatMethodDisplayName(method);
+    const Sx::Method m(method);
+    const uintptr_t  methodVa    = m.VA();
+    const uintptr_t  methodRva   = m.RVA();
+
+    {
         std::unique_lock lock(g_slotsMutex);
-        if (auto it = g_activeSlots.find(method); it != g_activeSlots.end()) {
+        if (g_activeSlots.find(method) != g_activeSlots.end()) {
             return true;
         }
 
-        void** invokerSlot = nullptr;
-        void*  origInvoker = nullptr;
-        if (!LocateInvokerSlot(method, invokerSlot, origInvoker)) {
-            SX_LOG_WARN(kLogTag, "MethodInfo %p has no hookable invoker_method slot",
-                        static_cast<const void*>(method));
+        void* curInvoker = probedOrig;
+        (void)Platform::SafeMem::ReadNoFault(probedSlot, curInvoker);
+        if (curInvoker == nullptr) {
             return false;
         }
 
         // Reuse existing retired slot if previously traced so historical stats survive
-        // and we never accidentally record InvokerDispatch itself as origInvoker.
+        // (unless Clear() hid them) and we never record InvokerDispatch as origInvoker.
         std::shared_ptr<TracedSlot> slot;
         if (auto rit = g_retiredSlots.find(method); rit != g_retiredSlots.end()) {
             slot = rit->second;
             g_retiredSlots.erase(rit);
-            slot->invokerSlot = invokerSlot;
-            if (SX_STRIP_PAC(origInvoker) != SX_STRIP_PAC(signedDispatch)) {
-                slot->origInvoker = origInvoker;
+            slot->invokerSlot = probedSlot;
+            if (SX_STRIP_PAC(curInvoker) != SX_STRIP_PAC(signedDispatch)) {
+                slot->origInvoker = curInvoker;
+            }
+            if (slot->displayName.empty()) {
+                slot->displayName = std::move(displayName);
+                slot->va          = methodVa;
+                slot->rva         = methodRva;
             }
         } else {
-            if (SX_STRIP_PAC(origInvoker) == SX_STRIP_PAC(signedDispatch)) {
+            if (SX_STRIP_PAC(curInvoker) == SX_STRIP_PAC(signedDispatch)) {
                 return false;
             }
             slot              = std::make_shared<TracedSlot>();
             slot->method      = method;
-            slot->invokerSlot = invokerSlot;
-            slot->origInvoker = origInvoker;
-            slot->displayName = FormatMethodDisplayName(method);
-            const Sx::Method m(method);
-            slot->va          = m.VA();
-            slot->rva         = m.RVA();
+            slot->invokerSlot = probedSlot;
+            slot->origInvoker = curInvoker;
+            slot->displayName = std::move(displayName);
+            slot->va          = methodVa;
+            slot->rva         = methodRva;
         }
 
+        slot->hiddenFromStats.store(false, std::memory_order_relaxed);
         slot->active.store(true, std::memory_order_release);
         g_activeSlots.emplace(method, slot);
-        AtomicStorePtr(invokerSlot, signedDispatch);
+        AtomicStorePtr(probedSlot, signedDispatch);
     }
 
     return true;
@@ -494,9 +533,9 @@ bool UntraceMethod(const MethodInfo* method) noexcept {
         AtomicStorePtr(slot->invokerSlot, slot->origInvoker);
     }
 
-    try {
+    SX_TRY {
         g_retiredSlots.insert_or_assign(method, std::move(slot));
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
     return true;
 }
@@ -547,9 +586,9 @@ void StopAll() noexcept {
         if (slot->invokerSlot != nullptr && slot->origInvoker != nullptr) {
             AtomicStorePtr(slot->invokerSlot, slot->origInvoker);
         }
-        try {
+        SX_TRY {
             g_retiredSlots.insert_or_assign(method, slot);
-        } catch (...) {
+        } SX_CATCH_ALL {
         }
     }
     g_activeSlots.clear();
@@ -570,8 +609,17 @@ void Clear() noexcept {
         slot->callCount.store(0u, std::memory_order_relaxed);
         slot->totalNs.store(0u, std::memory_order_relaxed);
         slot->maxNs.store(0u, std::memory_order_relaxed);
+        slot->hiddenFromStats.store(false, std::memory_order_relaxed);
     }
-    g_retiredSlots.clear();
+    // Preserve origInvoker tombstones in g_retiredSlots so any thread racing with
+    // StopAll() + Clear() (or Shutdown()) still forwards cleanly to origInvoker!
+    for (auto& [_, slot] : g_retiredSlots) {
+        if (!slot) continue;
+        slot->callCount.store(0u, std::memory_order_relaxed);
+        slot->totalNs.store(0u, std::memory_order_relaxed);
+        slot->maxNs.store(0u, std::memory_order_relaxed);
+        slot->hiddenFromStats.store(true, std::memory_order_release);
+    }
 }
 
 void SetMaxEvents(size_t maxEvents) noexcept {
@@ -584,7 +632,7 @@ void SetMaxEvents(size_t maxEvents) noexcept {
     } else if (g_eventRing.size() > g_eventCap) {
         // Keep the newest g_eventCap events chronologically.
         std::vector<TraceEvent> trimmed;
-        try {
+        SX_TRY {
             trimmed.reserve(g_eventCap);
             const size_t total = g_eventCount;
             const size_t drop  = total - g_eventCap;
@@ -594,7 +642,25 @@ void SetMaxEvents(size_t maxEvents) noexcept {
             g_eventRing  = std::move(trimmed);
             g_eventHead  = 0u;
             g_eventCount = g_eventRing.size();
-        } catch (...) {
+        } SX_CATCH_ALL {
+        }
+    } else {
+        // Linearize any previously wrapped ring before push_back grows g_eventRing.
+        if (g_eventHead != 0u && !g_eventRing.empty()) {
+            const size_t pivot = g_eventHead % g_eventRing.size();
+            if (pivot != 0u) {
+                std::rotate(g_eventRing.begin(),
+                            g_eventRing.begin() + static_cast<std::ptrdiff_t>(pivot),
+                            g_eventRing.end());
+            }
+            g_eventHead = 0u;
+        }
+        SX_TRY {
+            const size_t targetReserve = (std::min)(g_eventCap, kMaxPreReserveCap);
+            if (g_eventRing.capacity() < targetReserve) {
+                g_eventRing.reserve(targetReserve);
+            }
+        } SX_CATCH_ALL {
         }
     }
 }
@@ -633,9 +699,13 @@ std::vector<MethodProfileStat> GetStats() {
     std::vector<MethodProfileStat> out;
     out.reserve(g_activeSlots.size() + g_retiredSlots.size());
 
-    auto collect = [&](const std::unordered_map<const MethodInfo*, std::shared_ptr<TracedSlot>>& map) {
+    auto collect = [&](const std::unordered_map<const MethodInfo*, std::shared_ptr<TracedSlot>>& map,
+                       bool                                                                      skipHidden) {
         for (const auto& [method, slot] : map) {
             if (!slot) continue;
+            if (skipHidden && slot->hiddenFromStats.load(std::memory_order_acquire)) {
+                continue;
+            }
             MethodProfileStat st{};
             st.method    = method;
             st.callCount = slot->callCount.load(std::memory_order_relaxed);
@@ -645,8 +715,8 @@ std::vector<MethodProfileStat> GetStats() {
         }
     };
 
-    collect(g_activeSlots);
-    collect(g_retiredSlots);
+    collect(g_activeSlots, false);
+    collect(g_retiredSlots, true);
     return out;
 }
 

@@ -65,7 +65,7 @@ Inherits `Sx::ManagedHandleTag`. Pointer-sized, trivially copyable, satisfies `S
 | Method / Overload | Returns / Behavior |
 | --- | --- |
 | `Transform()`, `(std::nullptr_t)`, `explicit (Il2CppObject*)`, `explicit (Sx::Object)`, `explicit (UnityObject)` | Lightweight handle constructors. |
-| `Raw()`, `Valid()`, `IsAlive()`, `operator bool()`, `operator==` | Handle identity & native `m_CachedPtr` liveness checks. |
+| `Raw()`, `Valid()`, `IsAlive()`, `IsAliveSafe()`, `operator bool()`, `operator==` | Handle identity & native `m_CachedPtr` liveness checks (`IsAliveSafe()` delegates to `UnityObject::IsAliveSafe()` via `SafeMem::ReadNoFault`). |
 | `AsObject()`, `AsUnityObject()` | Converts to [Sx::Object](../03%20-%20API%20&%20Reflection/Object.md) or [UnityObject](UnityObject%20&%20UnityObjectPtr.md). |
 | `Position()` / `SetPosition(const Vector3& pos)` | World-space position (`Vector3::Zero()` if dead). |
 | `LocalPosition()` / `SetLocalPosition(const Vector3& pos)` | Parent-relative local position. |
@@ -91,7 +91,7 @@ Inherits `Sx::ManagedHandleTag`. Base class for `Behaviour`, `Collider`, `Rigidb
 | Method / Overload | Returns / Behavior |
 | --- | --- |
 | `Component()`, `(std::nullptr_t)`, `explicit (Il2CppObject*)`, `explicit (Sx::Object)`, `explicit (UnityObject)` | Lightweight handle constructors. |
-| `Raw()`, `Valid()`, `IsAlive()`, `operator bool()`, `operator==` | Handle identity & liveness. |
+| `Raw()`, `Valid()`, `IsAlive()`, `IsAliveSafe()`, `operator bool()`, `operator==` | Handle identity & liveness (`IsAliveSafe()` uses `SafeMem::ReadNoFault`; inherited by `Behaviour`). |
 | `AsObject()`, `AsUnityObject()` | Converts to `Sx::Object` / `UnityObject`. |
 | `GetTransform()` | Attached `Transform`. |
 | `GetGameObject()` | Owning `GameObject`. |
@@ -135,7 +135,7 @@ Inherits `Sx::ManagedHandleTag`. Pointer-sized, trivially copyable, satisfies `S
 
 | Method / Overload | Description |
 | --- | --- |
-| Constructors + `Raw()`, `Valid()`, `IsAlive()`, `operator bool()`, `operator==`, `AsObject()`, `AsUnityObject()`, `Name()` | Standard Unity handle interface (`Name()` forwards to `AsUnityObject().Name()`). |
+| Constructors + `Raw()`, `Valid()`, `IsAlive()`, `IsAliveSafe()`, `operator bool()`, `operator==`, `AsObject()`, `AsUnityObject()`, `Name()` | Standard Unity handle interface (`Name()` forwards to `AsUnityObject().Name()`). |
 | `GetTransform()` | Attached `Transform`. |
 | `ActiveSelf()` / `ActiveInHierarchy()` / `SetActive(bool active)` | Local and hierarchy active state. |
 | `Layer()` / `SetLayer(int32_t layer)` | 0–31 Unity physics/rendering layer index. |
@@ -157,7 +157,7 @@ Inherits `Sx::ManagedHandleTag`. Pointer-sized, trivially copyable, satisfies `S
 
 | Method / Overload | Description |
 | --- | --- |
-| Constructors + `Raw()`, `Valid()`, `IsAlive()`, `operator bool()`, `operator==`, `AsObject()`, `AsUnityObject()`, `GetTransform()` | Standard Unity handle interface. |
+| Constructors + `Raw()`, `Valid()`, `IsAlive()`, `IsAliveSafe()`, `operator bool()`, `operator==`, `AsObject()`, `AsUnityObject()`, `GetTransform()` | Standard Unity handle interface. |
 | `static Camera Main()` | Returns `Camera.main`. |
 | `static Camera Current()` | Returns `Camera.current` (valid during rendering callbacks). |
 | `static int32_t AllCamerasCount()` | Returns `Camera.allCamerasCount`. |

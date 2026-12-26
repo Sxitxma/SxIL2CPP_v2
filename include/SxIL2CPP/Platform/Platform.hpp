@@ -47,6 +47,20 @@
 #endif
 
 // -----------------------------------------------------------------------------
+// Exception Portability Helpers (supports -fno-exceptions & /EHs-c- _HAS_EXCEPTIONS=0)
+// -----------------------------------------------------------------------------
+#if (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0) && \
+    (defined(__cpp_exceptions) || defined(__EXCEPTIONS) || (defined(_MSC_VER) && defined(_CPPUNWIND)))
+    #define SX_HAS_EXCEPTIONS 1
+    #define SX_TRY try
+    #define SX_CATCH_ALL catch (...)
+#else
+    #define SX_HAS_EXCEPTIONS 0
+    #define SX_TRY if constexpr (true)
+    #define SX_CATCH_ALL else
+#endif
+
+// -----------------------------------------------------------------------------
 // ARM64e Pointer Authentication (PAC) Helpers
 // Active on arm64e toolchains with ptrauth_calls; zero-cost no-op elsewhere.
 // -----------------------------------------------------------------------------

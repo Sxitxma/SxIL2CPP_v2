@@ -6,39 +6,39 @@
 #include "core/assembler/assembler-ia32.h"
 
 #include "TrampolineBridge/ClosureTrampolineBridge/ClosureTrampoline.h"
+#include "TrampolineBridge/ClosureTrampolineBridge/common_bridge_handler.h"
 
 using namespace zz;
 using namespace zz::x86;
 
-ClosureTrampolineEntry *ClosureTrampoline::CreateClosureTrampoline(void *carry_data, void *carry_handler) {
-  ClosureTrampolineEntry *tramp_entry = nullptr;
-  tramp_entry = new ClosureTrampolineEntry;
+ClosureTrampoline *GenerateClosureTrampoline(void *carry_data, void *carry_handler) {
+  auto closure_tramp = new ClosureTrampoline(CLOSURE_TRAMPOLINE_X86, CodeMemBlock{}, carry_data, carry_handler);
+
+  if (!closure_bridge_addr) {
+    closure_bridge_init();
+  }
 
   auto tramp_size = 32;
-  auto tramp_mem = MemoryAllocator::SharedAllocator()->allocateExecMemory(tramp_size);
-  if (tramp_mem == nullptr) {
+  auto tramp_block = gMemoryAllocator.allocExecBlock(tramp_size);
+  if (tramp_block.addr() == 0) {
+    delete closure_tramp;
     return nullptr;
   }
 
 #define _ turbo_assembler_.
-#define __ turbo_assembler_.code_buffer()->
-  TurboAssembler turbo_assembler_(tramp_mem);
+  TurboAssembler turbo_assembler_(tramp_block.addr());
 
-  int32_t offset = (int32_t)((uintptr_t)get_closure_bridge_addr() - ((uintptr_t)tramp_mem + 18));
+  int32_t offset = (int32_t)((uintptr_t)closure_bridge_addr - ((uintptr_t)tramp_block.addr() + 18));
 
   _ sub(esp, Immediate(4, 32));
-  _ mov(Address(esp, 4 * 0), Immediate((int32_t)(uintptr_t)tramp_entry, 32));
+  _ mov(Address(esp, 4 * 0), Immediate((int32_t)(uintptr_t)closure_tramp, 32));
   _ jmp(Immediate(offset, 32));
 
-  tramp_entry->address = tramp_mem;
-  tramp_entry->size = tramp_size;
-  tramp_entry->carry_data = carry_data;
-  tramp_entry->carry_handler = carry_handler;
+  auto *closure_tramp_buffer = turbo_assembler_.code_buffer();
+  DobbyCodePatch((void *)tramp_block.addr(), closure_tramp_buffer->data(), closure_tramp_buffer->size());
 
-  auto closure_tramp_buffer = static_cast<CodeMemBuffer *>(turbo_assembler_.code_buffer());
-  DobbyCodePatch(tramp_mem, (uint8_t *)closure_tramp_buffer->GetBuffer(), closure_tramp_buffer->GetBufferSize());
-
-  return tramp_entry;
+  closure_tramp->buffer = CodeMemBlock(tramp_block.addr(), closure_tramp_buffer->size());
+  return closure_tramp;
 }
 
 #endif

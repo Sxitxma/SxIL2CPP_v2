@@ -22,6 +22,9 @@ std::string Utf16ToUtf8(const Il2CppChar* chars, int32_t len) {
                 ++i;
             }
         }
+        if (cp >= 0xD800u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+        }
 
         if (cp < 0x80u) {
             out.push_back(static_cast<char>(cp));
@@ -52,10 +55,30 @@ std::string ReadManagedStringField(Il2CppObject* obj, const char* fieldName) {
 
     Il2CppClass* klass = ex.il2cpp_object_get_class(obj);
     FieldInfo* field = nullptr;
-    for (Il2CppClass* cur = klass; cur != nullptr;
-         cur = ex.il2cpp_class_get_parent ? ex.il2cpp_class_get_parent(cur) : nullptr) {
-        field = ex.il2cpp_class_get_field_from_name(cur, fieldName);
-        if (field) break;
+    Il2CppClass* cur = klass;
+    for (int depth = 0; cur != nullptr && depth < 64; ++depth) {
+        if (FieldInfo* candidate = ex.il2cpp_class_get_field_from_name(cur, fieldName)) {
+            bool validStringField = true;
+            if (ex.il2cpp_field_get_flags) {
+                const uint32_t flags = static_cast<uint32_t>(ex.il2cpp_field_get_flags(candidate));
+                if ((flags & FieldAttr::Static) != 0u) {
+                    validStringField = false;
+                }
+            }
+            if (validStringField && ex.il2cpp_field_get_type && ex.il2cpp_type_get_type) {
+                const Il2CppType* ft = ex.il2cpp_field_get_type(candidate);
+                if (!ft || static_cast<TypeEnum>(ex.il2cpp_type_get_type(ft) & 0xFF) != TypeEnum::String) {
+                    validStringField = false;
+                }
+            }
+            if (validStringField) {
+                field = candidate;
+                break;
+            }
+        }
+        Il2CppClass* next = ex.il2cpp_class_get_parent ? ex.il2cpp_class_get_parent(cur) : nullptr;
+        if (!next || next == cur) break;
+        cur = next;
     }
     if (!field) return {};
 
@@ -83,10 +106,10 @@ std::string Exception::Message() const {
 
     const Exports& ex = GetExports();
     if (ex.il2cpp_format_exception) {
-        std::vector<char> buf(4096, '\0');
-        ex.il2cpp_format_exception(raw_, buf.data(), static_cast<int>(buf.size()));
-        buf.back() = '\0';
-        return std::string(buf.data());
+        char buf[4096]{};
+        ex.il2cpp_format_exception(raw_, buf, static_cast<int>(sizeof(buf)));
+        buf[sizeof(buf) - 1u] = '\0';
+        return std::string(buf);
     }
     return {};
 }
@@ -116,10 +139,10 @@ std::string Exception::Format() const {
     const Exports& ex = GetExports();
     std::string header;
     if (ex.il2cpp_format_exception) {
-        std::vector<char> buf(4096, '\0');
-        ex.il2cpp_format_exception(raw_, buf.data(), static_cast<int>(buf.size()));
-        buf.back() = '\0';
-        header = buf.data();
+        char buf[4096]{};
+        ex.il2cpp_format_exception(raw_, buf, static_cast<int>(sizeof(buf)));
+        buf[sizeof(buf) - 1u] = '\0';
+        header = buf;
     } else {
         header = Message();
     }

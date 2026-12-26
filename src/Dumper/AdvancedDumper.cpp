@@ -111,6 +111,9 @@ namespace Sx::Dumper
 				}
 			}
 
+			if (!CanReadScalarLiteralKind(kind))
+				return;
+
 			c.w->Lit(" = ");
 			WriteScalar(sc.api, *c.w, kind, ReadLiteral(sc.api, field));
 		}
@@ -209,7 +212,7 @@ namespace Sx::Dumper
 			Writer& w = *c.w;
 			bool open = false;
 
-			try {
+			SXD_TRY {
 				for (const AttrFieldDesc& desc : descs) {
 					alignas(16) unsigned char buffer[16] = {};
 					api.field_get_value(attr, desc.field, buffer);
@@ -239,7 +242,7 @@ namespace Sx::Dumper
 						WriteScalar(api, w, desc.kind, raw);
 					}
 				}
-			} catch (...) {
+			} SXD_CATCH_ALL {
 				// Attribute field read threw: close parens cleanly without aborting the class.
 			}
 
@@ -256,9 +259,9 @@ namespace Sx::Dumper
 			Writer& w = *c.w;
 
 			RtArray* attributes = nullptr;
-			try {
+			SXD_TRY {
 				attributes = api.custom_attrs_construct ? api.custom_attrs_construct(info) : nullptr;
-			} catch (...) {
+			} SXD_CATCH_ALL {
 				attributes = nullptr;
 			}
 			if (api.custom_attrs_free)
@@ -276,9 +279,9 @@ namespace Sx::Dumper
 					continue;
 
 				RtClass* klass = nullptr;
-				try {
+				SXD_TRY {
 					klass = api.object_get_class(attr);
-				} catch (...) {
+				} SXD_CATCH_ALL {
 					klass = nullptr;
 				}
 				if (!klass)
@@ -340,7 +343,7 @@ namespace Sx::Dumper
 			};
 
 			bool ok = false;
-			try {
+			SXD_TRY {
 				for (size_t a = 0; a < count && !without.method && budget; ++a) {
 					const RtImage* image = assemblies[a] ? api.assembly_get_image(assemblies[a]) : nullptr;
 					const size_t classCount = image ? api.image_get_class_count(image) : 0;
@@ -417,7 +420,7 @@ namespace Sx::Dumper
 						}
 					}
 				}
-			} catch (...) {
+			} SXD_CATCH_ALL {
 				ok = false;
 			}
 
@@ -490,27 +493,32 @@ namespace Sx::Dumper
 			SharedContext& sc = *c.sc;
 			Writer& w = *c.w;
 
-			w.Lit("\n\t// Fields\n\n");
-			w.Lit("\t// FieldPattern: ");
-			BeginPattern(c);
-			if (sc.classFieldPattern.length > 0 &&
-			    static_cast<size_t>(sc.classFieldPattern.offset) + sc.classFieldPattern.length <= sc.patternArena.size()) {
-				w.Put(sc.patternArena.data() + sc.classFieldPattern.offset, sc.classFieldPattern.length);
-			} else {
-				w.Put('{');
-				for (size_t i = 0; i < sc.fields.size(); ++i) {
-					if (i)
-						w.Lit(", ");
-					WriteFieldPatternBody(sc, w, sc.fields[i]);
+			w.Lit("\n\t// Fields\n");
+			if (c.opt.FieldPatterns) {
+				w.Lit("\n\t// FieldPattern: ");
+				BeginPattern(c);
+				if (sc.classFieldPattern.length > 0 &&
+				    static_cast<size_t>(sc.classFieldPattern.offset) + sc.classFieldPattern.length <=
+				        sc.patternArena.size()) {
+					w.Put(sc.patternArena.data() + sc.classFieldPattern.offset, sc.classFieldPattern.length);
+				} else {
+					w.Put('{');
+					for (size_t i = 0; i < sc.fields.size(); ++i) {
+						if (i)
+							w.Lit(", ");
+						WriteFieldPatternBody(sc, w, sc.fields[i]);
+					}
+					w.Put('}');
 				}
-				w.Put('}');
-			}
-			EndPattern(c);
+				EndPattern(c);
 
-			if (sc.fields.empty())
+				if (sc.fields.empty())
+					w.Put('\n');
+				else
+					w.Lit("\n\n");
+			} else if (!sc.fields.empty()) {
 				w.Put('\n');
-			else
-				w.Lit("\n\n");
+			}
 
 			const bool hasPrecomputed = sc.fieldPatterns.size() == sc.fields.size();
 			for (size_t i = 0; i < sc.fields.size(); ++i) {
@@ -1039,16 +1047,16 @@ namespace Sx::Dumper
 				}
 
 				bool bodyOpen = false;
-				try {
+				SXD_TRY {
 					CollectClassData(sc, klass, classId, number, imageName);
-					BuildAndLintPatterns(sc, true, options.MethodPatterns,
+					BuildAndLintPatterns(sc, options.FieldPatterns, options.MethodPatterns,
 					                     options.LintPatterns && options.FieldPatterns,
 					                     options.LintPatterns && options.MethodPatterns);
 					sink.WriteClass(bodyOpen);
 					result.PatternCollisions += sc.classPatternCollisions;
 					++classId;
 					++result.Classes;
-				} catch (...) {
+				} SXD_CATCH_ALL {
 					w.Lit("\n\t// [SxDumper] IL2CPP threw while reading this class, the rest of it was skipped\n");
 					if (bodyOpen)
 						w.Lit("}\n");

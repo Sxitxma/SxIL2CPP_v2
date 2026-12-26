@@ -1,6 +1,8 @@
 #pragma once
 
-#include "dobby/common.h"
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
 
 namespace base {
 
@@ -89,3 +91,5 @@ public:
 
   static void VPrint(const char *format, va_list args);
 };
+
+#include "dobby/common.h"

@@ -2,7 +2,7 @@
 
 `Sx::Binary` is an in-process PE, ELF, and Mach-O binary toolkit with zero external disassembler dependencies. Use it to scan native byte or ARM64 patterns, trace call and string cross-references, dump decrypted `global-metadata.dat` from memory, and recover stripped `il2cpp_*` exports so `Sx::Init()` can boot on hardened games.
 
-Included via `#include "./SxIL2CPP_v2/include.h"`. Opt-in via `#define SX_ENABLE_BINARY_ANALYSIS 1` in `config.h` (or `-DSX_ENABLE_BINARY_ANALYSIS=ON`; defaults to `0`, compiling to zero-cost no-op stubs).
+Included via `#include "./SxIL2CPP_v2/binary.h"` (or `#include "./SxIL2CPP_v2/include.h"`). Opt-in via `#define SX_ENABLE_BINARY_ANALYSIS 1` in `config.h` (or `-DSX_ENABLE_BINARY_ANALYSIS=ON`; defaults to `0`, compiling to zero-cost no-op stubs).
 
 > [!TIP]
 > For normal C# classes, fields, and methods, use IL2CPP metadata queries ([ResolverAndPatterns.md](ResolverAndPatterns.md)) — they work across all 4 platforms and survive execute-only memory (XOM). For patching bytes or instructions, use `Sx::Memory::Patch` ([Hooking.md](Hooking.md)).

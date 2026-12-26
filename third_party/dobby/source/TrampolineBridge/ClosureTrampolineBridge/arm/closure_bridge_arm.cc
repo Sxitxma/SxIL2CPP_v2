@@ -10,22 +10,12 @@
 using namespace zz;
 using namespace zz::arm;
 
-static asm_func_t closure_bridge = nullptr;
+void closure_bridge_init() {
+  if (closure_bridge_addr)
+    return;
 
-asm_func_t get_closure_bridge_addr() {
-
-  // if already initialized, just return.
-  if (closure_bridge)
-    return closure_bridge;
-
-// check if enable the inline-assembly closure_bridge_template
-#if ENABLE_CLOSURE_BRIDGE_TEMPLATE
-  extern void closure_bridge_tempate();
-  closure_bridge = closure_bridge_template;
-// otherwise, use the Assembler build the closure_bridge
-#else
 #define _ turbo_assembler_.
-  TurboAssembler turbo_assembler_(0);
+  TurboAssembler turbo_assembler_((addr_t)0);
 
   _ sub(sp, sp, Operand(14 * 4));
   _ str(lr, MemOperand(sp, 13 * 4));
@@ -79,12 +69,10 @@ asm_func_t get_closure_bridge_addr() {
   // auto switch A32 & T32 with `least significant bit`, refer `docs/A32_T32_states_switch.md`
   _ mov(pc, Operand(r12));
 
-  auto code = AssemblyCodeBuilder::FinalizeFromTurboAssembler(&turbo_assembler_);
-  closure_bridge = (asm_func_t)code->addr;
+  auto closure_bridge_blk = AssemblerCodeBuilder::FinalizeFromTurboAssembler(&turbo_assembler_);
+  closure_bridge_addr = (asm_func_t)closure_bridge_blk.addr();
 
-  DEBUG_LOG("[closure bridge] closure bridge at %p", closure_bridge);
-#endif
-  return closure_bridge;
+  DEBUG_LOG("[closure bridge] closure bridge at %p", closure_bridge_addr);
 }
 
 #endif

@@ -85,11 +85,15 @@ void CollectInstanceFields(const Exports& ex,
         if (info.type && ex.il2cpp_type_get_type) {
             info.kind = static_cast<TypeEnum>(ex.il2cpp_type_get_type(info.type) & 0xFF);
         }
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
             out.push_back(info);
         } catch (...) {
             break;
         }
+#else
+        out.push_back(info);
+#endif
     }
 }
 
@@ -194,7 +198,10 @@ void ProbeMethodAbi(const Exports& ex, const Il2CppImage* corlib) noexcept {
         Il2CppClass* expectedKlass = ex.il2cpp_method_get_declaring_type(m);
         if (!expectedName || !expectedKlass) continue;
 
-        const void* const* words = reinterpret_cast<const void* const*>(m);
+        const void* words[5]{};
+        if (!Platform::SafeMem::ReadNoFault(m, words)) {
+            continue;
+        }
         if (words[3] == expectedName && words[4] == expectedKlass) {
             g_layout.staticMethodHasDummyThis = false;
             baseSize = (sizeof(void*) == 8) ? 88u : 48u;
@@ -383,11 +390,71 @@ void ProbeListLayout(const Exports& ex, const Il2CppImage* corlib, size_t objHdr
     }
 }
 
+bool ProbeDictionaryEntryFreeUsesNext(const Exports& ex, Il2CppClass* dictClass) noexcept {
+    // Tier 3 default follows BCL era: CoreFX (>=2021.2) uses uint hashCode + next < -1; Mono (<2021.2) uses int hashCode < 0.
+    const bool fallbackCoreFx = !g_layout.staticMethodHasDummyThis;
+    if (!dictClass) return fallbackCoreFx;
+
+    // Tier 1: Inspect nested Dictionary`2.Entry struct's leading hashCode field type (U4 = CoreFX, I4 = Mono).
+    if (ex.il2cpp_class_get_nested_types && ex.il2cpp_class_get_fields) {
+        Il2CppClass* namedEntry      = nullptr;
+        Il2CppClass* structuralEntry = nullptr;
+        void*        nIter           = nullptr;
+
+        while (Il2CppClass* nested = ex.il2cpp_class_get_nested_types(dictClass, &nIter)) {
+            const char* nm = ex.il2cpp_class_get_name ? ex.il2cpp_class_get_name(nested) : nullptr;
+            if (nm && (std::strcmp(nm, "Entry") == 0 || std::strncmp(nm, "Entry`", 6) == 0)) {
+                namedEntry = nested;
+                break;
+            }
+            if (!structuralEntry &&
+                (!ex.il2cpp_class_is_valuetype || ex.il2cpp_class_is_valuetype(nested))) {
+                std::vector<InstanceFieldInfo> nFields;
+                CollectInstanceFields(ex, nested, nFields);
+                if (nFields.size() >= 4u &&
+                    (nFields[0].kind == TypeEnum::U4 || nFields[0].kind == TypeEnum::I4) &&
+                    nFields[1].kind == TypeEnum::I4) {
+                    structuralEntry = nested;
+                }
+            }
+        }
+
+        if (Il2CppClass* entryCls = namedEntry ? namedEntry : structuralEntry) {
+            std::vector<InstanceFieldInfo> eFields;
+            CollectInstanceFields(ex, entryCls, eFields);
+            size_t   bestOff  = RuntimeLayout::kInvalidOffset;
+            TypeEnum bestKind = TypeEnum::End;
+            for (const auto& f : eFields) {
+                if (f.kind != TypeEnum::U4 && f.kind != TypeEnum::I4) continue;
+                if (bestKind == TypeEnum::End ||
+                    (f.offset != RuntimeLayout::kInvalidOffset && f.offset < bestOff)) {
+                    bestOff  = f.offset;
+                    bestKind = f.kind;
+                }
+            }
+            if (bestKind == TypeEnum::U4) return true;
+            if (bestKind == TypeEnum::I4) return false;
+        }
+    }
+
+    // Tier 2: Inspect Dictionary`2 field naming convention (_entries/_buckets = CoreFX, entries/buckets = Mono).
+    if (ProbeFieldOffset(ex, dictClass, {"_entries", "_buckets"}) != RuntimeLayout::kInvalidOffset) {
+        return true;
+    }
+    if (ProbeFieldOffset(ex, dictClass, {"entries", "buckets"}) != RuntimeLayout::kInvalidOffset) {
+        return false;
+    }
+
+    return fallbackCoreFx;
+}
+
 void ProbeDictionaryLayout(const Exports& ex, const Il2CppImage* corlib, size_t objHdr, size_t ptrSize) noexcept {
     auto& out = g_layout.dictionary;
     Il2CppClass* dictClass = (corlib && ex.il2cpp_class_from_name)
         ? ex.il2cpp_class_from_name(corlib, "System.Collections.Generic", "Dictionary`2")
         : nullptr;
+
+    out.entryFreeUsesNext = ProbeDictionaryEntryFreeUsesNext(ex, dictClass);
 
     // Tier 1: Multi-name probe (CoreFX / Mono / Unity 6)
     if (dictClass) {
@@ -434,10 +501,14 @@ void ProbeDictionaryLayout(const Exports& ex, const Il2CppImage* corlib, size_t 
                             out.entries = f.offset;
                         }
                     } else {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
                         try {
                             unknownSzArrays.push_back(f.offset);
                         } catch (...) {
                         }
+#else
+                        unknownSzArrays.push_back(f.offset);
+#endif
                     }
                 } else if (f.kind == TypeEnum::I4 && i4Count < 4) {
                     i4Offsets[i4Count++] = f.offset;
@@ -813,6 +884,8 @@ std::string RuntimeLayout::Summary() const {
     out.append(", freeList=");   AppendOffsetHex(out, dictionary.freeList);
     out.append(", freeCount=");  AppendOffsetHex(out, dictionary.freeCount);
     out.append(", version=");    AppendOffsetHex(out, dictionary.version);
+    out.append(", entryFreeUsesNext=");
+    out.append(dictionary.entryFreeUsesNext ? "true" : "false");
     out.push_back('\n');
 
     out.append("  Delegate[");

@@ -24,16 +24,6 @@
     #include <Windows.h>
 #elif SX_PLATFORM_IOS
     #include <mach/mach.h>
-    #if defined(__has_include)
-        #if __has_include(<mach/mach_vm.h>)
-            #include <mach/mach_vm.h>
-            #define SX_META_HAS_MACH_VM 1
-        #else
-            #define SX_META_HAS_MACH_VM 0
-        #endif
-    #else
-        #define SX_META_HAS_MACH_VM 0
-    #endif
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
     #include <cstdlib>
 #endif
@@ -99,6 +89,8 @@ bool ValidateHeaderAndInferSize(const uint8_t*        ptr,
 
     // Inspect extended header (offset, size) pairs up to first table offset (clamped to 264 bytes)
     // to infer complete metadata file size when scanning live process memory.
+    // Dynamically shrink headerLimit on every positive table offset so 248-byte v27 headers
+    // or reordered tables never misparse table data as header fields.
     size_t headerLimit = 264u;
     if (hdr.stringLiteralOffset > 0 && static_cast<size_t>(hdr.stringLiteralOffset) < headerLimit) {
         headerLimit = static_cast<size_t>(hdr.stringLiteralOffset);
@@ -114,13 +106,17 @@ bool ValidateHeaderAndInferSize(const uint8_t*        ptr,
     }
 
     if (headerLimit >= kMinHeaderBytes) {
-        const size_t pairBytes = (headerLimit - 8u) & ~size_t{7u};
-        const size_t pairCount = pairBytes / 8u;
+        const size_t pairBytes    = (headerLimit - 8u) & ~size_t{7u};
+        const size_t pairCount    = pairBytes / 8u;
         int32_t      rawPairs[64 * 2]{};
         const size_t clampedPairs = (std::min<size_t>)(pairCount, 64u);
         if (clampedPairs > 0u &&
             Platform::SafeMem::ReadNoFault(ptr + 8u, rawPairs, clampedPairs * 2u * sizeof(int32_t))) {
             for (size_t i = 0u; i < clampedPairs; ++i) {
+                const size_t pairFileOff = 8u + i * 8u;
+                if (pairFileOff + 8u > headerLimit) {
+                    break;
+                }
                 const int32_t off = rawPairs[i * 2u];
                 const int32_t sz  = rawPairs[i * 2u + 1u];
                 if (off < 0 || sz < 0) {
@@ -128,7 +124,13 @@ bool ValidateHeaderAndInferSize(const uint8_t*        ptr,
                     if (knownSize == 0u) return false;
                     break;
                 }
-                if (off > 0 && static_cast<size_t>(off) >= headerLimit) {
+                if (off > 0 && static_cast<size_t>(off) >= kMinHeaderBytes) {
+                    if (static_cast<size_t>(off) < headerLimit) {
+                        headerLimit = static_cast<size_t>(off);
+                        if (pairFileOff + 8u > headerLimit) {
+                            break;
+                        }
+                    }
                     const uint64_t end64 = static_cast<uint64_t>(static_cast<uint32_t>(off)) +
                                            static_cast<uint64_t>(static_cast<uint32_t>(sz));
                     if (end64 <= static_cast<uint64_t>(kMaxMetadataBytes) &&
@@ -194,8 +196,15 @@ bool TryScanRegionForMetadata(uintptr_t           regionBase,
         GlobalMetadataHeader hdr{};
         size_t               inferredSize = 0u;
         if (ValidateHeaderAndInferSize(candidate, 0u, hdr, inferredSize)) {
-            const size_t boundedSize = (std::min)(inferredSize, regionSize - off);
-            GlobalMetadataView v     = GlobalMetadataView::FromBuffer(candidate, boundedSize);
+            // Do not clamp inferredSize down to regionSize - off when a decrypted metadata
+            // allocation spans multiple adjacent VMAs (e.g. partial VirtualProtect/mprotect/COW);
+            // verify full multi-VMA readability via SafeMem::IsReadable instead.
+            const size_t availInRegion = regionSize - off;
+            if (inferredSize > availInRegion &&
+                !Platform::SafeMem::IsReadable(candidate, inferredSize)) {
+                continue;
+            }
+            GlobalMetadataView v = GlobalMetadataView::FromBuffer(candidate, inferredSize);
             if (v.Valid()) {
                 outView = v;
                 return true;
@@ -206,8 +215,23 @@ bool TryScanRegionForMetadata(uintptr_t           regionBase,
 }
 
 std::FILE* OpenBinaryWrite(const std::string& path) noexcept {
+    if (path.empty()) return nullptr;
     std::FILE* fp = nullptr;
-#if defined(_MSC_VER)
+#if SX_PLATFORM_WINDOWS
+    const int wideLen = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wideLen <= 0) return nullptr;
+    std::wstring wpath(static_cast<size_t>(wideLen), L'\0');
+    if (::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wideLen) <= 0) {
+        return nullptr;
+    }
+    #if defined(_MSC_VER)
+    if (_wfopen_s(&fp, wpath.c_str(), L"wb") != 0) {
+        return nullptr;
+    }
+    #else
+    fp = _wfopen(wpath.c_str(), L"wb");
+    #endif
+#elif defined(_MSC_VER)
     if (fopen_s(&fp, path.c_str(), "wb") != 0) {
         return nullptr;
     }
@@ -284,6 +308,7 @@ GlobalMetadataView GlobalMetadataView::FindInMemory() {
         size_t    size  = 0;
     };
     std::vector<MapRegion> deferredAnon;
+    std::vector<MapRegion> deferredContainers;
 
     char line[1024]{};
     while (std::fgets(line, static_cast<int>(sizeof(line)), fp) != nullptr) {
@@ -296,17 +321,37 @@ GlobalMetadataView GlobalMetadataView::FindInMemory() {
         const char* perms = endPtr + 1;
         if (perms[0] != 'r' || perms[2] == 'x') continue; // Readable non-executable regions only
 
-        const size_t regSize = static_cast<size_t>(end - start);
-        if (regSize < kMinHeaderBytes || regSize > kMaxMetadataBytes) continue;
+        const uint64_t span64 = end - start;
+        if (span64 < kMinHeaderBytes || span64 > kMaxMetadataBytes) continue;
+        const size_t regSize = static_cast<size_t>(span64);
 
-        const std::string_view sv(line);
+        std::string_view sv(line);
+        while (!sv.empty() && (sv.back() == '\n' || sv.back() == '\r')) {
+            sv.remove_suffix(1u);
+        }
+
         if (sv.find("global-metadata") != std::string_view::npos) {
             if (TryScanRegionForMetadata(static_cast<uintptr_t>(start), regSize, found)) {
                 std::fclose(fp);
                 return found;
             }
         } else if (sv.find("[anon") != std::string_view::npos || sv.find('/') == std::string_view::npos) {
-            deferredAnon.push_back(MapRegion{static_cast<uintptr_t>(start), regSize});
+            if (sv.find("[vvar") == std::string_view::npos &&
+                sv.find("[vdso") == std::string_view::npos) {
+                deferredAnon.push_back(MapRegion{static_cast<uintptr_t>(start), regSize});
+            }
+        } else if (sv.find("/dev/") == std::string_view::npos) {
+            // Android Unity maps global-metadata.dat directly from base.apk / split_config.*.apk,
+            // .obb expansion archives, or renamed cache/data files.
+            const bool isContainerOrData =
+                sv.find(".apk") != std::string_view::npos ||
+                sv.find(".obb") != std::string_view::npos ||
+                sv.find(".dat") != std::string_view::npos ||
+                sv.find(".bin") != std::string_view::npos ||
+                !sv.ends_with(".so");
+            if (isContainerOrData) {
+                deferredContainers.push_back(MapRegion{static_cast<uintptr_t>(start), regSize});
+            }
         }
     }
     std::fclose(fp);
@@ -316,23 +361,27 @@ GlobalMetadataView GlobalMetadataView::FindInMemory() {
             return found;
         }
     }
+    for (const MapRegion& reg : deferredContainers) {
+        if (TryScanRegionForMetadata(reg.start, reg.size, found)) {
+            return found;
+        }
+    }
 
 #elif SX_PLATFORM_IOS
-    #if SX_META_HAS_MACH_VM
-    mach_vm_address_t addr = 0;
+    vm_address_t addr = 0;
     while (true) {
-        mach_vm_size_t             regSize = 0;
+        vm_size_t                      regSize   = 0;
         vm_region_basic_info_data_64_t info{};
-        mach_msg_type_number_t     infoCount = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t                objName   = MACH_PORT_NULL;
+        mach_msg_type_number_t         infoCount = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t                    objName   = MACH_PORT_NULL;
 
-        const kern_return_t kr = mach_vm_region(
+        const kern_return_t kr = vm_region_64(
             mach_task_self(), &addr, &regSize, VM_REGION_BASIC_INFO_64,
             reinterpret_cast<vm_region_info_t>(&info), &infoCount, &objName);
-        if (kr != KERN_SUCCESS) break;
-        if (objName != MACH_PORT_NULL) {
+        if (MACH_PORT_VALID(objName)) {
             mach_port_deallocate(mach_task_self(), objName);
         }
+        if (kr != KERN_SUCCESS) break;
 
         if ((info.protection & VM_PROT_READ) != 0 &&
             (info.protection & VM_PROT_EXECUTE) == 0 &&
@@ -343,10 +392,9 @@ GlobalMetadataView GlobalMetadataView::FindInMemory() {
             }
         }
 
-        if (regSize == 0u || addr > (std::numeric_limits<mach_vm_address_t>::max)() - regSize) break;
+        if (regSize == 0u || addr > (std::numeric_limits<vm_address_t>::max)() - regSize) break;
         addr += regSize;
     }
-    #endif
 #endif
 
     return found;

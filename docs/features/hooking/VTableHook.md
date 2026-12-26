@@ -34,7 +34,7 @@ Sx::Class baseEnemy = Sx::Image::AssemblyCSharp().Class("EnemyBase");
 Sx::Method takeDamage = baseEnemy.Method("TakeDamage", 1);
 
 Sx::Hook::VTableHook g_dmgHook;
-// propagateSubclasses = true also patches initialized child classes' vtables:
+// propagateSubclasses = true also patches inherited child vtable slots (leaving distinct overrides intact):
 bool ok = g_dmgHook.Install(baseEnemy.Raw(), takeDamage.Raw(),
                             reinterpret_cast<void*>(&OnTakeDamage), true);
 size_t slotsPatched = g_dmgHook.PatchedVTableSlotCount();
@@ -66,6 +66,7 @@ if (g_instHook.Install(enemyObj.Raw(), baseVirtualMethod.Raw(),
 
 - Never touches executable code pages and needs no MinHook, Dobby, or Titanox—meaning it consumes **0 of the 6 hardware slots** on non-jailbroken iOS.
 - Only intercepts calls dispatched through `MethodInfo::methodPointer` (such as Unity's `il2cpp_runtime_invoke` callbacks) or virtual/interface vtables; direct AOT calls to non-virtual C# methods bypass it.
+- When `propagateSubclasses = true`, `VTableHook` only propagates into derived/implementer vtable slots that still inherit the same pre-hook `methodPtr`, so subclasses with their own distinct override are never misrouted into a single-original detour.
 - Keep the `VTableHook` object alive while you want the hook active; destroying it restores all patched pointers automatically.
 
 ## See Also

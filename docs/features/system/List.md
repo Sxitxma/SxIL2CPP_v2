@@ -13,7 +13,8 @@ Sx::List<Sx::String> names = { "Alpha", "Beta" };        // Allocates C# List<st
 names.Add("Gamma");                                      // Calls cached List<T>.Add
 names.push_back("Delta");                                // Alias for Add
 
-names.Set(1, "Bravo");                                   // Bounds-checked + write barrier + _version bump
+names[1] = "Bravo";                                      // ElementProxy: GC write barrier + _version bump
+names.Set(0, "Alpha2");                                  // Explicit bounds-checked write + _version bump
 if (names.Contains("Gamma")) {
     names.RemoveAt(0);
 }
@@ -66,14 +67,14 @@ syncMethod.Invoke<void>(networkObj, root);               // Auto-unwraps GcRoot 
 | `List<T>::New(capacity = 0)` / `{ ... }` | Allocates and constructs a managed `List<T>`. |
 | `Raw()` / `Valid()` / `AsObject()` | Extracts `Il2CppObject*`, checks non-null, or returns `Sx::Object`. |
 | `Count()` / `Capacity()` / `Empty()` / `Items()` | Reads `_size`, backing capacity, empty state, or backing `Array<T>`. |
-| `At(index)` / `operator[](index)` / `Set(index, value)` | Element read/write; `Set()` applies the GC write barrier and bumps `_version`. |
+| `At(index)` / `operator[](index)` / `Set(index, value)` | Element read/write; `Set()` and `operator[]` (`ElementProxy` for managed refs, `T&` for values) enforce GC write barriers and `_version` bumps. |
 | `Add(val)` / `push_back(val)` / `RemoveAt(i)` / `Clear()` / `Contains(val)` | Calls cached managed `List<T>` methods (`Add` auto-boxes when `T == Sx::Object`). |
 | `AsSpan()` / `begin()` / `end()` / `ToVector()` | Snapshot `std::span<T>`, non-torn range-for iteration, or copy to `std::vector<T>`. |
-| `Pin()` → `PinnedListView<T>` | Move-only RAII `GcPinned<Il2CppArray>` view (`Data()`, `Span()`, `Size()`, `At()`, `Release()`, range-for). |
+| `Pin()` → `PinnedListView<T>` | Move-only RAII `GcPinned<Il2CppArray>` view (`Data()`, `Span()`, `Size()`, `At()`, `Set()`, `operator[]`, `Release()`, range-for). |
 
 ## Good to Know
 
-- Use `Set(i, val)` rather than `list[i] = val` when writing managed handles so the GC write barrier and `_version` counter stay valid.
+- For managed handle elements, `list[i] = val` returns a write-barrier `ElementProxy` that calls `Set(i, val)` and bumps `_version` automatically (and `AsSpan()` / `begin()` expose `const T` so raw spans cannot bypass the GC write barrier).
 - Keep `PinnedListView<T>` scopes short — it pins the backing array in the GC heap until it leaves scope or `Release()` is called.
 - `Sx::List<T>` is a non-owning handle (`sizeof == void*`); wrap `list.Raw()` in `Sx::GcRoot<Il2CppObject>` to store it across frames.
 

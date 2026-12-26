@@ -103,17 +103,19 @@ Non-owning runtime-layout-aware view over live managed memory storing ``System.N
 
 ### 4. `Sx::System::Nullable<T>`
 
-Value wrapper for ``System.Nullable`1<T>``. Direct fields follow Mono order (`{ T value; bool hasValue; }`) for legacy compatibility; **always prefer `ReadFrom`/`WriteTo`, `NullableView<T>`, or `NullableLayout<T>` when accessing live managed memory across Unity 2018–6000+!**
+Runtime-layout-aware value wrapper for ``System.Nullable`1<T>`` (`alignas(alignof(T)) uint8_t storage[sizeof(T) + alignof(T)]`). Its internal byte representation dynamically matches `Sx::Layout().nullableHasValueFirst` (`{bool hasValue, pad, T value}` on CoreFX / Unity 2021.2+ / Unity 6, and `{T value, bool hasValue, pad}` on Mono / .NET 4.x), and integrates with `TypeMapTraits<Nullable<T>>` (`ModernTypes.hpp`) and ECMA-335 boxing/unboxing (`Object::Box` / `Object::Unbox` / `Method::TryRuntimeInvoke` / `BoundMethod::TryInvoke`).
 
 | Member | Signature | Description |
 |---|---|---|
-| Fields | `T value{}; bool hasValue = false;` | Direct value storage |
-| Constructors | `constexpr Nullable() noexcept = default`<br>`constexpr Nullable(const T& val) noexcept` | Default (`hasValue = false`) or populated (`hasValue = true`) |
-| `HasValue()` / `operator bool()` | `[[nodiscard]] constexpr bool HasValue() const noexcept` | Returns `hasValue` |
-| `Value()` | `[[nodiscard]] constexpr const T& Value() const noexcept` | Returns `value` |
-| `ValueOr(fallback)` | `[[nodiscard]] constexpr T ValueOr(const T& fallback) const noexcept` | Returns `hasValue ? value : fallback` |
-| `ReadFrom(addr)` | `[[nodiscard]] static Nullable<T> ReadFrom(const void* addr) noexcept` (`trivially_copyable`) | Layout-aware read via `NullableLayout<T>` |
-| `WriteTo(addr)` | `void WriteTo(void* addr) const noexcept` (`trivially_copyable`) | Layout-aware write (`Write` if `hasValue`, else `Clear`) |
+| Storage | `uint8_t storage[sizeof(T) + alignof(T)]{};` | Dynamically formatted according to `Sx::Layout().nullableHasValueFirst` |
+| Constructors | `constexpr Nullable() noexcept = default`<br>`constexpr Nullable(std::nullopt_t) noexcept`<br>`Nullable(const T& val) noexcept` | Default/nullopt (`HasValue() == false`) or populated (`Set(val)`) |
+| `HasValue()` / `operator bool()` | `[[nodiscard]] bool HasValue() const noexcept` | Reads `hasValue` via `NullableLayout<T>::ReadHasValue(storage)` |
+| `Value()` / `ValueOr(fallback)` | `[[nodiscard]] T Value() const noexcept`<br>`[[nodiscard]] T ValueOr(const T& fallback) const noexcept` | Reads `value` or returns `fallback` when empty |
+| `ToOptional()` | `[[nodiscard]] std::optional<T> ToOptional() const noexcept` | Converts to `std::optional<T>` |
+| `Set(val)` / `Reset()` | `void Set(const T& val) noexcept`<br>`void Reset() noexcept` | Populates `storage` via `NullableLayout<T>::Write` or zeroes `storage` |
+| `RawStorage()` | `const void* RawStorage() const noexcept` / `void*` | Direct pointer to raw runtime-formatted bytes |
+| `ReadFrom(addr)` / `WriteTo(addr)` | `[[nodiscard]] static Nullable<T> ReadFrom(const void* addr) noexcept`<br>`void WriteTo(void* addr) const noexcept` | Layout-aware read/write to live managed memory |
+| `operator==` | `bool operator==(const Nullable& rhs) const noexcept`<br>`bool operator==(std::nullopt_t) const noexcept` | Value and nullopt equality |
 
 ---
 
@@ -181,7 +183,7 @@ void OnProcessPacket(Il2CppObject* self, Sx::System::ReadOnlySpan<uint8_t> paylo
 
 > [!WARNING]
 > **Pitfalls & Gotchas**
-> - **Don't read live memory directly into `Nullable<T>` via `Field::Get<Nullable<T>>()`**: `Nullable<T>`'s raw struct layout is Mono order (`{value, hasValue}`), which is **backwards** on Unity 2021.2+/Unity 6 CoreFX! Always use `NullableView<T>(rawFieldAddr)`, `NullableLayout<T>::Read(rawFieldAddr)`, or `Nullable<T>::ReadFrom(rawFieldAddr)`.
+> - **ECMA-335 `Nullable<T>` boxing semantics**: In IL2CPP/.NET, boxing an empty `Nullable<T>` produces `nullptr`, and boxing a non-empty `Nullable<T>` produces a boxed **`T`** (not a boxed `Nullable<T>` struct!). `Object::Box`, `Object::Unbox<Nullable<T>>()`, and `TryRuntimeInvoke<Nullable<T>>()` handle this automatically via `Detail::NullableTraits`.
 > - **`Span<T>` is stack-scoped (`ref struct`)**: Never store a `Span<T>` or `ReadOnlySpan<T>` pointer beyond the current hook/callback call — the underlying managed array or `stackalloc` buffer may be moved or popped immediately after the function returns. Copy bytes out if you need them later.
 > - **`Nullable<T>` with `T` smaller than `alignof` padding**: `NullableLayout<T>::Size()` computes `sizeof(T) + alignof(T)` (accurate for primitives and standard structs like `int32_t`, `float`, `double`, `Vector3`, `DateTime`).
 

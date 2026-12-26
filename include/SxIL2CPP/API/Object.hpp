@@ -16,6 +16,7 @@ namespace Sx {
 
 namespace Detail {
 [[nodiscard]] Il2CppObject* ValueBoxRaw(Il2CppClass* klass, void* data) noexcept;
+[[nodiscard]] bool          ValidateObjectUnboxSize(Il2CppObject* obj, size_t expectedSize) noexcept;
 } // namespace Detail
 
 // -----------------------------------------------------------------------------
@@ -96,24 +97,33 @@ public:
     // Boxing & Unboxing
     template <typename T>
     [[nodiscard]] T Unbox() const noexcept {
-        if (!raw_) return T{};
-        using Decayed = std::decay_t<T>;
-        if constexpr (ManagedHandle<Decayed>) {
+        using Decayed = std::remove_cvref_t<T>;
+        if constexpr (Detail::NullableTraits<Decayed>::kIsNullable) {
+            return Detail::NullableTraits<Decayed>::Unbox(raw_);
+        } else if constexpr (ManagedHandle<Decayed>) {
+            if (!raw_) return T{};
             return Detail::FromRawHandle<Decayed>(raw_);
         } else {
+            if (!raw_ || !Detail::ValidateObjectUnboxSize(raw_, sizeof(T))) return T{};
             void* ptr = Detail::ObjectUnboxRaw(raw_);
             if (!ptr) return T{};
             T value{};
             std::memcpy(&value, ptr, sizeof(T));
             return value;
         }
-    }
+     }
 
     template <typename T>
     [[nodiscard]] static Object Box(Sx::Class valueTypeClass, const T& value) noexcept {
-        if (!valueTypeClass.Valid()) return {};
-        T copy = value;
-        return Object(Detail::ValueBoxRaw(valueTypeClass.Raw(), &copy));
+        using Decayed = std::remove_cvref_t<T>;
+        if constexpr (Detail::NullableTraits<Decayed>::kIsNullable &&
+                      requires { Detail::NullableTraits<Decayed>::Box(valueTypeClass.Raw(), value); }) {
+            return Object(Detail::NullableTraits<Decayed>::Box(valueTypeClass.Raw(), value));
+        } else {
+            if (!valueTypeClass.Valid()) return {};
+            T copy = value;
+            return Object(Detail::ValueBoxRaw(valueTypeClass.Raw(), &copy));
+        }
     }
 
 private:

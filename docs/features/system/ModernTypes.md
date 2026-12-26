@@ -82,7 +82,7 @@ waitMethod.Invoke<void>(mgr, authTask);          // Auto-unwraps Task / AsyncOpe
 
 - `Task<T>::TryGetResult` checks `IsCompleted()`, `!IsFaulted()`, and `!IsCanceled()` before reading `Result`, so it will never deadlock Unity's main thread.
 - `AsyncOperation` and `Task<T>` are non-owning handles (`sizeof == void*`) — wrap `.Raw()` in `Sx::GcRoot<Il2CppObject>` if you poll them across multiple frames.
-- Every type in this header automatically registers a `TypeMapTraits` specialization so it works with `ToIl2CppClass<T>()`, `List<T>`, and `ManagedArg<Sx::Object>`.
+- Every type in this header (plus `Sx::System::Nullable<T>`) automatically registers a `TypeMapTraits` specialization so it works with `ToIl2CppClass<T>()`, `List<T>`, and `ManagedArg<Sx::Object>`.
 
 ## See Also
 

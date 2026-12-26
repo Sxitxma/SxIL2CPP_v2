@@ -62,7 +62,7 @@ void CheckAbiProbes() {
 | `RuntimeLayout::kInvalidOffset` | Sentinel (`static_cast<size_t>(-1)`) marking an offset that could not be resolved. |
 | `objectHeaderSize` / `arrayHeaderSize` / `arrayBoundsOffset` / `arrayLengthOffset` | Core VM header sizes and array header offsets. |
 | `stringLengthOffset` / `stringCharsOffset` | Offsets to `Il2CppString` length (`int32_t`) and UTF-16 character data. |
-| `list` / `dictionary` / `delegate` / `multicastDelegate` / `parameterInfo` / `stackFrame` / `unityObject` | Sub-structs holding field byte offsets and `LayoutSource` (`Name`, `Structural`, or `Fallback`). |
+| `list` / `dictionary` / `delegate` / `multicastDelegate` / `parameterInfo` / `stackFrame` / `unityObject` | Sub-structs holding field byte offsets (`dictionary.entryFreeUsesNext` tracks CoreFX `next < -1` vs Mono `hashCode < 0`) and `LayoutSource` (`Name`, `Structural`, or `Fallback`). |
 | `staticMethodHasDummyThis` / `nullableHasValueFirst` / `methodInfoSize` | Runtime ABI flags for older IL2CPP static methods, Mono vs CoreFX `Nullable<T>`, and `MethodInfo` size. |
 | `hasFindObjectsByType` / `unity6MarshalledICalls` | Unity 6 feature probes used automatically by `Unity/*` helpers. |
 | `Sx::LayoutSource` / `Sx::LayoutSourceName(src)` | Tells whether offsets came from field `Name`, `Structural` type matching (obfuscated), or `Fallback`. |

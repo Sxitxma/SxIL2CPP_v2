@@ -13,7 +13,7 @@ aliases:
   - Tooling MOC
   - Layer 07 MOC
 layer: tooling
-header: dumper.h, inspector.h, include.h
+header: dumper.h, inspector.h, binary.h, diagnostics.h, devbridge.h, include.h
 namespace: Sx::Dumper, Sx::Inspector, Sx::DevBridge, Sx::CrashGuard, Sx::Tracer, Sx::Watch, Sx::Binary
 toggle: SX_ENABLE_DUMPER (1), SX_ENABLE_DEVBRIDGE/CRASHGUARD/TRACER/WATCH/BINARY_ANALYSIS (0)
 platforms:
@@ -79,15 +79,15 @@ flowchart TD
 | [Offline CLI (sx_cli)](Offline%20CLI%20%28sx_cli%29.md) | `tools/sx_cli.py` | Python 3.10+ stdlib only | N/A (Host) | N/A | Semantic `diff`, C++20 `Mirror`/`--matrix` `sdkgen`, 6-tool RE `export`, and live `DevBridge` `connect` REPL |
 | [ObjectInspector](ObjectInspector.md) | `Sx::Inspector` | `inspector.h` / `SxIL2CPP::Inspector` | Always on | Yes | `SafeMem`-guarded cycle-safe live `DumpObject` & zero-`.cctor` / bounds-checked `DumpStaticFields` |
 | [ObjectScanner](ObjectScanner.md) | `Sx::Inspector` | `inspector.h` / `SxIL2CPP::Inspector` | Always on | Yes | BoehmGC `hblk` chunk scanner (`FindHeapObjects`) & zero-world-stop GCHandle scanner (`FindGCHandleObjects`) returning RAII `GcRoot<Il2CppObject>` handles |
-| [DevBridge](DevBridge.md) | `Sx::DevBridge` | `DevBridge/DevBridge.hpp` (in `include.h`) | `SX_ENABLE_DEVBRIDGE=0` | Yes | Embedded HTTP/1.1 + RFC 6455 WebSocket live explorer, 13 JSON-RPC methods, GC-safe opaque `HandleTable` |
-| [CrashGuard](CrashGuard.md) | `Sx::CrashGuard` | `Diagnostics/CrashGuard.hpp` (in `include.h`) | `SX_ENABLE_CRASHGUARD=0` | Yes | Last-chance VEH/UEF & async-signal-safe POSIX crash reporter writing `sx_last_crash.txt` |
-| [Tracer & Perfetto](Tracer%20&%20Perfetto.md) | `Sx::Tracer` | `Diagnostics/Tracer.hpp` (in `include.h`) | `SX_ENABLE_TRACER=0` | **Yes (0 slots)** | Zero-ASM `MethodInfo::invoker_method` profiler exporting Chrome/Perfetto UI JSON |
-| [Watch & FieldWatcher](Watch%20&%20FieldWatcher.md) | `Sx::Watch` | `Diagnostics/Watch.hpp` (in `include.h`) | `SX_ENABLE_WATCH=0` | Tier 1: Yes; Tier 2: HW/Page | Tier 1 GC-safe `FieldWatcher` diffs + Tier 2 4-platform write-attribution traps |
-| [Binary ImageView & FunctionIndex](Binary%20ImageView%20&%20FunctionIndex.md) | `Sx::Binary` | `Binary/ImageView.hpp` (in `include.h`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | XOM-safe PE/ELF/Mach-O segment & unwind parser + `O(log N)` VA → `Sx::Method` index |
-| [Binary Pattern & Arm64Pattern](Binary%20Pattern%20&%20Arm64Pattern.md) | `Sx::Binary` | `Binary/Pattern.hpp` (in `include.h`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | SSE2/NEON IDA byte scanner + register-agnostic 32-bit masked ARM64 instruction scanner |
-| [Binary XRefEngine](Binary%20XRefEngine.md) | `Sx::Binary` | `Binary/XRefEngine.hpp` (in `include.h`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | Zero-Capstone x86/x64/ARM64 call, jump, data, and string/metadata XRef index |
-| [Binary GlobalMetadata](Binary%20GlobalMetadata.md) | `Sx::Binary` | `Binary/GlobalMetadata.hpp` (in `include.h`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | Live decrypted `global-metadata.dat` (`0xFAB11BAF`, v24–31) scanner & file dumper |
-| [Binary ExportRecovery](Binary%20ExportRecovery.md) | `Sx::Binary` | `Binary/ExportRecovery.hpp` (in `include.h`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | 4-stage stripped `il2cpp_*` export recovery producing `Sx::CustomExportResolver` |
+| [DevBridge](DevBridge.md) | `Sx::DevBridge` | `devbridge.h` (`DevBridge/DevBridge.hpp`) | `SX_ENABLE_DEVBRIDGE=0` | Yes | Embedded HTTP/1.1 + RFC 6455 WebSocket live explorer, 13 JSON-RPC methods, loopback CSRF/DNS-rebinding protection, GC-safe opaque `HandleTable` |
+| [CrashGuard](CrashGuard.md) | `Sx::CrashGuard` | `diagnostics.h` (`Diagnostics/CrashGuard.hpp`) | `SX_ENABLE_CRASHGUARD=0` | Yes | Async-signal-safe VEH/UEF & POSIX crash reporter (`SafeMem::IsInSafeGuard()`-aware) writing `sx_last_crash.txt` |
+| [Tracer & Perfetto](Tracer%20&%20Perfetto.md) | `Sx::Tracer` | `diagnostics.h` (`Diagnostics/Tracer.hpp`) | `SX_ENABLE_TRACER=0` | **Yes (0 slots)** | Zero-ASM `MethodInfo::invoker_method` profiler exporting Chrome/Perfetto UI JSON |
+| [Watch & FieldWatcher](Watch%20&%20FieldWatcher.md) | `Sx::Watch` | `diagnostics.h` (`Diagnostics/Watch.hpp`) | `SX_ENABLE_WATCH=0` | Tier 1: Yes; Tier 2: HW/Page | Tier 1 GC-safe `FieldWatcher` diffs + Tier 2 4-platform write-attribution traps |
+| [Binary ImageView & FunctionIndex](Binary%20ImageView%20&%20FunctionIndex.md) | `Sx::Binary` | `binary.h` (`Binary/ImageView.hpp`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | XOM-safe PE/ELF/Mach-O segment & unwind parser + `O(log N)` VA → `Sx::Method` index |
+| [Binary Pattern & Arm64Pattern](Binary%20Pattern%20&%20Arm64Pattern.md) | `Sx::Binary` | `binary.h` (`Binary/Pattern.hpp`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | SSE2/NEON IDA byte scanner + register-agnostic 32-bit masked ARM64 instruction scanner |
+| [Binary XRefEngine](Binary%20XRefEngine.md) | `Sx::Binary` | `binary.h` (`Binary/XRefEngine.hpp`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | Zero-Capstone x86/x64/ARM64 call, jump, data, and string/metadata XRef index |
+| [Binary GlobalMetadata](Binary%20GlobalMetadata.md) | `Sx::Binary` | `binary.h` (`Binary/GlobalMetadata.hpp`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | Live decrypted `global-metadata.dat` (`0xFAB11BAF`, v24–38) scanner & file dumper |
+| [Binary ExportRecovery](Binary%20ExportRecovery.md) | `Sx::Binary` | `binary.h` (`Binary/ExportRecovery.hpp`) | `SX_ENABLE_BINARY_ANALYSIS=0` | Yes | 4-stage stripped `il2cpp_*` export recovery producing `Sx::CustomExportResolver` |
 
 ## Choosing the Right Tool
 

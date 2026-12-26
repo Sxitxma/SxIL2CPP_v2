@@ -20,6 +20,13 @@ auto res = takeDamage.TryRuntimeInvoke<void>(playerObj, 25.0f);
 if (res.HasException()) {
     SX_LOG_WARN("Combat", "TakeDamage threw: %s", res.Exception().Message().c_str());
 }
+
+// C# `ref` / `out` ByRef parameters work with C++ references (`T&`, `Sx::String&`, `Sx::Object&`)
+Sx::Method tryGetTag = playerCls.Method("TryGetTag", 1);
+Sx::String outTag{};
+if (tryGetTag.Invoke<bool>(playerObj, outTag) && outTag) {
+    SX_LOG_INFO("Player", "Tag: %s", outTag.ToUtf8().c_str());
+}
 ```
 
 ### 2. Call a static method and inflate a generic method
@@ -65,8 +72,8 @@ if (update && update.MethodPointer()) {
 | `ParamCount()` / `ParamType(i)` / `ParamName(i)` | Inspects parameter count, types, and names |
 | `IsStatic()` / `IsVirtual()` / `IsAbstract()` / `IsGeneric()` / `IsInflated()` | Checks method modifiers and generic status |
 | `MethodPointer()` / `VA()` / `RVA()` | Gets the compiled native function pointer, PAC-stripped VA, or module RVA |
-| `Invoke<R>(args...)` | Fast zero-boxing direct call via `MethodPointer()` |
-| `TryRuntimeInvoke<R>(instance, args...)` / `RuntimeInvoke<R>(instance, args...)` | Managed call via `il2cpp_runtime_invoke` (catches C# exceptions) |
+| `Invoke<R>(args...)` | Fast zero-boxing direct call via `MethodPointer()` (supports C# `ref`/`out` `ByRef` args via `T&`) |
+| `TryRuntimeInvoke<R>(instance, args...)` / `RuntimeInvoke<R>(instance, args...)` | Managed call via `il2cpp_runtime_invoke` (catches C# exceptions; supports `ByRef` args & `Nullable<T>` returns) |
 | `Inflate(typeArgs)` | Closes a generic method with `Sx::Class` type arguments (cached) |
 | `AccessName()` / `Pattern()` / `Dump()` | Formats modifiers, obfuscation-safe pattern, or readable signature |
 | `ReflectionObject()` / `Method::FromReflection(refl)` | Converts between `Sx::Method` and `System.Reflection.MethodInfo` |

@@ -163,17 +163,26 @@ public:
 
     // Skip original and set the return value to deliver to the caller (non-void Ret).
     template <typename U = Ret>
-        requires (!std::is_void_v<U>)
+        requires (!std::is_void_v<Ret> &&
+                  ((std::is_lvalue_reference_v<Ret> && std::is_convertible_v<U&&, Ret> && std::is_lvalue_reference_v<U&&>) ||
+                   (!std::is_lvalue_reference_v<Ret> && std::is_constructible_v<Ret, U&&>)))
     void SkipOriginal(U&& value) {
-        returnValue_.emplace(std::forward<U>(value));
+        SetReturnValue(std::forward<U>(value));
         skipped_ = true;
     }
 
     // Override the return value without necessarily calling SkipOriginal() separately.
     template <typename U = Ret>
-        requires (!std::is_void_v<U>)
+        requires (!std::is_void_v<Ret> &&
+                  ((std::is_lvalue_reference_v<Ret> && std::is_convertible_v<U&&, Ret> && std::is_lvalue_reference_v<U&&>) ||
+                   (!std::is_lvalue_reference_v<Ret> && std::is_constructible_v<Ret, U&&>)))
     void SetReturnValue(U&& value) {
-        returnValue_.emplace(std::forward<U>(value));
+        if constexpr (std::is_lvalue_reference_v<Ret>) {
+            Ret ref = value;
+            returnValue_.emplace(std::addressof(ref));
+        } else {
+            returnValue_.emplace(std::forward<U>(value));
+        }
     }
 
     template <typename U = Ret>
@@ -184,14 +193,22 @@ public:
 
     template <typename U = Ret>
         requires (!std::is_void_v<U>)
-    [[nodiscard]] const U& ReturnValue() const noexcept {
-        return *returnValue_;
+    [[nodiscard]] const std::remove_reference_t<U>& ReturnValue() const noexcept {
+        if constexpr (std::is_lvalue_reference_v<Ret>) {
+            return **returnValue_;
+        } else {
+            return *returnValue_;
+        }
     }
 
     template <typename U = Ret>
         requires (!std::is_void_v<U>)
-    [[nodiscard]] U& ReturnValue() noexcept {
-        return *returnValue_;
+    [[nodiscard]] std::remove_reference_t<U>& ReturnValue() noexcept {
+        if constexpr (std::is_lvalue_reference_v<Ret>) {
+            return **returnValue_;
+        } else {
+            return *returnValue_;
+        }
     }
 
     [[nodiscard]] bool IsSkipped() const noexcept { return skipped_; }
@@ -232,7 +249,7 @@ public:
         if (fn == nullptr) {
             if constexpr (std::is_void_v<Ret>) {
                 return;
-            } else if constexpr (std::is_default_constructible_v<Ret>) {
+            } else if constexpr (!std::is_lvalue_reference_v<Ret> && std::is_default_constructible_v<Ret>) {
                 return Ret{};
             } else {
                 std::abort();
@@ -252,7 +269,14 @@ private:
     void SetUserData(void* ud) noexcept { userData_ = ud; }
 
     struct EmptyReturn {};
-    using ReturnStorage = std::conditional_t<std::is_void_v<Ret>, EmptyReturn, std::optional<Ret>>;
+    using StoredReturnT = std::conditional_t<
+        std::is_lvalue_reference_v<Ret>,
+        std::remove_reference_t<Ret>*,
+        Ret>;
+    using ReturnStorage = std::conditional_t<
+        std::is_void_v<Ret>,
+        EmptyReturn,
+        std::optional<StoredReturnT>>;
 
     const Detail::HubSlotRuntime* slot_            = nullptr;
     void*                         target_          = nullptr;
@@ -288,7 +312,7 @@ struct SignaturePool<Ret(Args...)> {
 
     template <size_t Index>
     static Ret Stub(Args... args) {
-        return Dispatch(Index, args...);
+        return Dispatch(Index, std::forward<Args>(args)...);
     }
 
     [[nodiscard]] static void* const* Stubs() noexcept {
@@ -296,20 +320,36 @@ struct SignaturePool<Ret(Args...)> {
     }
 
 private:
+    template <typename Arg, typename U>
+    [[nodiscard]] static constexpr decltype(auto) ForwardSubscriberArg(U&& arg) noexcept {
+        if constexpr (std::is_reference_v<Arg> || !std::is_copy_constructible_v<Arg>) {
+            return std::forward<Arg>(arg);
+        } else {
+            return arg;
+        }
+    }
+
     template <size_t... Is>
     [[nodiscard]] static void* const* StubsImpl(std::index_sequence<Is...>) noexcept {
         static void* const table[kPoolSize] = { FnPtrToVoid(&Stub<Is>)... };
         return table;
     }
 
-    static Ret Dispatch(size_t index, Args... args) {
+    static Ret Dispatch(size_t index, Args&&... args) {
         HubSlotRuntime& slot = Slots()[index];
 
         bool     anyOneShotFired = false;
         uint64_t recordId        = 0u;
 
         struct EmptyResult {};
-        using ResultStorage = std::conditional_t<std::is_void_v<Ret>, EmptyResult, std::optional<Ret>>;
+        using StoredResultT = std::conditional_t<
+            std::is_lvalue_reference_v<Ret>,
+            std::remove_reference_t<Ret>*,
+            Ret>;
+        using ResultStorage = std::conditional_t<
+            std::is_void_v<Ret>,
+            EmptyResult,
+            std::optional<StoredResultT>>;
         ResultStorage result{};
 
         {
@@ -337,7 +377,7 @@ private:
                     }
                     ctx.SetUserData(entry.userData);
                     auto cb = VoidToFnPtr<CallbackFn>(entry.callback);
-                    cb(ctx, args...);
+                    cb(ctx, ForwardSubscriberArg<Args>(args)...);
                     if (ctx.IsStopped()) {
                         break;
                     }
@@ -346,15 +386,31 @@ private:
 
             if (!ctx.IsSkipped()) {
                 if constexpr (std::is_void_v<Ret>) {
-                    ctx.Original(args...);
+                    ctx.Original(std::forward<Args>(args)...);
+                } else if (ctx.HasReturnValue()) {
+                    (void)ctx.Original(std::forward<Args>(args)...);
+                    if constexpr (std::is_lvalue_reference_v<Ret>) {
+                        result.emplace(std::addressof(ctx.ReturnValue()));
+                    } else {
+                        result.emplace(std::move(ctx.ReturnValue()));
+                    }
                 } else {
-                    result.emplace(ctx.Original(args...));
+                    if constexpr (std::is_lvalue_reference_v<Ret>) {
+                        Ret origRef = ctx.Original(std::forward<Args>(args)...);
+                        result.emplace(std::addressof(origRef));
+                    } else {
+                        result.emplace(ctx.Original(std::forward<Args>(args)...));
+                    }
                 }
             } else {
                 if constexpr (!std::is_void_v<Ret>) {
                     if (ctx.HasReturnValue()) {
-                        result.emplace(std::move(ctx.ReturnValue()));
-                    } else if constexpr (std::is_default_constructible_v<Ret>) {
+                        if constexpr (std::is_lvalue_reference_v<Ret>) {
+                            result.emplace(std::addressof(ctx.ReturnValue()));
+                        } else {
+                            result.emplace(std::move(ctx.ReturnValue()));
+                        }
+                    } else if constexpr (!std::is_lvalue_reference_v<Ret> && std::is_default_constructible_v<Ret>) {
                         result.emplace();
                     }
                 }
@@ -370,9 +426,13 @@ private:
 
         if constexpr (!std::is_void_v<Ret>) {
             if (result.has_value()) {
-                return std::move(*result);
+                if constexpr (std::is_lvalue_reference_v<Ret>) {
+                    return **result;
+                } else {
+                    return std::move(*result);
+                }
             }
-            if constexpr (std::is_default_constructible_v<Ret>) {
+            if constexpr (!std::is_lvalue_reference_v<Ret> && std::is_default_constructible_v<Ret>) {
                 return Ret{};
             } else {
                 std::abort();

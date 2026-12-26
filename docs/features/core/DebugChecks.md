@@ -70,7 +70,7 @@ void MovePlayerOnMainThread(Sx::Object player) {
 
 - `SX_CHECK_*` macros default to enabled in Debug (`!NDEBUG`) and compile out to `((void)0)` in Release (`SX_DEBUG_CHECKS == 0`); each call site logs at most once to avoid log spam.
 - `VerifyDirectCallAbi` is **always** available in both Debug and Release builds — run it once at bind/hook setup time (cold path), not inside a per-frame loop.
-- For C# `ref`/`out`/`in` (`ByRef`) parameters, pass a pointer (`T*`) or non-handle reference (`T&`); `VerifyDirectCallAbi` rejects binding a C++ reference to a non-`ByRef` managed parameter.
+- For C# `ref`/`out`/`in` (`ByRef`) parameters, pass `T*` or `T&` (`CallMode::Instance` and `CallMode::Static` also accept staged `ManagedHandle&` and `std::string&` for `BoundMethod` / `MirrorMethod`), while `VerifyDirectCallAbi` rejects binding a C++ reference to a non-`ByRef` managed parameter and catches Linux/Android `x86_64` 16-byte float `Nullable<T>` (`Nullable<double>`, `Nullable<Vector2>`) SSE register mismatches.
 
 ## See Also
 

@@ -247,6 +247,7 @@ private:
     };
 
     [[nodiscard]] std::vector<Il2CppClass*> CollectCandidates(Image image, bool forceAllImages) const;
+    [[nodiscard]] float ScoreAssumingMatched(Class cls) const;
 
     std::optional<std::string>                        namespace_;
     std::optional<std::string>                        name_;

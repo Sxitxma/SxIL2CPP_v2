@@ -2,7 +2,7 @@
 
 `ExportRecovery` recovers stripped, hidden, or renamed `il2cpp_*` C-API functions through a 4-stage pipeline and returns a pluggable `ExportResolver` compatible with `Sx::InitOptions::customExportResolver`. Use it to boot `SxIL2CPP_v2` on hardened Unity games where normal export lookup fails.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/binary.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_BINARY_ANALYSIS 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Binary/ExportRecovery.hpp`
 

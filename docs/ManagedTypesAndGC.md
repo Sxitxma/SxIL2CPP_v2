@@ -140,8 +140,8 @@ Sx::ByteArray data = Sx::ByteArray::FromString("hello");
 std::string text = data.ToString();              // Also: FromBytes(span), FromUtf8(u8sv)
 ```
 
-- **Key APIs:** `Length()`, `Empty()`, `Data()`, `AsSpan()`, `At(i)`, `operator[]`, `Set(i, val)`, `begin()`/`end()`, `ToVector()`, `ElementClass()`, `Clone()`, `New(count)` / `New(span)`.
-- **Must know:** For arrays of references or `ManagedHandle`s, always write with `.Set(i, val)` instead of `arr[i] = val` so `GcWriteField` runs.
+- **Key APIs:** `Length()`, `Empty()`, `Data()`, `AsSpan()`, `At(i)`, `operator[]` (`ElementProxy` for managed refs), `Set(i, val)`, `begin()`/`end()`, `ToVector()`, `ElementClass()`, `Clone()`, `New(count)` / `New(span)`.
+- **Must know:** Both `arr[i] = val` (via `ElementProxy`) and `.Set(i, val)` run `GcWriteField` automatically for managed handles and VM object pointers, while `AsSpan()` exposes `const T` for reference elements.
 
 ### 3.3 `List<T>` & `PinnedListView<T>` (`System/List.hpp`)
 
@@ -156,7 +156,7 @@ if (auto pinned = players.Pin()) {               // Pins backing array for this 
 players.Add(newPlayer);                          // Cached managed List.Add
 ```
 
-- **Key APIs:** `Items()`, `Count()`, `Capacity()`, `Empty()`, `AsSpan()`, `Pin()`, `At(i)`, `operator[]`, `Set(i, v)` (write barrier + `_version` bump), `Add`/`push_back`, `Clear()`, `RemoveAt(i)`, `Contains(v)`, `ToVector()`, `New(cap)`.
+- **Key APIs:** `Items()`, `Count()`, `Capacity()`, `Empty()`, `AsSpan()`, `Pin()`, `At(i)`, `operator[]` (`ElementProxy` for managed refs), `Set(i, v)` (write barrier + `_version` bump), `Add`/`push_back`, `Clear()`, `RemoveAt(i)`, `Contains(v)`, `ToVector()`, `New(cap)`.
 
 ### 3.4 `Dictionary<K, V>` (`System/Dictionary.hpp`)
 
@@ -225,9 +225,9 @@ int64_t val = 0;
 if (Sx::System::Enum::Parse(dmgEnumCls, "Fire", val)) {
     std::string name = Sx::System::Enum::NameOf(dmgEnumCls, val); // Also: Enum::Values(cls)
 }
-// Safe across Mono & CoreFX when reading a Nullable<float> field in live memory:
+// Safe across Mono & CoreFX when reading/unboxing Nullable<float>:
 Sx::System::NullableView<float> optCd(cdField.Ptr<void>(skillObj));
-float cd = optCd.ValueOr(0.0f); // Or Nullable<float>::ReadFrom(ptr) / WriteTo(ptr)
+float cd = optCd.ValueOr(0.0f); // Or Nullable<float>::ReadFrom(ptr) / boxed.Unbox<Sx::System::Nullable<float>>()
 ```
 
 ### 5.2 Modern .NET & Async Types (`System/ModernTypes.hpp`)

@@ -53,6 +53,7 @@ bool ParseHexUint32(std::string_view sv, uint32_t& out) noexcept {
     return true;
 }
 
+#if SX_PATTERN_USE_SSE2
 inline uint32_t CountTrailingZeros32(uint32_t mask) noexcept {
 #if defined(_MSC_VER)
     unsigned long idx = 0u;
@@ -62,13 +63,15 @@ inline uint32_t CountTrailingZeros32(uint32_t mask) noexcept {
     return static_cast<uint32_t>(__builtin_ctz(mask));
 #endif
 }
+#endif
 
 inline bool MatchBytePatternAt(const uint8_t* data, size_t offset, const BytePattern& pat) noexcept {
     const size_t   len   = pat.bytes.size();
     const uint8_t* bytes = pat.bytes.data();
     const uint8_t* mask  = pat.mask.data();
     for (size_t j = 0u; j < len; ++j) {
-        if (mask[j] != 0u && data[offset + j] != bytes[j]) {
+        const uint8_t m = mask[j];
+        if (m != 0u && (data[offset + j] & m) != (bytes[j] & m)) {
             return false;
         }
     }
@@ -82,32 +85,136 @@ inline bool MatchArm64PatternAt(const uint8_t* data, size_t offset, const Arm64P
         if (r.mask == 0u) continue;
         uint32_t insn = 0u;
         std::memcpy(&insn, data + offset + j * sizeof(uint32_t), sizeof(uint32_t));
-        if ((insn & r.mask) != r.value) {
+        if ((insn & r.mask) != (r.value & r.mask)) {
             return false;
         }
     }
     return true;
 }
 
+// Heuristic byte-rarity score for SIMD anchor selection (avoids high-frequency
+// x86_64/ARM64 padding, zero, 0xFF, and REX/MOV opcodes).
+inline unsigned ScoreAnchorByte(uint8_t b) noexcept {
+    switch (b) {
+        case 0x00u: return 1u;
+        case 0xFFu: return 2u;
+        case 0xCCu:
+        case 0x90u: return 3u;
+        case 0x48u: return 4u; // x86_64 REX.W (~15-25% of .text)
+        case 0x89u:
+        case 0x8Bu:
+        case 0x83u:
+        case 0xE8u:
+        case 0xFDu: return 5u;
+        case 0x01u:
+        case 0x04u:
+        case 0x24u:
+        case 0x55u:
+        case 0x57u: return 6u;
+        default:    return 10u;
+    }
+}
+
+inline bool SelectBestByteAnchor(const BytePattern& pat, size_t& outIdx) noexcept {
+    if (pat.bytes.empty() || pat.bytes.size() != pat.mask.size()) return false;
+    bool     foundExact = false;
+    size_t   bestExact  = 0u;
+    unsigned bestScore  = 0u;
+
+    for (size_t i = 0u; i < pat.mask.size(); ++i) {
+        if (pat.mask[i] == 0xFFu) {
+            const unsigned sc = ScoreAnchorByte(pat.bytes[i]);
+            if (!foundExact || sc > bestScore) {
+                foundExact = true;
+                bestExact  = i;
+                bestScore  = sc;
+                if (sc >= 10u) break;
+            }
+        }
+    }
+    if (foundExact) {
+        outIdx = bestExact;
+        return true;
+    }
+    return false;
+}
+
+inline unsigned PopCount32(uint32_t x) noexcept {
+    x = x - ((x >> 1u) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
+    return (((x + (x >> 4u)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24u;
+}
+
+inline bool SelectBestArm64Anchor(const Arm64Pattern& pat, size_t& outIdx) noexcept {
+    bool     found     = false;
+    size_t   bestIdx   = 0u;
+    unsigned bestScore = 0u;
+
+    for (size_t i = 0u; i < pat.rules.size(); ++i) {
+        const uint32_t m = pat.rules[i].mask;
+        if (m == 0u) continue;
+        unsigned sc = PopCount32(m);
+        const uint32_t v = pat.rules[i].value & m;
+        if (v != 0u && v != 0xD503201Fu) { // Prefer non-zero / non-NOP anchor instructions
+            sc += 4u;
+        }
+        if (!found || sc > bestScore) {
+            found     = true;
+            bestIdx   = i;
+            bestScore = sc;
+        }
+    }
+    if (found) {
+        outIdx = bestIdx;
+        return true;
+    }
+    return false;
+}
+
 void ScanByteBufferImpl(const uint8_t*       data,
                         size_t               size,
                         const BytePattern&   pat,
-                        bool                 stopAfterFirst,
-                        std::vector<size_t>& outOffsets) {
+                        size_t*              outFirst,
+                        std::vector<size_t>* outOffsets) {
     if (!data || !pat.Valid() || size < pat.Size()) return;
+    const bool stopAfterFirst = (outFirst != nullptr);
+    auto recordHit = [&](size_t off) {
+        if (outFirst) {
+            *outFirst = off;
+        } else if (outOffsets) {
+            outOffsets->push_back(off);
+        }
+    };
 
-    const size_t patLen   = pat.Size();
-    const size_t lastPos  = size - patLen;
+    const size_t patLen  = pat.Size();
+    const size_t lastPos = size - patLen;
 
-    if (!pat.hasAnchor) {
+    size_t anchorIdx = 0u;
+    bool   useSimd   = false;
+    if (pat.hasAnchor && pat.anchorIndex < patLen && pat.mask[pat.anchorIndex] == 0xFFu) {
+        anchorIdx = pat.anchorIndex;
+        useSimd   = true;
+    } else if (SelectBestByteAnchor(pat, anchorIdx)) {
+        useSimd = true;
+    }
+
+    if (!useSimd) {
+        bool anyNonZeroMask = false;
+        for (uint8_t m : pat.mask) {
+            if (m != 0u) {
+                anyNonZeroMask = true;
+                break;
+            }
+        }
         for (size_t pos = 0u; pos <= lastPos; ++pos) {
-            outOffsets.push_back(pos);
-            if (stopAfterFirst) return;
+            if (!anyNonZeroMask || MatchBytePatternAt(data, pos, pat)) {
+                recordHit(pos);
+                if (stopAfterFirst) return;
+            }
         }
         return;
     }
 
-    const size_t  anchorIdx  = pat.anchorIndex;
     const uint8_t anchorByte = pat.bytes[anchorIdx];
     size_t        pos        = 0u;
 
@@ -121,7 +228,7 @@ void ScanByteBufferImpl(const uint8_t*       data,
             bits &= (bits - 1u);
             const size_t cand = pos + static_cast<size_t>(bit);
             if (MatchBytePatternAt(data, cand, pat)) {
-                outOffsets.push_back(cand);
+                recordHit(cand);
                 if (stopAfterFirst) return;
             }
         }
@@ -142,7 +249,7 @@ void ScanByteBufferImpl(const uint8_t*       data,
                 if (lanes[lane] != 0u) {
                     const size_t cand = pos + lane;
                     if (MatchBytePatternAt(data, cand, pat)) {
-                        outOffsets.push_back(cand);
+                        recordHit(cand);
                         if (stopAfterFirst) return;
                     }
                 }
@@ -159,7 +266,7 @@ void ScanByteBufferImpl(const uint8_t*       data,
         if (!hit) break;
         const size_t cand = static_cast<size_t>(static_cast<const uint8_t*>(hit) - (data + anchorIdx));
         if (MatchBytePatternAt(data, cand, pat)) {
-            outOffsets.push_back(cand);
+            recordHit(cand);
             if (stopAfterFirst) return;
         }
         pos = cand + 1u;
@@ -174,31 +281,49 @@ void ReadSegmentSafeChunked(const SegmentView&     seg,
                             void*                  ud) {
     if (!seg.readable || seg.Empty()) return;
 
-    constexpr size_t kChunkSize = 256u * 1024u;
-    constexpr size_t kPageSize  = 4096u;
-    const size_t     step       = (kChunkSize > overlapBytes) ? (kChunkSize - overlapBytes) : kChunkSize;
-    const size_t     alignedStep = (alignment > 1u) ? (step & ~(alignment - 1u)) : step;
+    constexpr size_t kDefaultChunkSize = 256u * 1024u;
+    constexpr size_t kPageSize         = 4096u;
+    size_t           chunkSize         = kDefaultChunkSize;
+    if (overlapBytes + kPageSize > chunkSize) {
+        chunkSize = ((overlapBytes * 2u + kPageSize * 2u - 1u) & ~(kPageSize - 1u));
+    }
+
+    const size_t step        = (chunkSize > overlapBytes) ? (chunkSize - overlapBytes) : kPageSize;
+    const size_t alignedStep = (alignment > 1u) ? (step & ~(alignment - 1u)) : step;
     if (alignedStep == 0u) return;
 
-    scratch.resize(kChunkSize);
+    scratch.resize(chunkSize);
     size_t offset = 0u;
     while (offset < seg.size) {
-        const size_t toRead = (std::min)(kChunkSize, seg.size - offset);
-        const uintptr_t va  = seg.base + offset;
+        const size_t    toRead = (std::min)(chunkSize, seg.size - offset);
+        const uintptr_t va     = seg.base + offset;
 
         if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(va), scratch.data(), toRead)) {
             onChunk(scratch.data(), toRead, va, ud);
         } else {
-            // Fallback: page-by-page non-signaling reads so guard/unmapped pages skip cleanly.
-            size_t pageOff = 0u;
+            // Fallback: coalesce contiguous readable 4 KiB pages so patterns straddling
+            // adjacent readable pages are never missed when one guard/unmapped page exists.
+            size_t pageOff  = 0u;
+            size_t runStart = 0u;
+            size_t runLen   = 0u;
+
             while (pageOff < toRead) {
                 const size_t pageLen = (std::min)(kPageSize, toRead - pageOff);
                 if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(va + pageOff),
-                                                   scratch.data(),
+                                                   scratch.data() + runLen,
                                                    pageLen)) {
-                    onChunk(scratch.data(), pageLen, va + pageOff, ud);
+                    if (runLen == 0u) {
+                        runStart = pageOff;
+                    }
+                    runLen += pageLen;
+                } else if (runLen > 0u) {
+                    onChunk(scratch.data(), runLen, va + runStart, ud);
+                    runLen = 0u;
                 }
                 pageOff += pageLen;
+            }
+            if (runLen > 0u) {
+                onChunk(scratch.data(), runLen, va + runStart, ud);
             }
         }
 
@@ -255,12 +380,14 @@ BytePattern ParseIdaPattern(std::string_view pat) {
             return {};
         }
 
-        if (!result.hasAnchor) {
-            result.anchorIndex = result.bytes.size();
-            result.hasAnchor   = true;
-        }
         result.bytes.push_back(static_cast<uint8_t>((hi << 4) | lo));
         result.mask.push_back(0xFFu);
+    }
+
+    size_t bestAnchor = 0u;
+    if (SelectBestByteAnchor(result, bestAnchor)) {
+        result.anchorIndex = bestAnchor;
+        result.hasAnchor   = true;
     }
 
     return result;
@@ -268,19 +395,14 @@ BytePattern ParseIdaPattern(std::string_view pat) {
 
 std::vector<size_t> Scan(const uint8_t* data, size_t size, const BytePattern& pat) {
     std::vector<size_t> matches;
-    ScanByteBufferImpl(data, size, pat, false, matches);
+    ScanByteBufferImpl(data, size, pat, nullptr, &matches);
     return matches;
 }
 
 size_t ScanFirst(const uint8_t* data, size_t size, const BytePattern& pat) noexcept {
-    try {
-        std::vector<size_t> matches;
-        matches.reserve(1u);
-        ScanByteBufferImpl(data, size, pat, true, matches);
-        return matches.empty() ? kPatternNotFound : matches[0];
-    } catch (...) {
-        return kPatternNotFound;
-    }
+    size_t first = kPatternNotFound;
+    ScanByteBufferImpl(data, size, pat, &first, nullptr);
+    return first;
 }
 
 std::vector<uintptr_t> ScanModule(const ImageView& view, const BytePattern& pat, bool execOnly) {
@@ -362,11 +484,13 @@ Arm64Pattern ParseArm64Pattern(std::string_view pat) {
             }
         }
 
-        if (msk != 0u && !result.hasAnchor) {
-            result.anchorIndex = result.rules.size();
-            result.hasAnchor   = true;
-        }
         result.rules.push_back(Arm64InsnRule{val & msk, msk});
+    }
+
+    size_t bestAnchor = 0u;
+    if (SelectBestArm64Anchor(result, bestAnchor)) {
+        result.anchorIndex = bestAnchor;
+        result.hasAnchor   = true;
     }
 
     return result;
@@ -381,16 +505,25 @@ std::vector<size_t> ScanArm64(const uint8_t* data, size_t size, const Arm64Patte
 
     const size_t alignedEnd = (size - patBytes) & ~size_t{3u};
 
-    if (!pat.hasAnchor) {
+    size_t anchorIdx = 0u;
+    bool   hasAnchor = false;
+    if (pat.hasAnchor && pat.anchorIndex < pat.rules.size() && pat.rules[pat.anchorIndex].mask != 0u) {
+        anchorIdx = pat.anchorIndex;
+        hasAnchor = true;
+    } else if (SelectBestArm64Anchor(pat, anchorIdx)) {
+        hasAnchor = true;
+    }
+
+    if (!hasAnchor) {
         for (size_t off = 0u; off <= alignedEnd; off += 4u) {
             results.push_back(off);
         }
         return results;
     }
 
-    const size_t   anchorByteOff = pat.anchorIndex * sizeof(uint32_t);
-    const uint32_t anchorVal     = pat.rules[pat.anchorIndex].value;
-    const uint32_t anchorMask    = pat.rules[pat.anchorIndex].mask;
+    const size_t   anchorByteOff = anchorIdx * sizeof(uint32_t);
+    const uint32_t anchorMask    = pat.rules[anchorIdx].mask;
+    const uint32_t anchorVal     = pat.rules[anchorIdx].value & anchorMask;
 
     size_t off = 0u;
 

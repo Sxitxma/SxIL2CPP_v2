@@ -98,8 +98,8 @@ platforms:
 
 | Signature | Description |
 | --- | --- |
-| `template <typename T> [[nodiscard]] T Unbox() const noexcept` | If `T` satisfies `ManagedHandle<T>`, wraps `raw_` directly via `FromRawHandle<T>(raw_)`. Otherwise calls `il2cpp_object_unbox(raw_)` and copies `sizeof(T)` bytes via `std::memcpy` (strict-aliasing safe!). Returns `T{}` if null/invalid. |
-| `template <typename T> [[nodiscard]] static Object Box(Sx::Class valueTypeClass, const T& value) noexcept` | Boxes a C++ value type (`int32_t`, `float`, `Vector3`, enum, custom `struct`) into a managed `Il2CppObject*` via `il2cpp_value_box(valueTypeClass.Raw(), &copy)`. Required when passing a value type into a C# API typed as `System.Object` (e.g., `Hashtable`, `Dictionary<string, object>`, `Debug.Log(object)`). |
+| `template <typename T> [[nodiscard]] T Unbox() const noexcept` | If `T` is `Sx::System::Nullable<U>`, unboxes per ECMA-335 (`nullptr` -> empty `Nullable<U>{}`, boxed `U` -> populated `Nullable<U>(val)`). If `T` satisfies `ManagedHandle<T>`, wraps `raw_` directly via `FromRawHandle<T>(raw_)`. Otherwise validates boxed value size (`ValidateObjectUnboxSize`), calls `il2cpp_object_unbox(raw_)`, and copies `sizeof(T)` bytes via `std::memcpy`. Returns `T{}` on null or size mismatch. |
+| `template <typename T> [[nodiscard]] static Object Box(Sx::Class valueTypeClass, const T& value) noexcept` | Boxes a C++ value type (or `Sx::System::Nullable<U>`, returning empty `Object{}` when `!value.HasValue()`) into a managed `Il2CppObject*` via `il2cpp_value_box(valueTypeClass.Raw(), &copy)`. |
 
 ---
 

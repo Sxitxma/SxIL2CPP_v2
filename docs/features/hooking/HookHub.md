@@ -66,7 +66,7 @@ auto once = Sx::Hook::HookHub::AttachOneShot<DamageSig>(
 | `HookHub::AttachOneShot<Sig>(target, priority, cb, userData, opts)` | Subscribes a callback that fires once and removes itself right after. |
 | `HookContext::Original(args...)` | Calls the underlying original function safely using token-based `OriginalCallGuard` (Titanox) and `arm64e` PAC signing. |
 | `HookContext::SkipOriginal()` / `SkipOriginal(val)` | Prevents automatic original invocation at the end of the chain (and sets return value). |
-| `HookContext::SetReturnValue(val)` / `ReturnValue()` | Sets or reads the return value for non-`void` signatures. |
+| `HookContext::SetReturnValue(val)` / `ReturnValue()` | Overrides the return value — works both with `SkipOriginal()` and without it (letting the original run for side effects first, then returning `val`). |
 | `HookContext::StopPropagation()` | Prevents remaining lower-priority subscribers from running on this call. |
 | `HookContext::UserData()` / `UserDataAs<T>()` / `Target()` | Reads per-subscriber `userData` or the hooked target address (populated for `VTable`, `ICall`, and `Native` hooks). |
 | `ChainHandle::Reset()` / `IsActive()` / `SharedExistingSlot()` | Detaches the subscription (also runs in `~ChainHandle()`) or checks slot reuse. |

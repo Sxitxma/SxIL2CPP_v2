@@ -11,7 +11,7 @@ Each platform helper below has its own short guide with quick examples. For the 
 
 | Feature Guide | Header | What it covers |
 | --- | --- | --- |
-| [Config and Umbrella Headers](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`..`dumper.h` | OS/CPU detection macros and build feature toggles |
+| [Config and Umbrella Headers](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`..`devbridge.h` | OS/CPU detection macros and build feature toggles |
 | [Platform & PAC Helpers](features/platform/Platform.md) | `Platform/Platform.hpp` | Compile-time OS/arch flags, inline hints, `arm64e` PAC |
 | [DynLib](features/platform/DynLib.md) | `Platform/DynLib.hpp` | Find loaded modules, resolve/walk exports, ARM32 Thumb |
 | [SafeMem](features/platform/SafeMem.md) | `Platform/SafeMem.hpp` | Crash-safe kernel/guarded memory reads and `SafeCall` |
@@ -41,7 +41,7 @@ All build integrations and prebuild helpers live in the repo root so you can dro
 | --- | --- | --- |
 | [`CMakeLists.txt`](../CMakeLists.txt) | Windows, Linux, Android, iOS | Full (`SxIL2CPP::SxIL2CPP_v2`) and modular static targets (`Core`, `Hooks`, `Dumper`, etc.). |
 | [`SxIL2CPP_v2.vcxproj`](../SxIL2CPP_v2.vcxproj) + [`SxIL2CPP_v2.props`](../SxIL2CPP_v2.props) | Windows (VS 2022) | Ready-made static library project + 1-click C++20 property sheet. |
-| [`build/Android.mk`](../build/Android.mk) + [`build/Application.mk`](../build/Application.mk) | Android (`ndk-build`) | Standalone NDK static module with full `SX_ENABLE_*` toggle parity. |
+| [`build/Android.mk`](../build/Android.mk) + [`build/Application.mk`](../build/Application.mk) | Android (`ndk-build`) | Standalone NDK static module exporting `-std=c++20` and all `SX_ENABLE_*` flags (`LOCAL_EXPORT_CPPFLAGS`). |
 | [`build/SxIL2CPP_v2.theos.mk`](../build/SxIL2CPP_v2.theos.mk) | iOS (Theos) | Drop-in Makefile include for both Non-JB Titanox and JB Dobby/Substrate. |
 | [`scripts/prebuild_dobby.sh`](../scripts/prebuild_dobby.sh) / [`.ps1`](../scripts/prebuild_dobby.ps1) | Linux & Android | Builds static `libdobby.a` once per arch/ABI for fast `-DSX_DOBBY_PREBUILT_DIR` rebuilds. |
 
@@ -94,6 +94,7 @@ if constexpr (Sx::Platform::IsIOS && Sx::Platform::HasPac) {
 | `PointerSize` / `SX_PTR_SIZE` | `8` on 64-bit builds, `4` on 32-bit builds. |
 | `SX_COMPILER_MSVC` / `SX_COMPILER_CLANG` / `SX_COMPILER_GCC` | `1` for the active compiler, `0` otherwise. |
 | `SX_FORCEINLINE` / `SX_NOINLINE` | Cross-compiler inline / no-inline attributes. |
+| `SX_HAS_EXCEPTIONS`, `SX_TRY`, `SX_CATCH_ALL` | Portable exception macros (`1` + `try`/`catch (...)`, or `0` + `if constexpr (true)`/`else` under `-fno-exceptions` / `/EHs-c-`). |
 | `SX_HAS_PAC`, `SX_STRIP_PAC(ptr)`, `SX_SIGN_PAC_FN(ptr)` | Strips or signs `arm64e` PAC pointers; zero-cost no-op on other CPUs. |
 
 ### 3.2 `Platform/DynLib.hpp` — Loaded Libraries, Exports & ARM32 Thumb
@@ -137,6 +138,7 @@ if (Sx::Platform::SafeMem::IsReadable(ptr, sizeof(value)) &&
 | `ReadNoFault(addr, out, size)` / `ReadNoFault<T>(addr, out)` | **Safest choice.** Kernel-checked read (`ReadProcessMemory`, `process_vm_readv` + pipe fallback, `mach_vm_read_overwrite`). Never triggers signals or conflicts with debuggers/Titanox. |
 | `TryReadBytes(addr, out, size)` / `TryRead<T>(addr, out)` | Fast trap-guarded read (MSVC SEH on Windows; chained `SIGSEGV`/`SIGBUS` on POSIX). |
 | `SafeCall(fn, ctx)` | Runs a plain C leaf function inside a fault guard. **Never** use locks, heap allocations, C++ destructors, or exceptions inside `fn`. |
+| `IsInSafeGuard()` | Async-signal-safe / VEH-safe query returning `true` while the calling thread is inside `TryRead*` or `SafeCall`. |
 | `IsReadable(addr, size)` | Non-signaling check confirming every memory page in `[addr, addr + size)` is readable. |
 
 ### 3.4 `Platform/Paths.hpp` — App Data & Cache Folders (Zero JNI / Zero ObjC)

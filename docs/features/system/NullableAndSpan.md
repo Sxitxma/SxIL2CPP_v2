@@ -20,17 +20,20 @@ cooldown.Set(5.0f);                              // Writes value + sets hasValue
 cooldown.Clear();                                // Resets to C# null
 ```
 
-### 2. Copy a `Nullable<T>` value in and out of managed memory
+### 2. Value-semantic `Nullable<T>` and ECMA-335 boxing/unboxing
 
 ```cpp
-// ReadFrom / WriteTo use Sx::Layout().nullableHasValueFirst automatically
+// In-memory storage dynamically matches Sx::Layout().nullableHasValueFirst (Mono vs CoreFX)
 auto parsed = Sx::System::Nullable<int32_t>::ReadFrom(fieldPtr);
 if (parsed.HasValue()) {
     SX_LOG_INFO("Opt", "Value = %d", parsed.Value());
 }
 
-Sx::System::Nullable<int32_t> updated(42);
+Sx::System::Nullable<int32_t> updated(42);       // Or std::nullopt / updated.Reset()
 updated.WriteTo(fieldPtr);
+
+// ECMA-335 boxing/unboxing works directly with Sx::Object::Box and Unbox:
+auto unboxedOpt = boxedObj.Unbox<Sx::System::Nullable<int32_t>>(); // null -> empty, boxed int -> value
 ```
 
 ### 3. Read `Span<T>` and `ReadOnlySpan<T>` in a hooked method
@@ -61,7 +64,7 @@ SX_LOG_DEBUG("KVP", "%s = %d", pair.key.ToSmallUtf8().c_str(), pair.value);
 | API | What it does |
 |---|---|
 | `Sx::System::NullableView<T>(void* addr)` | Non-owning view over live managed `T?` memory (`Valid`, `HasValue`, `Value`, `ValueOr`, `ToOptional`, `Set`, `Clear`). |
-| `Sx::System::Nullable<T>` | Value wrapper (`HasValue`, `Value`, `ValueOr`) with runtime-safe `ReadFrom(addr)` and `WriteTo(addr)`. |
+| `Sx::System::Nullable<T>` | Runtime-layout-matching value wrapper (`std::nullopt`, `HasValue`, `Value`, `ValueOr`, `ToOptional`, `Set`, `Reset`, `ReadFrom`, `WriteTo`) supporting `Object::Box`/`Unbox` and `TryRuntimeInvoke`. |
 | `Sx::System::NullableLayout<T>` | Low-level offset/read/write helper (`HasValueFirst`, `HasValueOffset`, `ValueOffset`, `Size`, `Read`, `Write`, `Clear`). |
 | `Sx::System::NullableMono<T>` / `NullableCoreFX<T>` | Explicit ABI structs when calling a known Mono or CoreFX function signature directly. |
 | `Sx::System::KeyValuePair<K, V>` | Layout-compatible `{ key, value }` struct matching C# `KeyValuePair<K, V>`. |
@@ -69,7 +72,7 @@ SX_LOG_DEBUG("KVP", "%s = %d", pair.key.ToSmallUtf8().c_str(), pair.value);
 
 ## Good to Know
 
-- Mono places `{ value, hasValue }` while CoreFX/Unity 6 places `{ hasValue, value }` — always use `NullableView<T>`, `NullableLayout<T>`, or `Nullable<T>::ReadFrom/WriteTo` on live object fields instead of assuming one layout.
+- Both `Nullable<T>` and `NullableView<T>` dynamically adapt to `Sx::Layout().nullableHasValueFirst` (Mono `{ value, hasValue }` vs CoreFX/Unity 2021.2+/Unity 6 `{ hasValue, value }`), and `Object::Unbox<Sx::System::Nullable<T>>()` handles ECMA-335 `Nullable<T>` unboxing automatically.
 - `Span<T>` and `ReadOnlySpan<T>` are non-owning pointers into managed or native memory — never store them past the hook or call that received them.
 - `NullableView<T>` and `NullableLayout<T>` require a trivially copyable `T` (primitives, enums, or value structs).
 

@@ -2,7 +2,7 @@
 
 These 6 headers let you inspect live C# objects, scan the GC heap, explore a running game from your browser or terminal, record crash reports, profile Unity calls in Perfetto, and find which code modifies an obfuscated field.
 
-Include `#include "./SxIL2CPP_v2/inspector.h"` for the Inspector alone, or `#include "./SxIL2CPP_v2/include.h"` for all 6 tools.
+Include `#include "./SxIL2CPP_v2/inspector.h"` for the Inspector alone, `#include "./SxIL2CPP_v2/diagnostics.h"` for `CrashGuard`/`Tracer`/`Watch`, `#include "./SxIL2CPP_v2/devbridge.h"` for `DevBridge`, or `#include "./SxIL2CPP_v2/include.h"` for all 6 tools.
 
 > **See also:** [All 80 Features Index](APIReference.md) · [Dumpers.md](Dumpers.md) · [UnityHelpers.md](UnityHelpers.md) · [BinaryAnalysis.md](BinaryAnalysis.md) · [ResolverAndPatterns.md](ResolverAndPatterns.md) *(for `SX_ENABLE_PROFILES` binding caches & hotfix overrides)*
 
@@ -98,7 +98,7 @@ void FindInventoryManagers() {
 **Must know:**
 
 - Start `Sx::Unity::Lifecycle::Start()` too so `scenes.list`, `object.inspect`, and `object.setField` can execute on Unity's main thread.
-- Binding to `"0.0.0.0"` requires auth (if `authToken` is empty, a random 32-char hex token is generated and logged). Clients never send raw pointers — only opaque `"h_*"` handle IDs.
+- Loopback binding (`127.0.0.1`, `::1` / `[::1]`, or `localhost` on port `9229`) strictly validates `Host` and `Origin` headers against DNS rebinding (`127.evil.com`, `[::1].evil.com`) and cross-origin browser CSRF (`403`); binding to `"0.0.0.0"` or `"::"` requires auth (if `authToken` is empty, a random 32-char hex token is generated and logged). Clients never send raw pointers — only opaque `"h_*"` handle IDs.
 
 ```cpp
 #if SX_ENABLE_DEVBRIDGE

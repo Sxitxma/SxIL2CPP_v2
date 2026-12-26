@@ -1,6 +1,6 @@
 # `SxIL2CPP_v2` Architecture & Module Map
 
-> Persistent AI handoff document covering Phases 0–5 (77 public `.hpp` headers, 8 root umbrella headers, 64 `.cpp` sources, 9 docs guides, zero-pip `tools/sx_cli.py`). Keep synchronized with code changes per [`AI_GUIDELINES.md`](../AI_GUIDELINES.md).
+> Persistent AI handoff document covering Phases 0–5 + Full 85-Item Hardening Audit (77 public `.hpp` headers, 11 root umbrella headers + `config.h`, 64 `.cpp` sources, 80 per-feature docs + 9 overview guides + 4 OS setup guides, zero-pip `tools/sx_cli.py`). Keep synchronized with code changes per [`AI_GUIDELINES.md`](../AI_GUIDELINES.md).
 
 ---
 
@@ -8,7 +8,7 @@
 
 `SxIL2CPP_v2` is a cross-platform C++20 IL2CPP runtime toolkit targeting Unity 2018 through Unity 6 (6000+) across Windows (`x64`/`x86`), Linux (`x64`/`arm64`), Android (Root & Non-Root: `arm64-v8a`/`armeabi-v7a`/`x86_64`/`x86`), and iOS (Jailbroken & Non-Jailbroken: `arm64`/`arm64e`):
 
-1. **Thin-Header & Zero-`-I` Discipline:** Every public header under `include/SxIL2CPP/` uses forward declarations and relative includes (`#include "../Core/Types.hpp"`), allowing `#include "./SxIL2CPP_v2/include.h"` (or any modular umbrella) with **zero `-I` flags**, zero OS SDK headers (`<windows.h>`, `<winsock2.h>`, `<dlfcn.h>`, `<mach/mach.h>`), zero third-party hook headers, zero heavy STL headers (`<iostream>`, `<fstream>`, `<sstream>`, `<regex>`, `<thread>`), and zero `<coroutine>` when `SX_ENABLE_COROUTINES == 0`.
+1. **Thin-Header & Zero-`-I` Discipline:** Every public header under `include/SxIL2CPP/` uses forward declarations and relative includes (`#include "../Core/Types.hpp"`), allowing `#include "./SxIL2CPP_v2/include.h"` (or any modular umbrella) with **zero `-I` flags**, zero OS SDK headers (`<windows.h>`, `<winsock2.h>`, `<dlfcn.h>`, `<mach/mach.h>`, `<elf.h>`, `<mach-o/loader.h>`), zero third-party hook headers, zero heavy STL headers (`<iostream>`, `<fstream>`, `<sstream>`, `<regex>`, `<thread>`, `<mutex>`), zero `<functional>` across core/hot headers, and zero `<coroutine>` when `SX_ENABLE_COROUTINES == 0`.
 2. **Zero-Overhead Hot Paths:** `FlatClassTable` (lock-free immutable metadata slabs), `<functional>`-free `TinyResolver` + 3-state atomic `BoundClass`/`BoundField<T>`/`BoundMethod<Ret(Args...)>`, lock-free atomic `Sx::Mirror<Derived, Base>`, lock-free per-class BCL method caches (`List`/`Dictionary`/`HashSet`/`Queue`/`Stack`/`Task`/`AsyncOperation`), wait-free SPSC `TripleSnapshot<T>`, and lock-free RCU `HookHub` + 16-stripe `QuiescenceSlot`.
 3. **Zero Hardcoded Offsets:** 3-tier structural `RuntimeLayout` (Tier 1 Name → Tier 2 Structural for 100%-obfuscated corlib → Tier 3 arch-safe Fallback) plus runtime field probing for `RaycastHit`/`RaycastHit2D`/`PlayerLoop`/`VTableHook`.
 4. **GC & Thread Safety by Construction:** `ManagedHandleTag` / `ManagedHandle` concept (`sizeof == sizeof(void*)`, trivially copyable), automatic `GcWriteField` barriers, call-scoped `Core/Marshal.hpp` `MarshalScope<N>`, move-only RAII `GcRoot`/`GcPinned`/`GcWeakRef`/`UnityObjectPtr`/`UnityObjectCache`, RAII `ThreadGuard`, timeout-UAF-safe `UnityDispatcher`, and zero-HW-hook `Unity::Lifecycle`.
@@ -73,7 +73,10 @@
 | `hooks.h` | `core.h`, `Hooking/*` | `SxIL2CPP::Hooks` |
 | `inspector.h` | `api.h`, `Inspector/*` | `SxIL2CPP::Inspector` |
 | `dumper.h` | `config.h`, `Dumper/*` | `SxIL2CPP::Dumper` (**zero `Core` dependency**) |
-| `include.h` | All above + `Diagnostics/*`, `DevBridge/*`, `Binary/*` + `namespace Sx` aliases | `SxIL2CPP::SxIL2CPP_v2` |
+| `binary.h` | `core.h`, `Binary/*` (opt-in `SX_ENABLE_BINARY_ANALYSIS`) | `SxIL2CPP::Binary` |
+| `diagnostics.h` | `core.h`, `Diagnostics/*` (opt-in `CrashGuard`, `Tracer`, `Watch`) | `SxIL2CPP::CrashGuard` / `Tracer` / `Watch` |
+| `devbridge.h` | `core.h`, `DevBridge/*` (opt-in `SX_ENABLE_DEVBRIDGE`) | `SxIL2CPP::DevBridge` |
+| `include.h` | All above (`core.h`..`devbridge.h`) + `namespace Sx` aliases | `SxIL2CPP::SxIL2CPP_v2` |
 
 ---
 

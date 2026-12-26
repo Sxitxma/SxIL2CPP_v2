@@ -2,6 +2,7 @@
 #include "../../include/SxIL2CPP/API/Class.hpp"
 #include "../../include/SxIL2CPP/API/Object.hpp"
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
+#include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -107,7 +108,9 @@ std::string FormatFullNameImpl(Type type, int depth) {
 
     const TypeEnum kind = type.Kind();
     const bool byRef = type.IsByRef();
-    const auto* view = reinterpret_cast<const TypeView*>(type.Raw());
+    const auto* view = Platform::SafeMem::IsReadable(type.Raw(), sizeof(TypeView))
+        ? reinterpret_cast<const TypeView*>(type.Raw())
+        : nullptr;
 
     // Guard open generic type parameters before calling GetClass().
     if (kind == TypeEnum::Var || kind == TypeEnum::MVar) {
@@ -123,7 +126,7 @@ std::string FormatFullNameImpl(Type type, int depth) {
 
     // Properly separate SZARRAY (single-dim, data = Il2CppType*) vs ARRAY (multi-dim, data = Il2CppArrayType*)
     if (kind == TypeEnum::SzArray) {
-        std::string out = (view && view->data)
+        std::string out = (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(TypeView)))
             ? FormatFullNameImpl(Type(reinterpret_cast<const Il2CppType*>(view->data)), depth + 1) + "[]"
             : std::string("[]");
         if (byRef) out.push_back('&');
@@ -132,9 +135,9 @@ std::string FormatFullNameImpl(Type type, int depth) {
 
     if (kind == TypeEnum::Array) {
         std::string out;
-        if (view && view->data) {
+        if (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(ArrayTypeView))) {
             const auto* arr = reinterpret_cast<const ArrayTypeView*>(view->data);
-            out = arr->elementType
+            out = (arr->elementType && Platform::SafeMem::IsReadable(arr->elementType, sizeof(TypeView)))
                 ? FormatFullNameImpl(Type(arr->elementType), depth + 1)
                 : std::string{};
             const uint8_t rank = arr->rank > 0 ? arr->rank : 1;
@@ -151,7 +154,7 @@ std::string FormatFullNameImpl(Type type, int depth) {
     }
 
     if (kind == TypeEnum::Ptr) {
-        std::string out = (view && view->data)
+        std::string out = (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(TypeView)))
             ? FormatFullNameImpl(Type(reinterpret_cast<const Il2CppType*>(view->data)), depth + 1) + "*"
             : std::string("void*");
         if (byRef) out.push_back('&');
@@ -171,14 +174,16 @@ std::string FormatFullNameImpl(Type type, int depth) {
     StripGenericArity(result);
     result.push_back('<');
 
-    if (view && view->data) {
+    if (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(GenericClassView))) {
         const auto* genClass = reinterpret_cast<const GenericClassView*>(view->data);
         const GenericInstView* inst = genClass ? genClass->classInst : nullptr;
-        if (inst && inst->argv && inst->argc > 0 && inst->argc <= 64) {
+        if (inst && Platform::SafeMem::IsReadable(inst, sizeof(GenericInstView)) &&
+            inst->argv && inst->argc > 0 && inst->argc <= 64 &&
+            Platform::SafeMem::IsReadable(inst->argv, inst->argc * sizeof(const Il2CppType*))) {
             for (uint32_t i = 0; i < inst->argc; ++i) {
                 if (i > 0) result.append(", ");
                 const Il2CppType* argRaw = inst->argv[i];
-                if (argRaw) {
+                if (argRaw && Platform::SafeMem::IsReadable(argRaw, sizeof(TypeView))) {
                     result.append(FormatFullNameImpl(Type(argRaw), depth + 1));
                 } else {
                     result.append("UnknownType");
@@ -199,7 +204,9 @@ std::string FormatPatternFullNameImpl(Type type, int depth) {
 
     const TypeEnum kind = type.Kind();
     const bool byRef = type.IsByRef();
-    const auto* view = reinterpret_cast<const TypeView*>(type.Raw());
+    const auto* view = Platform::SafeMem::IsReadable(type.Raw(), sizeof(TypeView))
+        ? reinterpret_cast<const TypeView*>(type.Raw())
+        : nullptr;
 
     // Guard open generic type parameters (Var/MVar) before calling GetClass()/IsEnum().
     if (kind == TypeEnum::Var || kind == TypeEnum::MVar) {
@@ -211,7 +218,7 @@ std::string FormatPatternFullNameImpl(Type type, int depth) {
     }
 
     if (kind == TypeEnum::SzArray) {
-        std::string out = (view && view->data)
+        std::string out = (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(TypeView)))
             ? FormatPatternFullNameImpl(Type(reinterpret_cast<const Il2CppType*>(view->data)), depth + 1) + "[]"
             : std::string("nullptr[]");
         if (byRef) out.push_back('&');
@@ -220,9 +227,9 @@ std::string FormatPatternFullNameImpl(Type type, int depth) {
 
     if (kind == TypeEnum::Array) {
         std::string out;
-        if (view && view->data) {
+        if (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(ArrayTypeView))) {
             const auto* arr = reinterpret_cast<const ArrayTypeView*>(view->data);
-            out = arr->elementType
+            out = (arr->elementType && Platform::SafeMem::IsReadable(arr->elementType, sizeof(TypeView)))
                 ? FormatPatternFullNameImpl(Type(arr->elementType), depth + 1)
                 : std::string("nullptr");
             const uint8_t rank = arr->rank > 0 ? arr->rank : 1;
@@ -239,7 +246,7 @@ std::string FormatPatternFullNameImpl(Type type, int depth) {
     }
 
     if (kind == TypeEnum::Ptr) {
-        std::string out = (view && view->data)
+        std::string out = (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(TypeView)))
             ? FormatPatternFullNameImpl(Type(reinterpret_cast<const Il2CppType*>(view->data)), depth + 1) + "*"
             : std::string("void*");
         if (byRef) out.push_back('&');
@@ -263,14 +270,16 @@ std::string FormatPatternFullNameImpl(Type type, int depth) {
 
     result.push_back('<');
 
-    if (view && view->data) {
+    if (view && view->data && Platform::SafeMem::IsReadable(view->data, sizeof(GenericClassView))) {
         const auto* genClass = reinterpret_cast<const GenericClassView*>(view->data);
         const GenericInstView* inst = genClass ? genClass->classInst : nullptr;
-        if (inst && inst->argv && inst->argc > 0 && inst->argc <= 64) {
+        if (inst && Platform::SafeMem::IsReadable(inst, sizeof(GenericInstView)) &&
+            inst->argv && inst->argc > 0 && inst->argc <= 64 &&
+            Platform::SafeMem::IsReadable(inst->argv, inst->argc * sizeof(const Il2CppType*))) {
             for (uint32_t i = 0; i < inst->argc; ++i) {
                 if (i > 0) result.append(", ");
                 const Il2CppType* argRaw = inst->argv[i];
-                if (argRaw) {
+                if (argRaw && Platform::SafeMem::IsReadable(argRaw, sizeof(TypeView))) {
                     std::string argName = FormatPatternFullNameImpl(Type(argRaw), depth + 1);
                     if (IsObfuscated(argName)) {
                         argName = "nullptr";

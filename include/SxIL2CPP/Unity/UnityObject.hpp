@@ -35,6 +35,7 @@ public:
     // Checks dynamically probed UnityEngine.Object.m_CachedPtr
     [[nodiscard]] void* CachedPtr() const noexcept;
     [[nodiscard]] bool IsAlive() const noexcept;
+    [[nodiscard]] bool IsAliveSafe() const noexcept;
 
     [[nodiscard]] std::string Name() const;
     void SetName(std::string_view newName) const;

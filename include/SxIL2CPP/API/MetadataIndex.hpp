@@ -24,6 +24,9 @@ public:
     // True when an index snapshot is currently active.
     [[nodiscard]] static bool IsBuilt() noexcept;
 
+    // True when `cls` is present in the active TypeDef index snapshot.
+    [[nodiscard]] static bool IsIndexed(Class cls) noexcept;
+
     // Force a fresh rebuild across all currently loaded assemblies.
     static void Rebuild();
 

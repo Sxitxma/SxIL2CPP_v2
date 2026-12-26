@@ -101,7 +101,7 @@ struct Error {
 
 ### 3. `class Result<T, E = Error>` & `class Result<void, E>`
 
-Both templates disallow reference types via `static_assert` and preserve trivial copy/move/destruction whenever `T` and `E` are trivial.
+Both templates disallow reference types via `static_assert` and preserve trivial copy/move/destruction whenever `T` and `E` are trivial (implemented via layered base storage templates `Detail::ResultStorage` / `Detail::VoidResultStorage` → `*CopyBase` → `*MoveBase` → `*CopyAssignBase` → `*MoveAssignBase` so Clang 14 / Android NDK r25c pre-CWG2596 handles move-only union payloads like `std::unique_ptr<T>` cleanly alongside `constexpr` trivial results).
 
 | Category | Methods (`Result<T, E>`) | `Result<void, E>` Differences |
 |---|---|---|

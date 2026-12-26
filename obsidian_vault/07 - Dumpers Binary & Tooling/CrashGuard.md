@@ -36,12 +36,12 @@ To remain safe when the heap or locks are already corrupted at crash time, `Cras
 
 > [!NOTE]
 > **Opt-In Toggle & 4-Platform Support**
-> - **Header:** `include/SxIL2CPP/Diagnostics/CrashGuard.hpp` (included by `include.h`)
+> - **Header:** `include/SxIL2CPP/Diagnostics/CrashGuard.hpp` (included by `diagnostics.h` and `include.h`)
 > - **CMake Target:** `SxIL2CPP_CrashGuard` (enabled when `-DSX_ENABLE_CRASHGUARD=ON`)
 > - **Toggle:** `SX_ENABLE_CRASHGUARD` — defaults to **`0`** (`OFF`). When disabled, every function compiles to a zero-overhead inline no-op stub returning `false` or `{}`.
 > - **Shutdown Safety:** Automatically registers `CrashGuard::Uninstall()` in [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) so `Sx::Shutdown()` restores previous OS handlers and unregisters the log sink.
-> - **Windows (`x64`/`x86`):** Installs a **last-chance** `AddVectoredExceptionHandler(0, ...)` (flushes immediately only on non-continuable / stack-overflow / illegal-instruction faults, always returning `EXCEPTION_CONTINUE_SEARCH` so SEH `SafeMem` and IL2CPP `NullReferenceException` are never disrupted) plus `SetUnhandledExceptionFilter` (chained to the previous UEF when `chainPreviousHandler == true`), writing via raw Win32 `CreateFileW`/`WriteFile`/`CloseHandle`.
-> - **Linux / Android / iOS (POSIX):** Installs `sigaction` with `SA_SIGINFO | SA_ONSTACK` on `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGILL`, and `SIGFPE`, writes using async-signal-safe `open(O_CLOEXEC)`/`write`/`close`, clears its re-entrancy latch *before* chaining to the previous handler (so `SafeMem` `siglongjmp` or IL2CPP NRE handlers never leave `CrashGuard` latched!), and uses `<unwind.h>` / `<execinfo.h>` where supported.
+> - **Windows (`x64`/`x86`):** Installs a **last-chance** `AddVectoredExceptionHandler(0, ...)` (checking `SafeMem::IsInSafeGuard()` first, using a leak-on-exit heap-wrapped pre-spawned `StackOverflowWriterLoop` thread on `STATUS_STACK_OVERFLOW` so Windows `LdrpLoaderLock` process exit never deadlocks on `std::thread::join()`, and writing an async-safe Stage 1 snapshot before `SafeCall`-guarded Stage 2 enrichment) plus `SetUnhandledExceptionFilter`, writing via raw Win32 `CreateFileW`/`WriteFile`/`CloseHandle`.
+> - **Linux / Android / iOS (POSIX):** Installs `sigaction` with `SA_SIGINFO | SA_ONSTACK` + thread-tracked `sigaltstack` (`g_altStackThread`) on `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGILL`, and `SIGFPE`, checks `SafeMem::IsInSafeGuard()` and `Watch::Detail::g_posixFaultPreFilter` first, extracts `arm64e` `__opaque_pc`/`__opaque_fp` and frame-chain `initialFp`/`nextFp` via non-faulting `ptrauth_strip` (`XPACI`/`XPACD`, never `arm_thread_state64_get_pc`/`get_fp` `AUTIA`/`AUTDA` FPAC traps!), unwinds frames strictly via pre-cached module spans + `SafeMem::ReadNoFault` (zero `dladdr`, `backtrace`, `_Unwind_Backtrace`, `malloc`, or mutexes in signal context!), and writes via async-signal-safe `open(O_CLOEXEC)`/`write`/`close`.
 
 ---
 

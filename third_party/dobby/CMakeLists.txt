@@ -37,29 +37,31 @@ option(DOBBY_BUILD_KERNEL_MODE "Build xnu kernel mode" OFF)
 
 option(Private.Obfuscation "Enable llvm obfuscation" OFF)
 
-if ((NOT DEFINED CMAKE_BUILD_TYPE) OR (CMAKE_BUILD_TYPE STREQUAL "Debug"))
+if ((NOT DOBBY_DEBUG_EXPLICIT) AND ((NOT DEFINED CMAKE_BUILD_TYPE) OR (CMAKE_BUILD_TYPE STREQUAL "Debug")))
   set(DOBBY_DEBUG ON)
 endif ()
 
 
-set(compile_definitions "")
+set(compile_definitions_list "")
 
 # for arm64, allow access q8 - q31
 if (FullFloatingPointRegisterPack)
-  set(compile_definitions "${compile_definitions} -DFULL_FLOATING_POINT_REGISTER_PACK")
+  list(APPEND compile_definitions_list FULL_FLOATING_POINT_REGISTER_PACK)
 endif ()
 
 if (DOBBY_BUILD_KERNEL_MODE)
-  set(compile_definitions "${compile_definitions} -DBUILDING_KERNEL")
+  list(APPEND compile_definitions_list BUILDING_KERNEL)
 endif ()
 
 if (DOBBY_DEBUG)
-  set(compile_definitions "${compile_definitions} -DDOBBY_DEBUG")
+  list(APPEND compile_definitions_list DOBBY_DEBUG)
 else ()
-  set(compile_definitions "${compile_definitions} -DDOBBY_LOGGING_DISABLE")
+  list(APPEND compile_definitions_list DOBBY_LOGGING_DISABLE)
 endif ()
 
-set(compile_definitions "${compile_definitions} -DBUILD_WITH_TRAMPOLINE_ASM")
+if (PROCESSOR.AARCH64 OR PROCESSOR.X86_64)
+  list(APPEND compile_definitions_list BUILD_WITH_TRAMPOLINE_ASM)
+endif ()
 
 if (CMAKE_GENERATOR STREQUAL Xcode)
 endif ()
@@ -92,7 +94,7 @@ include_directories(
   ./builtin-plugin
 )
 
-if (SYSTEM.Darwin AND (NOT DOBBY_BUILD_KERNEL_MODE))
+if (NOT DOBBY_BUILD_KERNEL_MODE)
   include_directories(
     source/Backend/UserMode
   )
@@ -145,8 +147,6 @@ set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST}
   source/TrampolineBridge/ClosureTrampolineBridge/arm64/helper_arm64.cc
   source/TrampolineBridge/ClosureTrampolineBridge/arm64/closure_bridge_arm64.cc
   source/TrampolineBridge/ClosureTrampolineBridge/arm64/ClosureTrampolineARM64.cc
-  source/TrampolineBridge/ClosureTrampolineBridge/arm64/closure_bridge_arm64.asm
-  source/TrampolineBridge/ClosureTrampolineBridge/arm64/closure_trampoline_arm64.asm
   # closure trampoline bridge - x86
   source/TrampolineBridge/ClosureTrampolineBridge/x86/helper_x86.cc
   source/TrampolineBridge/ClosureTrampolineBridge/x86/closure_bridge_x86.cc
@@ -155,14 +155,34 @@ set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST}
   source/TrampolineBridge/ClosureTrampolineBridge/x64/helper_x64.cc
   source/TrampolineBridge/ClosureTrampolineBridge/x64/closure_bridge_x64.cc
   source/TrampolineBridge/ClosureTrampolineBridge/x64/ClosureTrampolineX64.cc
-  source/TrampolineBridge/ClosureTrampolineBridge/x64/closure_bridge_x64.asm
-  source/TrampolineBridge/ClosureTrampolineBridge/x64/closure_trampoline_x64.asm
 
   # plugin register
 
   # main
   source/dobby.cpp
   )
+
+set(dobby.ASM_FILE_LIST "")
+if (PROCESSOR.AARCH64)
+  list(APPEND dobby.ASM_FILE_LIST
+    source/TrampolineBridge/ClosureTrampolineBridge/arm64/closure_bridge_arm64.asm
+    source/TrampolineBridge/ClosureTrampolineBridge/arm64/closure_trampoline_arm64.asm
+  )
+elseif (PROCESSOR.X86_64)
+  list(APPEND dobby.ASM_FILE_LIST
+    source/TrampolineBridge/ClosureTrampolineBridge/x64/closure_bridge_x64.asm
+    source/TrampolineBridge/ClosureTrampolineBridge/x64/closure_trampoline_x64.asm
+  )
+endif ()
+if (dobby.ASM_FILE_LIST)
+  if (COMPILER.Clang OR COMPILER.Gcc)
+    set_source_files_properties(${dobby.ASM_FILE_LIST} PROPERTIES
+      LANGUAGE ASM
+      COMPILE_FLAGS "-x assembler-with-cpp"
+    )
+  endif ()
+  set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST} ${dobby.ASM_FILE_LIST})
+endif ()
 
 
 if (SYSTEM.Darwin AND NOT DOBBY_BUILD_KERNEL_MODE)
@@ -205,7 +225,7 @@ if (0 AND SYSTEM.iOS AND (NOT DOBBY_BUILD_KERNEL_MODE))
   include_directories(
     source/Backend/UserMode/ExecMemory/substrated
   )
-  set(compile_definitions "${compile_definitions} -DCODE_PATCH_WITH_SUBSTRATED")
+  list(APPEND compile_definitions_list CODE_PATCH_WITH_SUBSTRATED)
   set(dobby.SOURCE_FILE_LIST ${dobby.SOURCE_FILE_LIST}
     source/Backend/UserMode/ExecMemory/substrated/mach_interface_support
     )
@@ -274,7 +294,7 @@ if (EXISTS "${CMAKE_SOURCE_DIR}/.git")
   endif ()
 endif ()
 set(DOBBY_BUILD_VERSION "Dobby${VERSION_REVISION}")
-set(compile_definitions "${compile_definitions} -D__DOBBY_BUILD_VERSION__=\"${DOBBY_BUILD_VERSION}\"")
+list(APPEND compile_definitions_list "__DOBBY_BUILD_VERSION__=\"${DOBBY_BUILD_VERSION}\"")
 message(STATUS "[Dobby] ${DOBBY_BUILD_VERSION}")
 
 # ---
@@ -324,12 +344,18 @@ set_target_properties(dobby_static
   COMPILE_FLAGS "${compiler_flags}"
   )
 
+target_compile_definitions(logging PRIVATE ${compile_definitions_list})
+if (TARGET osbase)
+  target_compile_definitions(osbase PRIVATE ${compile_definitions_list})
+endif ()
+if (TARGET dobby_symbol_resolver)
+  target_compile_definitions(dobby_symbol_resolver PRIVATE ${compile_definitions_list})
+endif ()
 target_compile_definitions(dobby PRIVATE
-  "COMPILE_DEFINITIONS ${compile_definitions}"
-  -DBUILD_WITH_TRAMPOLINE_ASM
+  ${compile_definitions_list}
   )
 target_compile_definitions(dobby_static PRIVATE
-  "COMPILE_DEFINITIONS ${compile_definitions}"
+  ${compile_definitions_list}
   )
 
 # ---

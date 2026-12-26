@@ -14,7 +14,7 @@ Each feature in this guide has its own short page with quick examples. For the f
 
 | Feature Guide | Header | What it covers |
 | --- | --- | --- |
-| [Config and Umbrella Headers](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`, `core.h`..`dumper.h` | Root headers, compile switches, OS/CPU macros |
+| [Config and Umbrella Headers](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`, `core.h`..`devbridge.h` | Root headers, compile switches, OS/CPU macros |
 | [Initializer](features/core/Initializer.md) | `Core/Initializer.hpp` | `Sx::Init`, `Sx::InitAsync`, `Sx::Shutdown` |
 | [ThreadGuard](features/core/ThreadGuard.md) | `Core/ThreadGuard.hpp` | Safely attach/detach native threads to IL2CPP |
 | [UnityDispatcher](features/core/UnityDispatcher.md) | `Core/UnityDispatcher.hpp` | Queue or run calls on Unity's main thread |
@@ -57,6 +57,9 @@ Drop the `SxIL2CPP_v2/` folder into your project and compile with **C++20** (`/s
 | [`hooks.h`](../hooks.h) | `core.h` + `Hooking/*.hpp` (5) | Native and managed hooks ([Hooking.md](Hooking.md)) |
 | [`inspector.h`](../inspector.h) | `api.h` + `Inspector/*.hpp` (2) | Live object inspection & heap scanning ([DevBridgeAndTooling.md](DevBridgeAndTooling.md)) |
 | [`dumper.h`](../dumper.h) | `config.h` + `Dumper/*.hpp` (2) | Standalone runtime dumper — no `Sx::Init()` needed ([Dumpers.md](Dumpers.md)) |
+| [`binary.h`](../binary.h) | `core.h` + opt-in `Binary/*.hpp` (5) | In-process binary analysis, pattern scans, XRefs, export recovery ([BinaryAnalysis.md](BinaryAnalysis.md)) |
+| [`diagnostics.h`](../diagnostics.h) | `core.h` + opt-in `Diagnostics/*.hpp` (3) | `CrashGuard`, `Tracer`, and `Watch` ([DevBridgeAndTooling.md](DevBridgeAndTooling.md)) |
+| [`devbridge.h`](../devbridge.h) | `core.h` + opt-in `DevBridge/DevBridge.hpp` (1) | Localhost HTTP/WebSocket live explorer ([DevBridgeAndTooling.md](DevBridgeAndTooling.md)) |
 
 - **Must know:** If you include `system.h` instead of `include.h`, use `Sx::System::String`, `Sx::System::List`, etc.
 

@@ -53,10 +53,10 @@ All toggles live in `config.h` (see [Config & Umbrellas](../02%20-%20Platform%20
 
 ## 2. Strict Thin-Header Hygiene Gate
 
-`CMakeLists.txt` includes an automated compile-time gate (`-DSX_HEADER_HYGIENE_TESTS=ON`) that compiles standalone translation units for every umbrella (`core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`, `include.h`) with **zero `-I` include directories** and fails compilation (`#error`) if any public header leaks:
+`CMakeLists.txt` includes an automated compile-time gate (`-DSX_HEADER_HYGIENE_TESTS=ON`) that compiles standalone translation units for every umbrella (`core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`, `binary.h`, `diagnostics.h`, `devbridge.h`, `include.h`) with **zero `-I` include directories** and fails compilation (`#error`) if any public header leaks:
 
-- **Forbidden OS headers:** `<Windows.h>`, `<winsock2.h>`, `<dlfcn.h>`
-- **Forbidden heavy STL headers:** `<iostream>`, `<fstream>`, `<sstream>`, `<regex>`, `<thread>`
+- **Forbidden OS headers:** `<Windows.h>`, `<winsock2.h>`, `<dlfcn.h>`, `<elf.h>`, `<mach-o/loader.h>`
+- **Forbidden heavy STL headers:** `<iostream>`, `<fstream>`, `<sstream>`, `<regex>`, `<thread>`, `<mutex>`
 - **Forbidden conditional STL:** `<coroutine>` when `SX_ENABLE_COROUTINES == 0`
 - **Forbidden third-party headers:** MinHook (`MH_ALL_HOOKS`), Dobby (`dobby_h`), Titanox (`TITANOX_HOOK_H`)
 - **Standalone isolation gate:** `dumper.h` must **never** pull `SX_IL2CPP_EXPORTS` (`Core/Exports.hpp`)
@@ -76,7 +76,10 @@ Every root header uses clean relative paths so consumers need **zero `-I` flags*
 | `hooks.h` | `core.h` + `Hooking/*` (`Quiescence`, `Hook`, `VTableHook`, `HookHub`, `SmartRouter`) | Pure hooking translation units |
 | `inspector.h` | `api.h` + `Inspector/*` (`ObjectInspector`, `ObjectScanner`) | Heap inspection and object graph scanning |
 | `dumper.h` | `config.h` + `Dumper/*` (**100% standalone!**) | Standalone runtime dumper DLL/dylib with zero `Sx::Init()` dependency |
-| `include.h` | Everything enabled + opt-in headers + `namespace Sx` C# aliases | Drop-in one-liner for rapid development |
+| `binary.h` | `core.h` + opt-in `Binary/*` (`ImageView`, `Pattern`, `XRefEngine`, `GlobalMetadata`, `ExportRecovery`) | In-process binary analysis and stripped export recovery without full `include.h` |
+| `diagnostics.h` | `core.h` + opt-in `Diagnostics/*` (`CrashGuard`, `Tracer`, `Watch`) | Crash forensics, call tracing, and field watchpoints |
+| `devbridge.h` | `core.h` + opt-in `DevBridge/DevBridge.hpp` | Remote localhost HTTP/WebSocket live explorer |
+| `include.h` | Everything enabled + `binary.h`, `diagnostics.h`, `devbridge.h` + `namespace Sx` C# aliases | Drop-in one-liner for rapid development |
 
 ---
 

@@ -4,6 +4,7 @@
 #include "../../include/SxIL2CPP/API/Image.hpp"
 #include "../../include/SxIL2CPP/API/Type.hpp"
 #include "../../include/SxIL2CPP/Core/CacheRegistry.hpp"
+#include "../../include/SxIL2CPP/Core/Exports.hpp"
 #include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 
 #include <algorithm>
@@ -320,25 +321,30 @@ void CollectReferencedTypeIds(const IndexSnapshot& snap,
     }
 }
 
-void CollectInterfacesRecursive(const IndexSnapshot& snap,
-                                Class cls,
+void CollectInterfacesRecursive(const Exports& ex,
+                                const IndexSnapshot& snap,
+                                Il2CppClass* rawCls,
                                 std::vector<uint32_t>& outIfaceIds,
                                 int depth) {
-    if (!cls.Valid() || depth > 32) return;
+    if (!rawCls || !ex.il2cpp_class_get_interfaces || depth > 32) return;
 
-    Class cur = cls;
-    for (int hop = depth; cur.Valid() && hop <= 32; ++hop) {
-        const std::vector<Class> ifaces = cur.Interfaces();
-        for (const Class& iface : ifaces) {
-            if (!iface.Valid() || iface == cur) continue;
-            const uint32_t id = snap.FindId(iface.Raw());
+    Il2CppClass* cur = rawCls;
+    for (int hop = depth; cur != nullptr && hop <= 32; ++hop) {
+        void* iter = nullptr;
+        while (Il2CppClass* iface = ex.il2cpp_class_get_interfaces(cur, &iter)) {
+            if (iface == cur) continue;
+            const uint32_t id = snap.FindId(iface);
             if (id != kInvalidClassId) {
+                if (std::find(outIfaceIds.begin(), outIfaceIds.end(), id) != outIfaceIds.end()) {
+                    // Already visited this interface (and its base interfaces) for this owner class.
+                    continue;
+                }
                 outIfaceIds.push_back(id);
             }
-            CollectInterfacesRecursive(snap, iface, outIfaceIds, hop + 1);
+            CollectInterfacesRecursive(ex, snap, iface, outIfaceIds, hop + 1);
         }
-        const Class parent = cur.Parent();
-        if (!parent.Valid() || parent == cur) break;
+        Il2CppClass* parent = ex.il2cpp_class_get_parent ? ex.il2cpp_class_get_parent(cur) : nullptr;
+        if (!parent || parent == cur) break;
         cur = parent;
     }
 }
@@ -403,6 +409,7 @@ std::unique_ptr<IndexSnapshot> BuildSnapshotImpl() {
 
     std::vector<uint32_t> scratch;
     scratch.reserve(32u);
+    const Exports& ex = GetExports();
 
     for (size_t i = 0; i < nodeCount; ++i) {
         const uint32_t cid = static_cast<uint32_t>(i);
@@ -428,9 +435,9 @@ std::unique_ptr<IndexSnapshot> BuildSnapshotImpl() {
             }
         }
 
-        // Interface implementer edges (deduplicated per class)
+        // Interface implementer edges (deduplicated per class, zero per-hop std::vector allocs)
         scratch.clear();
-        CollectInterfacesRecursive(*snap, cls, scratch, 0);
+        CollectInterfacesRecursive(ex, *snap, cls.Raw(), scratch, 0);
         if (!scratch.empty()) {
             std::sort(scratch.begin(), scratch.end());
             scratch.erase(std::unique(scratch.begin(), scratch.end()), scratch.end());
@@ -504,11 +511,11 @@ std::unique_ptr<IndexSnapshot> BuildSnapshotImpl() {
 // =============================================================================
 // Global Thread-Safe Lazy State (Cleared on Sx::Shutdown() via CacheRegistry)
 // =============================================================================
-std::atomic<const IndexSnapshot*>           g_activeSnapshot{nullptr};
-std::mutex                                  g_buildMutex;
-std::unique_ptr<IndexSnapshot>              g_ownedActive;
-std::vector<std::unique_ptr<IndexSnapshot>> g_retiredSnapshots;
-std::once_flag                              g_indexHookOnce;
+std::atomic<bool>                                       g_hasActiveSnapshot{false};
+std::mutex                                              g_buildMutex;
+std::shared_ptr<const IndexSnapshot>                    g_ownedActive;
+std::vector<std::shared_ptr<const IndexSnapshot>>       g_retiredSnapshots;
+std::once_flag                                          g_indexHookOnce;
 
 void ClearIndexOnShutdown() {
     MetadataIndex::Clear();
@@ -520,16 +527,16 @@ void EnsureIndexShutdownHook() {
     });
 }
 
-[[nodiscard]] const IndexSnapshot* AcquireSnapshot() noexcept {
-    if (const IndexSnapshot* snap = g_activeSnapshot.load(std::memory_order_acquire)) {
-        return snap;
-    }
-    try {
-        MetadataIndex::EnsureBuilt();
-    } catch (...) {
+[[nodiscard]] std::shared_ptr<const IndexSnapshot> AcquireSnapshot() noexcept {
+    SX_TRY {
+        if (!g_hasActiveSnapshot.load(std::memory_order_acquire)) {
+            MetadataIndex::EnsureBuilt();
+        }
+        std::lock_guard lock(g_buildMutex);
+        return g_ownedActive;
+    } SX_CATCH_ALL {
         return nullptr;
     }
-    return g_activeSnapshot.load(std::memory_order_acquire);
 }
 
 [[nodiscard]] std::vector<Class> GatherClasses(const IndexSnapshot& snap,
@@ -551,27 +558,33 @@ void EnsureIndexShutdownHook() {
 // =============================================================================
 
 void MetadataIndex::EnsureBuilt() {
-    if (g_activeSnapshot.load(std::memory_order_acquire) != nullptr) {
+    if (g_hasActiveSnapshot.load(std::memory_order_acquire)) {
         return;
     }
 
     EnsureIndexShutdownHook();
     std::lock_guard lock(g_buildMutex);
-    if (g_activeSnapshot.load(std::memory_order_relaxed) != nullptr) {
+    if (g_ownedActive != nullptr) {
+        g_hasActiveSnapshot.store(true, std::memory_order_release);
         return;
     }
 
     auto built = BuildSnapshotImpl();
-    if (built->classes.empty()) {
+    if (!built || built->classes.empty()) {
         return;
     }
-    const IndexSnapshot* ptr = built.get();
-    g_ownedActive = std::move(built);
-    g_activeSnapshot.store(ptr, std::memory_order_release);
+    g_ownedActive = std::shared_ptr<const IndexSnapshot>(std::move(built));
+    g_hasActiveSnapshot.store(true, std::memory_order_release);
 }
 
 bool MetadataIndex::IsBuilt() noexcept {
-    return g_activeSnapshot.load(std::memory_order_acquire) != nullptr;
+    return g_hasActiveSnapshot.load(std::memory_order_acquire);
+}
+
+bool MetadataIndex::IsIndexed(Class cls) noexcept {
+    if (!cls.Valid()) return false;
+    const std::shared_ptr<const IndexSnapshot> snap = AcquireSnapshot();
+    return snap && snap->FindId(cls.Raw()) != kInvalidClassId;
 }
 
 void MetadataIndex::Rebuild() {
@@ -579,18 +592,22 @@ void MetadataIndex::Rebuild() {
     std::lock_guard lock(g_buildMutex);
 
     auto built = BuildSnapshotImpl();
-    const IndexSnapshot* ptr = built.get();
     if (g_ownedActive) {
         // Keep retired snapshots alive until Clear()/Shutdown() so AllClasses() spans remain valid.
         g_retiredSnapshots.push_back(std::move(g_ownedActive));
     }
-    g_ownedActive = std::move(built);
-    g_activeSnapshot.store(ptr, std::memory_order_release);
+    if (built && !built->classes.empty()) {
+        g_ownedActive = std::shared_ptr<const IndexSnapshot>(std::move(built));
+        g_hasActiveSnapshot.store(true, std::memory_order_release);
+    } else {
+        g_ownedActive.reset();
+        g_hasActiveSnapshot.store(false, std::memory_order_release);
+    }
 }
 
 void MetadataIndex::Clear() noexcept {
     std::lock_guard lock(g_buildMutex);
-    g_activeSnapshot.store(nullptr, std::memory_order_release);
+    g_hasActiveSnapshot.store(false, std::memory_order_release);
     g_ownedActive.reset();
     g_retiredSnapshots.clear();
 }
@@ -599,7 +616,7 @@ std::vector<Class> MetadataIndex::DerivedClasses(Class parent, bool transitive) 
     std::vector<Class> out;
     if (!parent.Valid()) return out;
 
-    const IndexSnapshot* snap = AcquireSnapshot();
+    const std::shared_ptr<const IndexSnapshot> snap = AcquireSnapshot();
     if (!snap) return out;
 
     const uint32_t rootId = snap->FindId(parent.Raw());
@@ -639,7 +656,7 @@ std::vector<Class> MetadataIndex::DerivedClasses(Class parent, bool transitive) 
 
 std::vector<Class> MetadataIndex::Implementers(Class iface) {
     if (!iface.Valid()) return {};
-    const IndexSnapshot* snap = AcquireSnapshot();
+    const std::shared_ptr<const IndexSnapshot> snap = AcquireSnapshot();
     if (!snap) return {};
     const uint32_t id = snap->FindId(iface.Raw());
     if (id == kInvalidClassId) return {};
@@ -648,7 +665,7 @@ std::vector<Class> MetadataIndex::Implementers(Class iface) {
 
 std::vector<Class> MetadataIndex::ClassesWithFieldOfType(Class fieldType) {
     if (!fieldType.Valid()) return {};
-    const IndexSnapshot* snap = AcquireSnapshot();
+    const std::shared_ptr<const IndexSnapshot> snap = AcquireSnapshot();
     if (!snap) return {};
     const uint32_t id = snap->FindId(fieldType.Raw());
     if (id == kInvalidClassId) return {};
@@ -657,7 +674,7 @@ std::vector<Class> MetadataIndex::ClassesWithFieldOfType(Class fieldType) {
 
 std::vector<Class> MetadataIndex::NestedClassesOf(Class declaring) {
     if (!declaring.Valid()) return {};
-    const IndexSnapshot* snap = AcquireSnapshot();
+    const std::shared_ptr<const IndexSnapshot> snap = AcquireSnapshot();
     if (!snap) return {};
     const uint32_t id = snap->FindId(declaring.Raw());
     if (id == kInvalidClassId) return {};
@@ -665,7 +682,7 @@ std::vector<Class> MetadataIndex::NestedClassesOf(Class declaring) {
 }
 
 std::span<Il2CppClass* const> MetadataIndex::AllClasses() noexcept {
-    const IndexSnapshot* snap = AcquireSnapshot();
+    const std::shared_ptr<const IndexSnapshot> snap = AcquireSnapshot();
     if (!snap || snap->classes.empty()) return {};
     return std::span<Il2CppClass* const>(snap->classes.data(), snap->classes.size());
 }
@@ -675,8 +692,8 @@ size_t MetadataIndex::ClassCount() noexcept {
 }
 
 size_t MetadataIndex::ApproxMemoryBytes() noexcept {
-    const IndexSnapshot* snap = g_activeSnapshot.load(std::memory_order_acquire);
-    return snap ? snap->ApproxBytes() : 0u;
+    std::lock_guard lock(g_buildMutex);
+    return g_ownedActive ? g_ownedActive->ApproxBytes() : 0u;
 }
 
 } // namespace Sx

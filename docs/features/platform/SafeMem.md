@@ -62,6 +62,7 @@ bool TryDerefInt(const int* p, int& out) {
 | `TryReadBytes(addr, out, size)` | Fast SEH / chained `SIGSEGV`+`SIGBUS` guarded byte copy. |
 | `TryRead<T>(addr, out)` | Typed trap-guarded read for any trivially copyable `T`. |
 | `SafeCall(fn, ctx)` | Runs `fn(ctx)` inside a hardware fault guard; returns `false` if it faults or `fn` is null. |
+| `IsInSafeGuard()` | Async-signal-safe / VEH-safe check returning `true` when the calling thread is inside `TryRead*` or `SafeCall`. |
 | `IsReadable(addr, size)` | Checks without faulting that every page in `[addr, addr + size)` is readable. |
 
 ## Good to Know
@@ -70,7 +71,7 @@ bool TryDerefInt(const int* p, int& out) {
 > Inside `SafeCall`, your callback **must** be trivial leaf code only. Never lock mutexes, allocate heap memory, construct objects with destructors, throw C++ exceptions, or call IL2CPP APIs inside `SafeCall` — a fault jumps out via SEH or `siglongjmp` without running C++ destructors.
 
 - Prefer `ReadNoFault` when running under a debugger, Titanox Mach exception handlers on iOS, or Android `libsigchain`, because it avoids raising any fault at all.
-- Use `TryRead` / `TryReadBytes` in tight scanning loops where pointers are usually valid and you need lower per-read overhead than a kernel call.
+- Custom crash or signal handlers (like `CrashGuard`) can check `SafeMem::IsInSafeGuard()` to ignore intentional `TryRead` / `SafeCall` probe faults and let `SafeMem` recover cleanly.
 
 ## See Also
 

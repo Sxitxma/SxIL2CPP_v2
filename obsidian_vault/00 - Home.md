@@ -83,7 +83,7 @@ flowchart TB
 | **04 — System Types** | [System Types](04%20-%20System%20Types/_System%20Types%20MOC.md) | `system.h` | `TypeMap`, `ManagedArg`, `String`, `Array`/`ByteArray`, `List`, `Dictionary`, `HashSet`/`Queue`/`Stack`, `Delegate`/`MulticastDelegate`, `ManagedCallback`, `Enum`, `Nullable`/`Span`, `ModernTypes`, `Diagnostics`, `Math` |
 | **05 — Unity Engine** | [Unity Engine](05%20-%20Unity%20Engine/_Unity%20Engine%20MOC.md) | `unity.h` | `UnityObjectPtr`, `Engine` facades, zero-HW-hook `Lifecycle`, wait-free `TripleSnapshot` & `UnityObjectCache`, `Screen`/`CameraProjection`, `Coroutines`, `Physics`, `Rendering`, `Services` |
 | **06 — Hooking & Memory** | [Hooking & Memory](06%20-%20Hooking%20&%20Memory/_Hooking%20&%20Memory%20MOC.md) | `hooks.h` (+ `core.h` for `Patch`) | `Hook`/`ScopedHook`, `VTableHook`, 16-stripe `Quiescence`, `HookHub` RCU chains, zero-slot-first `SmartRouter`/`ICallHook`, atomic RAII `Memory::Patch`, Non-JB iOS `Titanox` |
-| **07 — Dumpers & Tooling** | [Dumpers, Binary & Tooling](07%20-%20Dumpers%20Binary%20&%20Tooling/_Dumpers%20&%20Tooling%20MOC.md) | `dumper.h`, `inspector.h`, `include.h` | Standalone `DumperPipeline`, zero-pip `sx_cli.py`, `ObjectInspector`, `ObjectScanner`, opt-in `DevBridge`, `CrashGuard`, `Tracer`, `Watch`, and `Binary::*` |
+| **07 — Dumpers & Tooling** | [Dumpers, Binary & Tooling](07%20-%20Dumpers%20Binary%20&%20Tooling/_Dumpers%20&%20Tooling%20MOC.md) | `dumper.h`, `inspector.h`, `binary.h`, `diagnostics.h`, `devbridge.h` | Standalone `DumperPipeline`, zero-pip `sx_cli.py`, `ObjectInspector`, `ObjectScanner`, opt-in `DevBridge`, `CrashGuard`, `Tracer`, `Watch`, and `Binary::*` |
 | **08 — Real-World Recipes** | [Real-World Recipes](08%20-%20Real-World%20Recipes/_Recipes%20MOC.md) | `include.h` | End-to-end production blueprints for ESP/aimbot pipelines, BeeByte survival, Non-JB iOS 6-hook budgets, Non-Root Android/BlueStacks, and mobile live debugging |
 
 ---
@@ -124,8 +124,11 @@ Read these foundational guides first to understand the invariants that govern th
 // #include "./SxIL2CPP_v2/system.h"    // api.h + Managed BCL & Math
 // #include "./SxIL2CPP_v2/unity.h"     // system.h + UnityEngine & Lifecycle
 // #include "./SxIL2CPP_v2/hooks.h"     // core.h + Hooking stack
-// #include "./SxIL2CPP_v2/inspector.h" // api.h + Live heap inspector
-// #include "./SxIL2CPP_v2/dumper.h"    // 100% standalone dumper (no Sx::Init!)
+// #include "./SxIL2CPP_v2/inspector.h"   // api.h + Live heap inspector
+// #include "./SxIL2CPP_v2/dumper.h"      // 100% standalone dumper (no Sx::Init!)
+// #include "./SxIL2CPP_v2/binary.h"      // core.h + Opt-in Binary/*
+// #include "./SxIL2CPP_v2/diagnostics.h" // core.h + Opt-in CrashGuard, Tracer, Watch
+// #include "./SxIL2CPP_v2/devbridge.h"   // core.h + Opt-in DevBridge explorer
 ```
 
 See **[Config & Umbrellas](02%20-%20Platform%20&%20Core/Config%20&%20Umbrellas.md)** and **[Initializer](02%20-%20Platform%20&%20Core/Initializer.md)** for full startup and configuration details.

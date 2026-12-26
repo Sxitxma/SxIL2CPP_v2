@@ -36,9 +36,9 @@ weaponField.Set(playerObj, newWeaponObj);  // Runs Sx::GcWriteField automaticall
 
 ```cpp
 Sx::Field aliveField = playerCls.Field("AliveCount");
-if (aliveField && aliveField.IsStatic()) {
+if (aliveField && aliveField.IsStatic() && !aliveField.IsThreadStatic()) {
     int32_t alive = aliveField.GetStatic<int32_t>();
-    if (!aliveField.IsLiteral()) {
+    if (!aliveField.IsLiteral() && !aliveField.HasFieldRva()) {
         aliveField.SetStatic(alive + 1);
     }
 }
@@ -50,7 +50,7 @@ if (aliveField && aliveField.IsStatic()) {
 |---|---|
 | `Name()` / `GetType()` (`Type()`) / `Parent()` | Returns field name, `Sx::Type`, and declaring `Sx::Class` |
 | `Offset()` / `Flags()` | Returns byte offset inside an object instance or raw IL2CPP flags |
-| `IsStatic()` / `IsLiteral()` (`IsConst()`) / `IsReadonly()` / `IsPublic()` / `IsPrivate()` | Checks field modifiers and visibility |
+| `IsStatic()` / `IsLiteral()` (`IsConst()`) / `IsThreadStatic()` / `HasFieldRva()` / `IsReadonly()` / `IsPublic()` / `IsPrivate()` | Checks field modifiers, `[ThreadStatic]`, PE/ELF RVA static data, and visibility |
 | `AccessName()` / `Pattern()` / `Dump()` | Formats access modifiers, obfuscation-safe pattern, or full declaration |
 | `Get<T>(instance)` / `Set(instance, value)` | Reads/writes instance fields (`std::string`, handles, and primitives supported) |
 | `Ptr<T>(instance)` / `Ref<T>(instance)` | Returns direct pointer/reference to an instance field (`nullptr` for static/invalid) |
@@ -59,7 +59,7 @@ if (aliveField && aliveField.IsStatic()) {
 ## Good to Know
 
 - Never call `Get()`, `Set()`, `Ptr()`, or `Ref()` on a static field — they return default/`nullptr` safely, so always use `GetStatic<T>()` and `SetStatic(value)` for static fields.
-- `Set()` automatically runs `Sx::GcWriteField` for managed handles, raw pointers, `nullptr`, and strings, preventing GC corruption.
+- `Set()` automatically runs `Sx::GcWriteField` for managed handles, VM object pointers, `nullptr`, and strings, while `SetStatic()` safely rejects `Literal`, `HasFieldRva`, or mismatched reference/value writes.
 - Modifying managed references through `Ptr<T>()` or `Ref<T>()` skips the GC write barrier — only use `Ptr`/`Ref` for plain value types like `int`, `float`, or structs without object references.
 
 ## See Also

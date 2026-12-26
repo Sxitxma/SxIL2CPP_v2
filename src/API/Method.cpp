@@ -4,9 +4,11 @@
 #include "../../include/SxIL2CPP/API/Type.hpp"
 #include "../../include/SxIL2CPP/Core/CacheRegistry.hpp"
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
+#include "../../include/SxIL2CPP/Core/GcHandle.hpp"
 #include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Core/RuntimeLayout.hpp"
 
+#include <cstring>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
@@ -61,16 +63,70 @@ Il2CppObject* RuntimeInvokeRaw(const MethodInfo* method,
                                void** params,
                                Il2CppException** exc) noexcept {
     if (exc) *exc = nullptr;
-    if (!method) return nullptr;
+    if (!method || !IsInitialized()) return nullptr;
     const Exports& ex = GetExports();
     if (!ex.il2cpp_runtime_invoke) return nullptr;
     return ex.il2cpp_runtime_invoke(method, instance, params, exc);
+}
+
+bool RuntimeInvokeRawChecked(const MethodInfo* method,
+                             void* instance,
+                             void** params,
+                             Il2CppObject*& outRet,
+                             Il2CppException*& outExc) noexcept {
+    outRet = nullptr;
+    outExc = nullptr;
+    if (!method || !IsInitialized()) return false;
+    const Exports& ex = GetExports();
+    if (!ex.il2cpp_runtime_invoke) return false;
+    outRet = ex.il2cpp_runtime_invoke(method, instance, params, &outExc);
+    return true;
 }
 
 void* ObjectUnboxRaw(Il2CppObject* obj) noexcept {
     if (!obj) return nullptr;
     const Exports& ex = GetExports();
     return ex.il2cpp_object_unbox ? ex.il2cpp_object_unbox(obj) : nullptr;
+}
+
+bool ValidateRuntimeReturnUnboxSize(Il2CppObject* retObj, size_t expectedSize) noexcept {
+    if (!retObj) return false;
+    const Exports& ex = GetExports();
+    if (ex.il2cpp_object_get_class) {
+        Il2CppClass* cls = ex.il2cpp_object_get_class(retObj);
+        if (!cls) return false;
+        if (ex.il2cpp_class_is_valuetype && !ex.il2cpp_class_is_valuetype(cls)) {
+            return false;
+        }
+        if (ex.il2cpp_class_value_size) {
+            uint32_t align = 0u;
+            const int32_t sz = ex.il2cpp_class_value_size(cls, &align);
+            if (sz > 0 && static_cast<size_t>(sz) < expectedSize) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool MethodParamByRefInfoRaw(const MethodInfo* method,
+                             uint32_t index,
+                             bool& outIsPointerOrIntPtr) noexcept {
+    outIsPointerOrIntPtr = false;
+    if (!method) return false;
+    const Exports& ex = GetExports();
+    if (!ex.il2cpp_method_get_param || !ex.il2cpp_type_is_byref) return false;
+    if (ex.il2cpp_method_get_param_count && index >= ex.il2cpp_method_get_param_count(method)) {
+        return false;
+    }
+    const Il2CppType* pt = ex.il2cpp_method_get_param(method, index);
+    if (!pt || !ex.il2cpp_type_is_byref(pt)) return false;
+    if (ex.il2cpp_type_get_type) {
+        const TypeEnum k = static_cast<TypeEnum>(ex.il2cpp_type_get_type(pt) & 0xFF);
+        outIsPointerOrIntPtr =
+            (k == TypeEnum::I || k == TypeEnum::U || k == TypeEnum::Ptr || k == TypeEnum::FnPtr);
+    }
+    return true;
 }
 
 } // namespace Detail
@@ -183,7 +239,9 @@ bool Method::IsInflated() const noexcept {
 Il2CppMethodPointer Method::MethodPointer() const noexcept {
     if (!raw_) return nullptr;
     // Across all IL2CPP versions (Unity 5.x - Unity 6), MethodInfo::methodPointer is at offset 0.
-    return *reinterpret_cast<const Il2CppMethodPointer*>(raw_);
+    void* rawPtr = nullptr;
+    std::memcpy(&rawPtr, raw_, sizeof(rawPtr));
+    return reinterpret_cast<Il2CppMethodPointer>(SX_SIGN_PAC_FN(rawPtr));
 }
 
 uintptr_t Method::VA() const noexcept {
@@ -201,65 +259,62 @@ uintptr_t Method::RVA() const noexcept {
 std::string Method::AccessName() const {
     if (!raw_) return {};
 
-    std::vector<std::string_view> parts;
-    parts.reserve(5);
+    std::string result;
+    result.reserve(40);
+    auto appendPart = [&result](std::string_view part) {
+        if (!result.empty()) result.push_back(' ');
+        result.append(part);
+    };
 
     const uint32_t attrs = Flags();
     const uint32_t access = attrs & MethodAttr::AccessMask;
 
     switch (access) {
         case MethodAttr::Private:
-            parts.push_back("private");
+            appendPart("private");
             break;
         case MethodAttr::Public:
-            parts.push_back("public");
+            appendPart("public");
             break;
         case MethodAttr::Family:
-            parts.push_back("protected");
+            appendPart("protected");
             break;
         case MethodAttr::Assem:
         case MethodAttr::FamAndAssem:
-            parts.push_back("internal");
+            appendPart("internal");
             break;
         case MethodAttr::FamOrAssem:
-            parts.push_back("protected");
-            parts.push_back("internal");
+            appendPart("protected internal");
             break;
         default:
             break;
     }
 
     if ((attrs & MethodAttr::Static) != 0) {
-        parts.push_back("static");
+        appendPart("static");
     }
 
     if ((attrs & MethodAttr::Abstract) != 0) {
-        parts.push_back("abstract");
+        appendPart("abstract");
         if ((attrs & MethodAttr::VtableLayoutMask) == MethodAttr::ReuseSlot) {
-            parts.push_back("override");
+            appendPart("override");
         }
     } else if ((attrs & MethodAttr::Final) != 0) {
         if ((attrs & MethodAttr::VtableLayoutMask) == MethodAttr::ReuseSlot) {
-            parts.push_back("sealed");
-            parts.push_back("override");
+            appendPart("sealed override");
         }
     } else if ((attrs & MethodAttr::Virtual) != 0) {
         if ((attrs & MethodAttr::VtableLayoutMask) == MethodAttr::NewSlot) {
-            parts.push_back("virtual");
+            appendPart("virtual");
         } else {
-            parts.push_back("override");
+            appendPart("override");
         }
     }
 
     if ((attrs & MethodAttr::PinvokeImpl) != 0) {
-        parts.push_back("extern");
+        appendPart("extern");
     }
 
-    std::string result;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        if (i > 0) result.push_back(' ');
-        result.append(parts[i]);
-    }
     return result;
 }
 
@@ -352,7 +407,8 @@ Method Method::Inflate(std::span<const Sx::Class> typeArgs) const {
     Sx::Object reflObj = ReflectionObject();
     if (!reflObj.Valid()) return {};
 
-    Sx::Class reflClass = reflObj.GetClass();
+    const GcRoot<Il2CppObject> reflRoot(reflObj.Raw());
+    Sx::Class reflClass = Sx::Object(reflRoot.Valid() ? reflRoot.Get() : reflObj.Raw()).GetClass();
     Method makeGeneric = reflClass.Method("MakeGenericMethod", 1);
     if (!makeGeneric.Valid()) return {};
 
@@ -362,15 +418,19 @@ Method Method::Inflate(std::span<const Sx::Class> typeArgs) const {
     Il2CppArray* arr = ex.il2cpp_array_new(systemTypeClass.Raw(), static_cast<Il2CppArraySize>(typeArgs.size()));
     if (!arr) return {};
 
+    const GcRoot<Il2CppArray> arrRoot(arr);
     const uint32_t headerSize = Layout().arrayHeaderSize;
-    auto** elems = reinterpret_cast<Il2CppObject**>(reinterpret_cast<uint8_t*>(arr) + headerSize);
     for (size_t i = 0; i < typeArgs.size(); ++i) {
         Sx::Object tObj = typeArgs[i].GetType().ReflectionObject();
         if (!tObj.Valid()) return {};
-        GcWriteField(arr, reinterpret_cast<void**>(&elems[i]), tObj.Raw());
+        Il2CppArray* liveArr = arrRoot.Valid() ? arrRoot.Get() : arr;
+        auto** elems = reinterpret_cast<Il2CppObject**>(reinterpret_cast<uint8_t*>(liveArr) + headerSize);
+        GcWriteField(liveArr, reinterpret_cast<void**>(&elems[i]), tObj.Raw());
     }
 
-    auto res = makeGeneric.TryRuntimeInvoke<Il2CppReflectionMethod*>(reflObj, arr);
+    const Sx::Object liveRefl(reflRoot.Valid() ? reflRoot.Get() : reflObj.Raw());
+    Il2CppArray* liveArr = arrRoot.Valid() ? arrRoot.Get() : arr;
+    auto res = makeGeneric.TryRuntimeInvoke<Il2CppReflectionMethod*>(liveRefl, liveArr);
     if (!res.Ok() || !res.Value()) return {};
 
     const MethodInfo* inflated = ex.il2cpp_method_get_from_reflection(res.Value());

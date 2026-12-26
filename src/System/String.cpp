@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -32,10 +33,12 @@ struct StringViewHash {
 };
 
 struct InternCacheState {
-    std::shared_mutex mutex;
-    std::unordered_map<std::string, Sx::GcRoot<Il2CppString>, StringViewHash, std::equal_to<>> map;
-    std::deque<std::string> fifoOrder;
-    bool shutdownHookRegistered = false;
+    using MapType = std::unordered_map<std::string, Sx::GcRoot<Il2CppString>, StringViewHash, std::equal_to<>>;
+
+    std::shared_mutex             mutex;
+    MapType                       map;
+    std::deque<MapType::iterator> fifoOrder;
+    bool                          shutdownHookRegistered = false;
 };
 
 InternCacheState& GetInternCache() {
@@ -50,7 +53,18 @@ void ClearInternCache() {
     cache.fifoOrder.clear();
 }
 
-// Encodes a single Unicode code point into 1..4 UTF-8 bytes without allocating.
+[[nodiscard]] InternCacheState::MapType::iterator FindInInternMap(
+    InternCacheState::MapType& map,
+    std::string_view sv) {
+#if defined(__cpp_lib_generic_unordered_lookup) && (__cpp_lib_generic_unordered_lookup >= 201811L)
+    return map.find(sv);
+#else
+    return map.find(std::string(sv));
+#endif
+}
+
+// Encodes a single Unicode scalar value into 1..4 valid RFC 3629 UTF-8 bytes
+// without allocating (lone UTF-16 surrogates U+D800..U+DFFF map to U+FFFD).
 [[nodiscard]] size_t EncodeUtf8CodePoint(uint32_t cp, uint8_t out[4]) noexcept {
     if (cp <= 0x7Fu) {
         out[0] = static_cast<uint8_t>(cp);
@@ -60,6 +74,12 @@ void ClearInternCache() {
         out[0] = static_cast<uint8_t>(0xC0u | (cp >> 6));
         out[1] = static_cast<uint8_t>(0x80u | (cp & 0x3Fu));
         return 2u;
+    }
+    if (cp >= 0xD800u && cp <= 0xDFFFu) {
+        out[0] = 0xEFu;
+        out[1] = 0xBFu;
+        out[2] = 0xBDu;
+        return 3u;
     }
     if (cp <= 0xFFFFu) {
         out[0] = static_cast<uint8_t>(0xE0u | (cp >> 12));
@@ -254,6 +274,9 @@ bool String::Equals(std::string_view utf8) const noexcept {
 }
 
 String String::NewTemp(std::string_view utf8) noexcept {
+    if (utf8.size() > static_cast<size_t>((std::numeric_limits<int32_t>::max)())) {
+        return {};
+    }
     const Exports& ex = GetExports();
     if (!ex.il2cpp_string_new_len) return {};
     const char* ptr = utf8.data() ? utf8.data() : "";
@@ -261,6 +284,9 @@ String String::NewTemp(std::string_view utf8) noexcept {
 }
 
 String String::NewTempUtf16(std::u16string_view utf16) noexcept {
+    if (utf16.size() > static_cast<size_t>((std::numeric_limits<int32_t>::max)())) {
+        return {};
+    }
     const Exports& ex = GetExports();
     if (!ex.il2cpp_string_new_utf16) return {};
     static constexpr Il2CppChar kEmpty[1] = {u'\0'};
@@ -276,10 +302,10 @@ Sx::GcRoot<Il2CppString> String::NewPinned(std::string_view utf8) noexcept {
 String String::Intern(std::string_view utf8) {
     auto& cache = GetInternCache();
 
-    // Fast path: C++20 transparent lookup (zero temporary std::string allocation on hit)
+    // Fast path: C++20 transparent lookup when supported by STL
     {
         std::shared_lock lock(cache.mutex);
-        auto it = cache.map.find(utf8);
+        auto it = FindInInternMap(cache.map, utf8);
         if (it != cache.map.end()) {
             if (Il2CppString* s = it->second.Get()) {
                 return String(s);
@@ -292,31 +318,42 @@ String String::Intern(std::string_view utf8) {
     Il2CppString* rawStr = pinned.Get();
     if (!rawStr) return {};
 
-    std::unique_lock lock(cache.mutex);
-    if (!cache.shutdownHookRegistered) {
-        RegisterShutdownHook(&ClearInternCache);
-        cache.shutdownHookRegistered = true;
-    }
-
-    auto existing = cache.map.find(utf8);
-    if (existing != cache.map.end()) {
-        if (Il2CppString* s = existing->second.Get()) {
-            return String(s);
+    bool   needShutdownHook = false;
+    String result{};
+    {
+        std::unique_lock lock(cache.mutex);
+        if (!cache.shutdownHookRegistered) {
+            cache.shutdownHookRegistered = true;
+            needShutdownHook             = true;
         }
-        existing->second = std::move(pinned);
-        return String(rawStr);
+
+        auto existing = FindInInternMap(cache.map, utf8);
+        if (existing != cache.map.end()) {
+            if (Il2CppString* s = existing->second.Get()) {
+                result = String(s);
+            } else {
+                existing->second = std::move(pinned);
+                result           = String(rawStr);
+            }
+        } else {
+            // Enforce bounded cache size via zero-duplicate-key FIFO eviction
+            while (cache.map.size() >= kMaxInternEntries && !cache.fifoOrder.empty()) {
+                cache.map.erase(cache.fifoOrder.front());
+                cache.fifoOrder.pop_front();
+            }
+
+            auto [insertedIt, inserted] = cache.map.emplace(std::string(utf8), std::move(pinned));
+            if (inserted) {
+                cache.fifoOrder.push_back(insertedIt);
+            }
+            result = String(rawStr);
+        }
     }
 
-    // Enforce bounded cache size via FIFO eviction
-    while (cache.map.size() >= kMaxInternEntries && !cache.fifoOrder.empty()) {
-        cache.map.erase(cache.fifoOrder.front());
-        cache.fifoOrder.pop_front();
+    if (needShutdownHook) {
+        RegisterShutdownHook(&ClearInternCache);
     }
-
-    std::string key(utf8);
-    cache.fifoOrder.push_back(key);
-    cache.map.emplace(std::move(key), std::move(pinned));
-    return String(rawStr);
+    return result;
 }
 
 } // namespace Sx::System

@@ -17,10 +17,11 @@ namespace Sx {
 
 template <typename FnPtr>
 [[nodiscard]] inline FnPtr ResolveICall(const char* name) noexcept {
-    return reinterpret_cast<FnPtr>(ResolveICallRaw(name));
+    return reinterpret_cast<FnPtr>(SX_SIGN_PAC_FN(ResolveICallRaw(name)));
 }
 
 // Zero-overhead lazily resolved internal call wrapper.
+// Automatically invalidates across Sx::Shutdown() / Sx::Init() via GetExportEpoch().
 // Example:
 //   static Sx::CachedICall<float()> getDeltaTime{"UnityEngine.Time::get_deltaTime"};
 //   float dt = getDeltaTime();
@@ -36,12 +37,18 @@ public:
         : name_(name) {}
 
     [[nodiscard]] FnPtr Resolve() const noexcept {
-        if (void* p = ptr_.load(std::memory_order_acquire)) {
-            return reinterpret_cast<FnPtr>(p);
+        const uint32_t curEpoch = GetExportEpoch();
+        if (epoch_.load(std::memory_order_acquire) == curEpoch) {
+            if (void* p = ptr_.load(std::memory_order_acquire)) {
+                return reinterpret_cast<FnPtr>(p);
+            }
         }
-        void* resolved = ResolveICallRaw(name_);
+        void* resolved = SX_SIGN_PAC_FN(ResolveICallRaw(name_));
         if (resolved) {
             ptr_.store(resolved, std::memory_order_release);
+            epoch_.store(curEpoch, std::memory_order_release);
+        } else {
+            ptr_.store(nullptr, std::memory_order_release);
         }
         return reinterpret_cast<FnPtr>(resolved);
     }
@@ -67,14 +74,16 @@ public:
     }
 
     void Reset() noexcept {
+        epoch_.store(0u, std::memory_order_release);
         ptr_.store(nullptr, std::memory_order_release);
     }
 
     [[nodiscard]] const char* Name() const noexcept { return name_; }
 
 private:
-    const char*                name_ = nullptr;
-    mutable std::atomic<void*> ptr_{nullptr};
+    const char*                   name_ = nullptr;
+    mutable std::atomic<void*>    ptr_{nullptr};
+    mutable std::atomic<uint32_t> epoch_{0u};
 };
 
 } // namespace Sx

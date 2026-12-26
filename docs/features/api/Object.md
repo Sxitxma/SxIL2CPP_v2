@@ -34,13 +34,14 @@ if (res.Ok() && res.Value()) {
 }
 ```
 
-### 3. Box and unbox C# value types
+### 3. Box and unbox C# value types (including `Nullable<T>`)
 
 ```cpp
 Sx::Object boxedInt = Sx::Object::Box(Sx::Class::WellKnown::Int32(), int32_t{42});
 if (boxedInt) {
     int32_t value = boxedInt.Unbox<int32_t>();
-    SX_LOG_INFO("Object", "Unboxed value = %d", value);
+    auto optVal   = boxedInt.Unbox<Sx::System::Nullable<int32_t>>(); // ECMA-335: null -> empty, boxed T -> value
+    SX_LOG_INFO("Object", "Unboxed=%d (hasOpt=%d)", value, optVal.HasValue() ? 1 : 0);
 }
 ```
 
@@ -54,8 +55,8 @@ if (boxedInt) {
 | `Prop<T>(name)` / `SetProp(name, val)` | Reads or writes an instance property by name |
 | `Call<R>(methodName, args...)` | Calls an instance method by name and exact arg count (returns `R{}` on error) |
 | `TryCall<R>(methodName, args...)` | Same as `Call`, returning `Sx::InvokeResult<R>` so you can inspect C# exceptions |
-| `Object::Box<T>(valueTypeClass, value)` | Boxes a C++ value type into a new heap-allocated `Il2CppObject*` |
-| `Unbox<T>()` | Unboxes a boxed value type into `T` (or converts a `ManagedHandle` directly) |
+| `Object::Box<T>(valueTypeClass, value)` | Boxes a C++ value type (or `Nullable<T>`, returning empty `Object{}` when `!HasValue()`) into an `Il2CppObject*` |
+| `Unbox<T>()` | Size-validated unbox of a boxed value type into `T` (supports `Nullable<T>` and `ManagedHandle`) |
 
 ## Good to Know
 

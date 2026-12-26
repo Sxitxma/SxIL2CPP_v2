@@ -1,6 +1,6 @@
 # SxIL2CPP_v2 Master Feature Index
 
-Press `Ctrl+F` to find any feature, class, or header — every row links to its own short guide with quick examples. Covers all **80 standalone feature pages** across **9** root `.h` files, **77** `include/SxIL2CPP/` headers, `tools/sx_cli.py` (**87 components**), plus vendored `third_party/titanox`.
+Press `Ctrl+F` to find any feature, class, or header — every row links to its own short guide with quick examples. Covers all **80 standalone feature pages** across **12** root `.h` files, **77** `include/SxIL2CPP/` headers, `tools/sx_cli.py` (**90 components**), plus vendored `third_party/titanox`.
 
 ## Quick Jump by Category
 
@@ -49,10 +49,10 @@ Press `Ctrl+F` to find any feature, class, or header — every row links to its 
 
 | Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| [Config & Umbrellas](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h` | `SX_PLATFORM_*`, `SX_ARCH_*`, `SX_ENABLE_*`, `SX_IOS_JAILBROKEN`, `Sx::*` aliases | Choosing drop-in vs modular headers, OS/CPU overrides, and feature toggles. |
-| [Platform](features/platform/Platform.md) | `include/SxIL2CPP/Platform/Platform.hpp` | `SX_PTR_SIZE`, `SX_HAS_PAC`, `SX_STRIP_PAC`, `SX_SIGN_PAC_FN`, `IsWindows`..`IsLinux` | Compile-time OS/arch/compiler checks and `arm64e` PAC pointer helpers. |
+| [Config & Umbrellas](features/platform/ConfigAndUmbrellas.md) | `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`, `binary.h`, `diagnostics.h`, `devbridge.h` | `SX_PLATFORM_*`, `SX_ARCH_*`, `SX_ENABLE_*`, `SX_IOS_JAILBROKEN`, `Sx::*` aliases | Choosing drop-in vs modular headers, OS/CPU overrides, and feature toggles. |
+| [Platform](features/platform/Platform.md) | `include/SxIL2CPP/Platform/Platform.hpp` | `SX_PTR_SIZE`, `SX_HAS_EXCEPTIONS`, `SX_TRY`, `SX_CATCH_ALL`, `SX_HAS_PAC`, `SX_STRIP_PAC`, `SX_SIGN_PAC_FN`, `IsWindows`..`IsLinux` | Compile-time OS/arch/compiler checks, `-fno-exceptions` / `/EHs-c-` helpers, and `arm64e` PAC pointer helpers. |
 | [DynLib](features/platform/DynLib.md) | `include/SxIL2CPP/Platform/DynLib.hpp` | `ModuleHandle`, `GetLoadedModule`, `WaitForModule`, `GetSymbol`, `EnumerateExports` | Finding loaded game libraries and walking PE, ELF, or Mach-O exports. |
-| [SafeMem](features/platform/SafeMem.md) | `include/SxIL2CPP/Platform/SafeMem.hpp` | `ReadNoFault`, `TryReadBytes`, `TryRead<T>`, `SafeCall`, `IsReadable` | Reading unverified or execute-only memory safely without crashing. |
+| [SafeMem](features/platform/SafeMem.md) | `include/SxIL2CPP/Platform/SafeMem.hpp` | `ReadNoFault`, `TryReadBytes`, `TryRead<T>`, `SafeCall`, `IsInSafeGuard`, `IsReadable` | Reading unverified or execute-only memory safely without crashing. |
 | [Paths](features/platform/Paths.md) | `include/SxIL2CPP/Platform/Paths.hpp` | `WritableDir`, `CacheDir`, `BinaryDir`, `Join`, `EnsureDir` | Finding writable app data, cache, and binary folders without JNI or Obj-C. |
 | [ModuleWatcher](features/platform/ModuleWatcher.md) | `include/SxIL2CPP/Platform/ModuleWatcher.hpp` | `ModuleWatchHandle`, `WatchModule`, `CancelModuleWatch` | Waiting for `GameAssembly` or `libil2cpp` to load outside OS loader locks. |
 | [Env](features/platform/Env.md) | `include/SxIL2CPP/Platform/Env.hpp` | `IsWineOrProton`, `IsSteamDeck`, `IsAndroidEmulator`, `DiagnoseAbiMismatch`, `ModuleBuildId` | Detecting Wine/Proton, Steam Deck, Android emulators, ABI mismatches, and build IDs. |
@@ -86,7 +86,7 @@ Press `Ctrl+F` to find any feature, class, or header — every row links to its 
 | [Sx::Image](features/api/Image.md) | `include/SxIL2CPP/API/Image.hpp` | `Image::{Find, All, Corlib, AssemblyCSharp, UnityCore, GetClass, Class, FindClass}` | Looking up classes inside a DLL (`Assembly-CSharp.dll`, `mscorlib`, etc.). |
 | [Sx::Class](features/api/Class.md) | `include/SxIL2CPP/API/Class.hpp` | `Class` (`Field`, `Method`, `Property`, `Event`, `FieldsSpan`, `MethodsSpan`, `Instantiate`, `Inflate`), `WellKnown` | Inspecting class members, creating objects, and inflating generic types. |
 | [Sx::Type](features/api/Type.md) | `include/SxIL2CPP/API/Type.hpp` | `Type` (`Kind`, `Name`, `PatternFullName`, `GetClass`), `IsObfuscated`, `PatternFormat` | Checking field/parameter types and building readable type patterns. |
-| [Sx::Field](features/api/Field.md) | `include/SxIL2CPP/API/Field.hpp` | `Field` (`Offset`, `IsStatic`, `Ptr`, `Ref<T>`, `Get<T>`, `Set<T>`, `Pattern`) | Reading and writing instance or static fields with automatic GC barriers. |
+| [Sx::Field](features/api/Field.md) | `include/SxIL2CPP/API/Field.hpp` | `Field` (`Offset`, `IsStatic`, `IsThreadStatic`, `HasFieldRva`, `Ptr`, `Ref<T>`, `Get<T>`, `Set<T>`, `Pattern`) | Reading and writing instance or static fields with automatic GC barriers. |
 | [Sx::Method](features/api/Method.md) | `include/SxIL2CPP/API/Method.hpp` | `Method` (`Invoke<R>`, `TryRuntimeInvoke<R>`, `Inflate`, `VA`, `RVA`, `Pattern`) | Calling C# methods directly or safely catching managed exceptions. |
 | [Sx::Property](features/api/Property.md) | `include/SxIL2CPP/API/Property.hpp` | `Property` (`Getter`, `Setter`, `Get<T>`, `Set<T>`) | Reading and writing C# properties via their getter and setter methods. |
 | [Sx::Event](features/api/Event.md) | `include/SxIL2CPP/API/Event.hpp` | `Event` (`Adder`, `Remover`, `Raiser`, `Subscribe`, `Unsubscribe`) | Subscribing to and unsubscribing from C# events directly. |
@@ -104,8 +104,8 @@ Press `Ctrl+F` to find any feature, class, or header — every row links to its 
 | [TypeMap](features/system/TypeMap.md) | `include/SxIL2CPP/System/TypeMap.hpp` | `TypeMapTraits<T>`, `ToIl2CppClass<T>()` | Mapping C++ types to their IL2CPP `Class` for arrays and generics. |
 | [Sx::ManagedArg](features/system/ManagedArg.md) | `include/SxIL2CPP/System/ManagedArg.hpp` | `ManagedArg<T>` (for `String`, `Array`, `List`, `Dictionary`, `Object`) | Powering C#-style `{ ... }` brace literals and auto-boxing into `Sx::Object`. |
 | [Sx::String](features/system/String.md) | `include/SxIL2CPP/System/String.hpp` | `String` (`NewTemp`, `NewPinned`, `Intern`, `ToUtf8`, `ToSmallUtf8`), `SmallCStr<N>` | Creating, reading, and comparing C# strings with zero heap allocs on compare. |
-| [Sx::Array & ByteArray](features/system/Array.md) | `include/SxIL2CPP/System/Array.hpp` | `Array<T>` (`New`, `FromUtf8`, `Length`, `Data`, `AsSpan`, `At`, `Set`), `ByteArray` | Working with C# `T[]` and `byte[]` arrays with GC-safe element writes. |
-| [Sx::List](features/system/List.md) | `include/SxIL2CPP/System/List.hpp` | `List<T>` (`New`, `Count`, `Add`, `RemoveAt`, `At`, `Set`, `Pin()`), `PinnedListView<T>` | Working with C# `List<T>` and pinning its backing array for fast loops. |
+| [Sx::Array & ByteArray](features/system/Array.md) | `include/SxIL2CPP/System/Array.hpp` | `Array<T>` (`New`, `FromUtf8`, `Length`, `Data`, `AsSpan`, `At`, `Set`, `operator[]`), `ElementProxy`, `ByteArray` | Working with C# `T[]` and `byte[]` arrays with GC-safe element writes. |
+| [Sx::List](features/system/List.md) | `include/SxIL2CPP/System/List.hpp` | `List<T>` (`New`, `Count`, `Add`, `RemoveAt`, `At`, `Set`, `operator[]`, `Pin()`), `ElementProxy`, `PinnedListView<T>` | Working with C# `List<T>` and pinning its backing array for fast loops. |
 | [Sx::Dictionary](features/system/Dictionary.md) | `include/SxIL2CPP/System/Dictionary.hpp` | `Dictionary<K, V>` (`New`, `Count`, `TryGet`, `Set`, `ForEach`, `operator[]`), `ValueProxy` | Reading, looping over, and updating C# `Dictionary<K, V>` (`dict["k"] = v`). |
 | [Collections](features/system/Collections.md) | `include/SxIL2CPP/System/Collections.hpp` | `HashSet<T>`, `Queue<T>`, `Stack<T>` | Creating and modifying C# `HashSet`, `Queue`, and `Stack` collections. |
 | [Sx::Delegate](features/system/Delegate.md) | `include/SxIL2CPP/System/Delegate.hpp` | `Delegate` (`MethodPtr`, `Target`, `GetMethod`, `Combine`, `Remove`), `MulticastDelegate` (`InvocationList`) | Wrapping, combining, and inspecting C# delegates. |
@@ -120,7 +120,7 @@ Press `Ctrl+F` to find any feature, class, or header — every row links to its 
 
 | Feature Page | Header / Tool | Key Types / Functions | What it's used for |
 |---|---|---|---|
-| [UnityObject](features/unity/UnityObject.md) | `include/SxIL2CPP/Unity/UnityObject.hpp` | `UnityObject` (`IsAlive`, `Destroy`), `LockedUnityObject<T>`, `UnityObjectPtr<T>` | Checking both GC and native `m_CachedPtr` liveness on Unity objects. |
+| [UnityObject](features/unity/UnityObject.md) | `include/SxIL2CPP/Unity/UnityObject.hpp` | `UnityObject` (`IsAlive`, `IsAliveSafe`, `Destroy`), `LockedUnityObject<T>`, `UnityObjectPtr<T>` | Checking both GC and native `m_CachedPtr` liveness on Unity objects. |
 | [Engine](features/unity/Engine.md) | `include/SxIL2CPP/Unity/Engine.hpp` | `Transform`, `Component`, `Behaviour`, `GameObject`, `Camera`, `Time`, `Scene`, `SceneManager` | Everyday Unity gameplay wrappers supporting Unity 2018 through Unity 6+. |
 | [Lifecycle](features/unity/Lifecycle.md) | `include/SxIL2CPP/Unity/Lifecycle.hpp` | `Lifecycle::{Start, Stop, OnFrame, OnFixedUpdate, OnLateUpdate, OnBeforeRender, OnSceneLoaded}` | Running frame/scene callbacks and draining `Dispatcher` with 0 HW slots. |
 | [Snapshot](features/unity/Snapshot.md) | `include/SxIL2CPP/Unity/Snapshot.hpp` | `TripleSnapshot<T>`, `UnityObjectCache<T>` | Passing lock-free frame data to render threads and caching live objects. |

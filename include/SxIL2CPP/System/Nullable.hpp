@@ -115,46 +115,97 @@ private:
 };
 
 // -----------------------------------------------------------------------------
-// Nullable<T>: Value wrapper for System.Nullable`1<T>.
-// NOTE: Direct struct fields follow Mono order ({value, hasValue}) for legacy
-// compatibility; use NullableLayout<T> / NullableView<T> or ReadFrom/WriteTo
-// when reading/writing live managed memory across Unity 2018-6000+.
+// Nullable<T>: Runtime-layout-aware value wrapper for System.Nullable`1<T>.
+// In-memory representation dynamically matches Sx::Layout().nullableHasValueFirst
+// ({bool hasValue, pad, T value} on CoreFX / Unity 2021.2+ / Unity 6, and
+// {T value, bool hasValue, pad} on Mono / .NET 4.x), so direct struct arguments,
+// arrays, lists, fields, and boxing match the active IL2CPP runtime 1:1.
 // -----------------------------------------------------------------------------
 template <typename T>
-struct Nullable {
-    T    value{};
-    bool hasValue = false;
+struct alignas(alignof(T)) Nullable {
+    static_assert(std::is_trivially_copyable_v<T>, "Nullable<T> requires a trivially copyable T");
+
+    uint8_t storage[sizeof(T) + alignof(T)]{};
 
     constexpr Nullable() noexcept = default;
-    constexpr Nullable(const T& val) noexcept : value(val), hasValue(true) {}
+    constexpr Nullable(std::nullopt_t) noexcept {}
 
-    [[nodiscard]] constexpr bool HasValue() const noexcept { return hasValue; }
-    [[nodiscard]] constexpr explicit operator bool() const noexcept { return hasValue; }
-    [[nodiscard]] constexpr const T& Value() const noexcept { return value; }
-    [[nodiscard]] constexpr T ValueOr(const T& fallback) const noexcept { return hasValue ? value : fallback; }
+    Nullable(const T& val) noexcept {
+        Set(val);
+    }
 
-    [[nodiscard]] static Nullable<T> ReadFrom(const void* addr) noexcept
-        requires std::is_trivially_copyable_v<T>
-    {
+    [[nodiscard]] bool HasValue() const noexcept {
+        return NullableLayout<T>::ReadHasValue(storage);
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return HasValue();
+    }
+
+    [[nodiscard]] T Value() const noexcept {
+        return NullableLayout<T>::ReadValue(storage);
+    }
+
+    [[nodiscard]] T ValueOr(const T& fallback) const noexcept {
+        return HasValue() ? Value() : fallback;
+    }
+
+    [[nodiscard]] std::optional<T> ToOptional() const noexcept {
+        return NullableLayout<T>::Read(storage);
+    }
+
+    void Set(const T& val) noexcept {
+        std::memset(storage, 0, sizeof(storage));
+        NullableLayout<T>::Write(storage, val);
+    }
+
+    void Reset() noexcept {
+        std::memset(storage, 0, sizeof(storage));
+    }
+
+    [[nodiscard]] const void* RawStorage() const noexcept { return storage; }
+    [[nodiscard]] void*       RawStorage() noexcept { return storage; }
+
+    [[nodiscard]] static Nullable<T> ReadFrom(const void* addr) noexcept {
         if (!NullableLayout<T>::ReadHasValue(addr)) {
             return {};
         }
         return Nullable<T>(NullableLayout<T>::ReadValue(addr));
     }
 
-    void WriteTo(void* addr) const noexcept
-        requires std::is_trivially_copyable_v<T>
-    {
-        if (hasValue) {
-            NullableLayout<T>::Write(addr, value);
+    void WriteTo(void* addr) const noexcept {
+        if (HasValue()) {
+            NullableLayout<T>::Write(addr, Value());
         } else {
             NullableLayout<T>::Clear(addr);
         }
+    }
+
+    [[nodiscard]] bool operator==(const Nullable& rhs) const noexcept {
+        const bool lhsHas = HasValue();
+        if (lhsHas != rhs.HasValue()) return false;
+        if (!lhsHas) return true;
+        const T a = Value();
+        const T b = rhs.Value();
+        if constexpr (requires(const T& x, const T& y) {
+                          requires std::is_convertible_v<decltype(x == y), bool>;
+                      }) {
+            return static_cast<bool>(a == b);
+        } else {
+            return std::memcmp(&a, &b, sizeof(T)) == 0;
+        }
+    }
+
+    [[nodiscard]] bool operator==(std::nullopt_t) const noexcept {
+        return !HasValue();
     }
 };
 
 static_assert(sizeof(NullableMono<int32_t>) == sizeof(int32_t) + alignof(int32_t));
 static_assert(sizeof(NullableCoreFX<int32_t>) == sizeof(int32_t) + alignof(int32_t));
+static_assert(sizeof(Nullable<int32_t>) == sizeof(int32_t) + alignof(int32_t));
+static_assert(alignof(Nullable<int32_t>) == alignof(int32_t));
+static_assert(std::is_trivially_copyable_v<Nullable<int32_t>>);
 
 // -----------------------------------------------------------------------------
 // KeyValuePair<K, V>: Layout-compatible struct matching System.Collections.Generic.KeyValuePair`2

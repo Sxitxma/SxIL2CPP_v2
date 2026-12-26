@@ -117,7 +117,10 @@ static uint64_t GetPortableThreadId() noexcept {
 #if defined(_WIN32)
     return static_cast<uint64_t>(::GetCurrentThreadId());
 #else
-    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pthread_self()));
+    const pthread_t selfThread = pthread_self();
+    uint64_t tidVal = 0;
+    std::memcpy(&tidVal, &selfThread, (std::min)(sizeof(tidVal), sizeof(selfThread)));
+    return tidVal;
 #endif
 }
 
@@ -581,6 +584,7 @@ struct MockRuntime {
     MockClass* clsDouble = nullptr;
     MockClass* clsIntPtr = nullptr;
     MockClass* clsUIntPtr = nullptr;
+    MockClass* clsTimeSpan = nullptr;
     MockClass* clsString = nullptr;
     MockClass* clsType = nullptr;
     MockClass* clsArray = nullptr;
@@ -603,7 +607,17 @@ struct MockRuntime {
     MockClass* clsTransform = nullptr;
     MockClass* clsBehaviour = nullptr;
     MockClass* clsMonoBehaviour = nullptr;
+    MockClass* clsVector2 = nullptr;
     MockClass* clsVector3 = nullptr;
+    MockClass* clsColor32 = nullptr;
+    MockClass* clsCollider = nullptr;
+    MockClass* clsRaycastHit = nullptr;
+    MockClass* clsPhysics = nullptr;
+    MockClass* clsRaycastHit2D = nullptr;
+    MockClass* clsPhysics2D = nullptr;
+    MockMethod* mRaycastHitGetCol = nullptr;
+    MockMethod* mRaycastHit2DGetCol = nullptr;
+    MockObject* mockColliderObj = nullptr;
     MockClass* clsApplication = nullptr;
     MockClass* clsScene = nullptr;
     MockClass* clsSceneManager = nullptr;
@@ -628,6 +642,9 @@ struct MockRuntime {
     MockClass* clsLargeBuffer = nullptr;
     MockClass* clsExactPageBuffer = nullptr;
     MockClass* clsStaticInspectProbe = nullptr;
+    MockClass* clsPhase2bProbe = nullptr;
+    MockClass* clsPhase2bDerivedInherited = nullptr;
+    MockClass* clsPhase2bDerivedOverride = nullptr;
 
     // Exact Unity il2cpp_heap_chunk ABI + 4 KB BoehmGC hblk simulation
     struct MockHeapChunk {
@@ -683,6 +700,7 @@ struct MockRuntime {
     std::atomic<int> reentrantClassForEachCalls{0};
     std::atomic<bool> forceEmptyHeapWalk{false};
     std::atomic<int> wrongCtorCallCount{0};
+    std::atomic<int> staticValueNullSetAttempts{0};
 
     // Raw non-object BoehmGC junk blocks (GC_malloc_atomic) for ObjectScanner safety testing
     uintptr_t gcJunkBadPtr[8]{};
@@ -1048,6 +1066,13 @@ static MockObject* Invoke_GameObject_Find(const MockMethod*, void*, void** param
     return nullptr;
 }
 
+static void* UnboxValueThis(void* boxedObj, const MockClass* expectedCls) noexcept {
+    if (!boxedObj) return nullptr;
+    auto* obj = static_cast<MockObject*>(boxedObj);
+    if (expectedCls && obj->klass != expectedCls) return nullptr;
+    return reinterpret_cast<uint8_t*>(obj) + kObjHdr;
+}
+
 static bool Mock_Scene_IsValid(void* self, const MockMethod*) {
     return self != nullptr && (*reinterpret_cast<const int32_t*>(self) == 1);
 }
@@ -1076,8 +1101,37 @@ static int32_t Mock_Scene_GetRootCount(void* self, const MockMethod*) {
     return static_cast<int32_t>(RT().sceneRoots.size());
 }
 
+static MockObject* Invoke_Scene_IsValid(const MockMethod* m, void* obj, void**, MockException**) {
+    bool v = Mock_Scene_IsValid(UnboxValueThis(obj, RT().clsScene), m);
+    return BoxValue(RT().clsBoolean, &v, sizeof(v));
+}
+
+static MockObject* Invoke_Scene_GetName(const MockMethod* m, void* obj, void**, MockException**) {
+    return reinterpret_cast<MockObject*>(Mock_Scene_GetName(UnboxValueThis(obj, RT().clsScene), m));
+}
+
+static MockObject* Invoke_Scene_GetPath(const MockMethod* m, void* obj, void**, MockException**) {
+    return reinterpret_cast<MockObject*>(Mock_Scene_GetPath(UnboxValueThis(obj, RT().clsScene), m));
+}
+
+static MockObject* Invoke_Scene_GetBuildIndex(const MockMethod* m, void* obj, void**, MockException**) {
+    int32_t v = Mock_Scene_GetBuildIndex(UnboxValueThis(obj, RT().clsScene), m);
+    return BoxValue(RT().clsInt32, &v, sizeof(v));
+}
+
+static MockObject* Invoke_Scene_GetIsLoaded(const MockMethod* m, void* obj, void**, MockException**) {
+    bool v = Mock_Scene_GetIsLoaded(UnboxValueThis(obj, RT().clsScene), m);
+    return BoxValue(RT().clsBoolean, &v, sizeof(v));
+}
+
+static MockObject* Invoke_Scene_GetRootCount(const MockMethod* m, void* obj, void**, MockException**) {
+    int32_t v = Mock_Scene_GetRootCount(UnboxValueThis(obj, RT().clsScene), m);
+    return BoxValue(RT().clsInt32, &v, sizeof(v));
+}
+
 static MockObject* Invoke_Scene_GetRootGameObjects(const MockMethod*, void* obj, void**, MockException**) {
-    if (!Mock_Scene_IsValid(obj, nullptr)) return nullptr;
+    void* unboxed = UnboxValueThis(obj, RT().clsScene);
+    if (!Mock_Scene_IsValid(unboxed, nullptr)) return nullptr;
     std::vector<MockObject*> roots;
     {
         std::lock_guard lock(RT().mutex);
@@ -1089,6 +1143,311 @@ static MockObject* Invoke_Scene_GetRootGameObjects(const MockMethod*, void* obj,
         elems[i] = roots[i];
     }
     return reinterpret_cast<MockObject*>(arr);
+}
+
+// Mock RaycastHit (3D) & RaycastHit2D (2D):
+// Direct AOT methodPointer receives UNBOXED struct `this*`;
+// il2cpp_runtime_invoke receives BOXED `Il2CppObject*` (`static_cast<uint8_t*>(obj) + kObjHdr`).
+struct MockRaycastHit {
+    float   point[3]{};
+    float   normal[3]{};
+    float   distance = 0.0f;
+    float   uv[2]{};
+    int32_t colliderId = 0;
+};
+static_assert(sizeof(MockRaycastHit) == 40u);
+
+struct MockRaycastHit2D {
+    float   point[2]{};
+    float   normal[2]{};
+    float   distance   = 0.0f;
+    float   fraction   = 0.0f;
+    int32_t colliderId = 0;
+};
+static_assert(sizeof(MockRaycastHit2D) == 28u);
+
+static MockObject* Mock_RaycastHit_GetCollider(const void* unboxedSelf, const MockMethod*) {
+    if (!unboxedSelf) return nullptr;
+    const auto* h = static_cast<const MockRaycastHit*>(unboxedSelf);
+    return (h->colliderId == 777) ? RT().mockColliderObj : nullptr;
+}
+
+static MockObject* Invoke_RaycastHit_GetCollider(const MockMethod* m, void* boxedObj, void**, MockException**) {
+    const void* unboxed = UnboxValueThis(boxedObj, RT().clsRaycastHit);
+    return Mock_RaycastHit_GetCollider(unboxed, m);
+}
+
+static MockObject* Mock_RaycastHit2D_GetCollider(const void* unboxedSelf, const MockMethod*) {
+    if (!unboxedSelf) return nullptr;
+    const auto* h = static_cast<const MockRaycastHit2D*>(unboxedSelf);
+    return (h->colliderId == 888) ? RT().mockColliderObj : nullptr;
+}
+
+static MockObject* Invoke_RaycastHit2D_GetCollider(const MockMethod* m, void* boxedObj, void**, MockException**) {
+    const void* unboxed = UnboxValueThis(boxedObj, RT().clsRaycastHit2D);
+    return Mock_RaycastHit2D_GetCollider(unboxed, m);
+}
+
+static MockObject* Invoke_Physics_Raycast5(const MockMethod*, void*, void** params, MockException**) {
+    bool hit = false;
+    if (params && params[0] && params[2]) {
+        const float* orig = static_cast<const float*>(params[0]);
+        auto* outHit = static_cast<MockRaycastHit*>(params[2]);
+        *outHit = MockRaycastHit{};
+        if (orig[0] >= 50.0f) {
+            outHit->point[0]   = 50.0f;
+            outHit->point[1]   = 1.0f;
+            outHit->point[2]   = 2.0f;
+            outHit->normal[0]  = 0.0f;
+            outHit->normal[1]  = 1.0f;
+            outHit->normal[2]  = 0.0f;
+            outHit->distance   = 12.5f;
+            outHit->uv[0]      = 0.25f;
+            outHit->uv[1]      = 0.75f;
+            outHit->colliderId = 777;
+            hit = true;
+        }
+    }
+    return BoxValue(RT().clsBoolean, &hit, sizeof(hit));
+}
+
+static MockObject* Invoke_Physics2D_Raycast4(const MockMethod*, void*, void** params, MockException**) {
+    MockRaycastHit2D outHit{};
+    if (params && params[0]) {
+        const float* orig = static_cast<const float*>(params[0]);
+        if (orig[0] >= 50.0f) {
+            outHit.point[0]   = 50.0f;
+            outHit.point[1]   = 3.0f;
+            outHit.normal[0]  = -1.0f;
+            outHit.normal[1]  = 0.0f;
+            outHit.distance   = 6.0f;
+            outHit.fraction   = 0.5f;
+            outHit.colliderId = 888;
+        }
+    }
+    return BoxValue(RT().clsRaycastHit2D, &outHit, sizeof(outHit));
+}
+
+// Phase 2b Probe native & runtime-invoke handlers (ByRef, IntPtr, Nullable, Virtual Override)
+static int32_t Mock_Probe_MutateByRef(MockObject* self,
+                                      int32_t* num,
+                                      MockString** text,
+                                      MockObject** objOut,
+                                      const MockMethod*) {
+    if (num) *num += 50;
+    if (text) {
+        const std::string cur = *text ? Utf16ToUtf8((*text)->chars, (*text)->length) : std::string{};
+        const std::string next = cur + "_ref";
+        *text = AllocStringUtf8(next.c_str(), next.size());
+    }
+    if (objOut) *objOut = self;
+    return num ? *num : 0;
+}
+
+static MockObject* Invoke_Probe_MutateByRef(const MockMethod* m, void* obj, void** params, MockException**) {
+    int32_t*     numPtr  = (params && params[0]) ? static_cast<int32_t*>(params[0])     : nullptr;
+    MockString** textPtr = (params && params[1]) ? static_cast<MockString**>(params[1]) : nullptr;
+    MockObject** objPtr  = (params && params[2]) ? static_cast<MockObject**>(params[2]) : nullptr;
+    int32_t res = Mock_Probe_MutateByRef(static_cast<MockObject*>(obj), numPtr, textPtr, objPtr, m);
+    return BoxValue(RT().clsInt32, &res, sizeof(res));
+}
+
+static void* Mock_Probe_EchoIntPtr_Modern(void* ptr, int32_t byteOffset, const MockMethod*) {
+    return ptr ? static_cast<void*>(static_cast<uint8_t*>(ptr) + byteOffset) : nullptr;
+}
+
+static void* Mock_Probe_EchoIntPtr_Mono(void* /*dummyThis*/, void* ptr, int32_t byteOffset, const MockMethod*) {
+    return ptr ? static_cast<void*>(static_cast<uint8_t*>(ptr) + byteOffset) : nullptr;
+}
+
+static MockObject* Invoke_Probe_EchoIntPtr(const MockMethod*, void*, void** params, MockException**) {
+    void*   inPtr = (params && params[0]) ? *static_cast<void**>(params[0])   : nullptr;
+    int32_t off   = (params && params[1]) ? *static_cast<int32_t*>(params[1]) : 0;
+    void*   res   = inPtr ? static_cast<void*>(static_cast<uint8_t*>(inPtr) + off) : nullptr;
+    return BoxValue(RT().clsIntPtr, &res, sizeof(res));
+}
+
+static MockException* AllocMockException(const char* msg) {
+    auto* ex    = new MockException();
+    ex->klass   = RT().clsException;
+    ex->monitor = nullptr;
+    ex->message = msg ? msg : "MockException";
+    return ex;
+}
+
+static int32_t Mock_Probe_MutateStringByRefStatic_Modern(MockString** text,
+                                                         MockString* suffix,
+                                                         bool shouldThrow,
+                                                         const MockMethod*) {
+    if (shouldThrow || !text) return -1;
+    const std::string cur = *text ? Utf16ToUtf8((*text)->chars, (*text)->length) : std::string{};
+    const std::string suf = suffix ? Utf16ToUtf8(suffix->chars, suffix->length) : std::string{};
+    const std::string next = cur + suf;
+    *text = AllocStringUtf8(next.c_str(), next.size());
+    return static_cast<int32_t>(next.size());
+}
+
+static int32_t Mock_Probe_MutateStringByRefStatic_Mono(void* /*dummyThis*/,
+                                                       MockString** text,
+                                                       MockString* suffix,
+                                                       bool shouldThrow,
+                                                       const MockMethod* m) {
+    return Mock_Probe_MutateStringByRefStatic_Modern(text, suffix, shouldThrow, m);
+}
+
+static MockObject* Invoke_Probe_MutateStringByRefStatic(const MockMethod* m,
+                                                        void*,
+                                                        void** params,
+                                                        MockException** exc) {
+    MockString** textPtr     = (params && params[0]) ? static_cast<MockString**>(params[0]) : nullptr;
+    MockString*  suffix      = (params && params[1]) ? static_cast<MockString*>(params[1])  : nullptr;
+    const bool   shouldThrow = (params && params[2]) ? (*static_cast<const uint8_t*>(params[2]) != 0u) : false;
+    if (shouldThrow) {
+        // Deliberately mutate *textPtr before throwing to verify callers do NOT commit on exception!
+        if (textPtr) {
+            *textPtr = AllocStringUtf8("CLOBBERED_BEFORE_THROW", 22);
+        }
+        if (exc) {
+            *exc = AllocMockException("SimulatedByRefThrow");
+        }
+        return nullptr;
+    }
+    int32_t res = Mock_Probe_MutateStringByRefStatic_Modern(textPtr, suffix, false, m);
+    return BoxValue(RT().clsInt32, &res, sizeof(res));
+}
+
+static MockObject* Invoke_Probe_ReadInStringByRefStatic(const MockMethod*,
+                                                        void*,
+                                                        void** params,
+                                                        MockException**) {
+    MockString* const* inPtr = (params && params[0]) ? static_cast<MockString* const*>(params[0]) : nullptr;
+    const MockString*  s     = inPtr ? *inPtr : nullptr;
+    int32_t res = s ? (100 + s->length) : -1;
+    return BoxValue(RT().clsInt32, &res, sizeof(res));
+}
+
+// Pure C aggregate POD structs matching real Unity IL2CPP C codegen (returned in RAX / EAX / EDX:EAX on Win x64/x86)
+struct MockColor32Pod {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+};
+static_assert(std::is_aggregate_v<MockColor32Pod> && sizeof(MockColor32Pod) == 4u);
+
+struct MockVector2Pod {
+    float x;
+    float y;
+};
+static_assert(std::is_aggregate_v<MockVector2Pod> && sizeof(MockVector2Pod) == 8u);
+
+struct MockTimeSpanPod {
+    int64_t ticks;
+};
+static_assert(std::is_aggregate_v<MockTimeSpanPod> && sizeof(MockTimeSpanPod) == 8u);
+
+static MockColor32Pod Mock_Probe_MakeColor32_Modern(uint8_t r, uint8_t g, uint8_t b, uint8_t a, const MockMethod*) {
+    return MockColor32Pod{r, g, b, a};
+}
+static MockColor32Pod Mock_Probe_MakeColor32_Mono(void*, uint8_t r, uint8_t g, uint8_t b, uint8_t a, const MockMethod* m) {
+    return Mock_Probe_MakeColor32_Modern(r, g, b, a, m);
+}
+static MockObject* Invoke_Probe_MakeColor32(const MockMethod* m, void*, void** params, MockException**) {
+    const uint8_t r = (params && params[0]) ? *static_cast<const uint8_t*>(params[0]) : 0u;
+    const uint8_t g = (params && params[1]) ? *static_cast<const uint8_t*>(params[1]) : 0u;
+    const uint8_t b = (params && params[2]) ? *static_cast<const uint8_t*>(params[2]) : 0u;
+    const uint8_t a = (params && params[3]) ? *static_cast<const uint8_t*>(params[3]) : 0u;
+    MockColor32Pod c = Mock_Probe_MakeColor32_Modern(r, g, b, a, m);
+    return BoxValue(RT().clsColor32, &c, sizeof(c));
+}
+
+static MockColor32Pod Mock_Probe_TintColor32(MockObject* self, uint8_t dr, uint8_t dg, const MockMethod*) {
+    if (!self) return MockColor32Pod{0u, 0u, 0u, 0u};
+    return MockColor32Pod{static_cast<uint8_t>(10u + dr), static_cast<uint8_t>(20u + dg), 30u, 240u};
+}
+static MockObject* Invoke_Probe_TintColor32(const MockMethod* m, void* obj, void** params, MockException**) {
+    const uint8_t dr = (params && params[0]) ? *static_cast<const uint8_t*>(params[0]) : 0u;
+    const uint8_t dg = (params && params[1]) ? *static_cast<const uint8_t*>(params[1]) : 0u;
+    MockColor32Pod c = Mock_Probe_TintColor32(static_cast<MockObject*>(obj), dr, dg, m);
+    return BoxValue(RT().clsColor32, &c, sizeof(c));
+}
+
+static MockVector2Pod Mock_Probe_MakeVector2_Modern(float x, float y, const MockMethod*) {
+    return MockVector2Pod{x * 2.0f, y - 0.5f};
+}
+static MockVector2Pod Mock_Probe_MakeVector2_Mono(void*, float x, float y, const MockMethod* m) {
+    return Mock_Probe_MakeVector2_Modern(x, y, m);
+}
+static MockObject* Invoke_Probe_MakeVector2(const MockMethod* m, void*, void** params, MockException**) {
+    const float x = (params && params[0]) ? *static_cast<const float*>(params[0]) : 0.0f;
+    const float y = (params && params[1]) ? *static_cast<const float*>(params[1]) : 0.0f;
+    MockVector2Pod v = Mock_Probe_MakeVector2_Modern(x, y, m);
+    return BoxValue(RT().clsVector2, &v, sizeof(v));
+}
+
+static MockVector2Pod Mock_Probe_OffsetVector2(MockObject* self, float dx, float dy, const MockMethod*) {
+    if (!self) return MockVector2Pod{0.0f, 0.0f};
+    return MockVector2Pod{dx + 1.5f, dy - 2.5f};
+}
+static MockObject* Invoke_Probe_OffsetVector2(const MockMethod* m, void* obj, void** params, MockException**) {
+    const float dx = (params && params[0]) ? *static_cast<const float*>(params[0]) : 0.0f;
+    const float dy = (params && params[1]) ? *static_cast<const float*>(params[1]) : 0.0f;
+    MockVector2Pod v = Mock_Probe_OffsetVector2(static_cast<MockObject*>(obj), dx, dy, m);
+    return BoxValue(RT().clsVector2, &v, sizeof(v));
+}
+
+static MockTimeSpanPod Mock_Probe_MakeTimeSpan_Modern(int64_t ticks, const MockMethod*) {
+    return MockTimeSpanPod{ticks + 5000LL};
+}
+static MockTimeSpanPod Mock_Probe_MakeTimeSpan_Mono(void*, int64_t ticks, const MockMethod* m) {
+    return Mock_Probe_MakeTimeSpan_Modern(ticks, m);
+}
+static MockObject* Invoke_Probe_MakeTimeSpan(const MockMethod* m, void*, void** params, MockException**) {
+    const int64_t ticks = (params && params[0]) ? *static_cast<const int64_t*>(params[0]) : 0LL;
+    MockTimeSpanPod ts = Mock_Probe_MakeTimeSpan_Modern(ticks, m);
+    return BoxValue(RT().clsTimeSpan, &ts, sizeof(ts));
+}
+
+static MockObject* Invoke_Probe_AddNullableInt(const MockMethod*, void*, void** params, MockException**) {
+    if (!params || !params[0]) return nullptr;
+    const auto* raw = static_cast<const uint8_t*>(params[0]);
+    const bool mono = RT().fNullableHasValue && RT().fNullableValue &&
+                      (RT().fNullableValue->offset < RT().fNullableHasValue->offset);
+    const size_t hasOff = mono ? 4u : 0u;
+    const size_t valOff = mono ? 0u : 4u;
+    if (raw[hasOff] == 0u) {
+        return nullptr; // ECMA-335: boxed null Nullable<T> is nullptr!
+    }
+    int32_t v = 0;
+    std::memcpy(&v, raw + valOff, sizeof(v));
+    const int32_t delta = params[1] ? *static_cast<const int32_t*>(params[1]) : 0;
+    int32_t sum = v + delta;
+    return BoxValue(RT().clsInt32, &sum, sizeof(sum)); // ECMA-335: boxed non-null Nullable<T> is boxed T!
+}
+
+static int32_t Mock_Probe_ComputeScore_Base(MockObject*, int32_t x, const MockMethod*) {
+    return x + 10;
+}
+
+static int32_t Mock_Probe_ComputeScore_Override(MockObject*, int32_t x, const MockMethod*) {
+    return x * 100;
+}
+
+static MockObject* Invoke_Probe_ComputeScore_Virtual(const MockMethod* m, void* obj, void** params, MockException**) {
+    int32_t x = (params && params[0]) ? *static_cast<int32_t*>(params[0]) : 0;
+    auto* self = static_cast<MockObject*>(obj);
+    const MockMethod* callMethod = m;
+    void* targetFn = m ? m->MethodPointer() : nullptr;
+    if (self && self->klass && self->klass->vtable[4].methodPtr != nullptr) {
+        targetFn   = self->klass->vtable[4].methodPtr;
+        callMethod = self->klass->vtable[4].method ? self->klass->vtable[4].method : m;
+    }
+    int32_t res = 0;
+    if (targetFn) {
+        auto fn = reinterpret_cast<int32_t (*)(MockObject*, int32_t, const MockMethod*)>(targetFn);
+        res = fn(self, x, callMethod);
+    }
+    return BoxValue(RT().clsInt32, &res, sizeof(res));
 }
 
 static int32_t Mock_SceneManager_GetSceneCount_Modern(const MockMethod*) { return 1; }
@@ -1346,6 +1705,31 @@ static MockObject* Invoke_List_Contains(const MockMethod*, void* obj, void** par
 }
 
 // --- Dictionary<K, V> mock handlers ---
+static bool IsDictEntryFree(const uint8_t* entry) noexcept {
+    if (!RT().profile.isMonoDictionaryNames) {
+        // CoreFX / Unity 2021.2+: entry is free iff next < -1 (hashCode may be negative!)
+        int32_t next = -1;
+        std::memcpy(&next, entry + 4, sizeof(next));
+        return next < -1;
+    }
+    // Mono / Unity <2021.2: entry is free iff hashCode < 0
+    int32_t hash = -1;
+    std::memcpy(&hash, entry, sizeof(hash));
+    return hash < 0;
+}
+
+static void MarkDictEntryFree(uint8_t* entry) noexcept {
+    if (!RT().profile.isMonoDictionaryNames) {
+        int32_t zeroHash = 0;
+        int32_t freeNext = -3; // CoreFX: -3 - freeList (< -1)
+        std::memcpy(entry + 0, &zeroHash, sizeof(zeroHash));
+        std::memcpy(entry + 4, &freeNext, sizeof(freeNext));
+    } else {
+        int32_t negOne = -1;
+        std::memcpy(entry + 0, &negOne, sizeof(negOne));
+    }
+}
+
 static void DictInitStorage(MockObject* self, int32_t capacity) {
     if (!self || !self->klass || !self->klass->dictEntryClass) return;
     const int32_t cap = capacity > 0 ? capacity : 4;
@@ -1392,9 +1776,7 @@ static MockObject* Invoke_Dict_SetItem(const MockMethod*, void* obj, void** para
         uint8_t* data = reinterpret_cast<uint8_t*>(entries) + kArrHdr;
         for (int32_t i = 0; i < count; ++i) {
             uint8_t* entry = data + static_cast<size_t>(i) * cls->dictEntrySize;
-            int32_t hash = -1;
-            std::memcpy(&hash, entry, sizeof(hash));
-            if (hash < 0) continue;
+            if (IsDictEntryFree(entry)) continue;
             if (ManagedValuesEqual(kCls, entry + cls->dictKeyOffset, keyParam)) {
                 WriteInvokeParamToSlot(vCls, entry + cls->dictValOffset, valParam);
                 ++version;
@@ -1452,9 +1834,7 @@ static MockObject* Invoke_Dict_TryGetValue(const MockMethod*, void* obj, void** 
             const uint8_t* data = reinterpret_cast<const uint8_t*>(entries) + kArrHdr;
             for (int32_t i = 0; i < count; ++i) {
                 const uint8_t* entry = data + static_cast<size_t>(i) * cls->dictEntrySize;
-                int32_t hash = -1;
-                std::memcpy(&hash, entry, sizeof(hash));
-                if (hash < 0) continue;
+                if (IsDictEntryFree(entry)) continue;
                 if (ManagedValuesEqual(kCls, entry + cls->dictKeyOffset, keyParam)) {
                     if (outParam) {
                         std::memcpy(outParam, entry + cls->dictValOffset, StorageSizeOf(vCls));
@@ -1486,9 +1866,7 @@ static MockObject* Invoke_Dict_ContainsKey(const MockMethod*, void* obj, void** 
             const uint8_t* data = reinterpret_cast<const uint8_t*>(entries) + kArrHdr;
             for (int32_t i = 0; i < count; ++i) {
                 const uint8_t* entry = data + static_cast<size_t>(i) * cls->dictEntrySize;
-                int32_t hash = -1;
-                std::memcpy(&hash, entry, sizeof(hash));
-                if (hash < 0) continue;
+                if (IsDictEntryFree(entry)) continue;
                 if (ManagedValuesEqual(kCls, entry + cls->dictKeyOffset, keyParam)) {
                     found = true;
                     break;
@@ -1521,12 +1899,9 @@ static MockObject* Invoke_Dict_Remove(const MockMethod*, void* obj, void** param
             uint8_t* data = reinterpret_cast<uint8_t*>(entries) + kArrHdr;
             for (int32_t i = 0; i < count; ++i) {
                 uint8_t* entry = data + static_cast<size_t>(i) * cls->dictEntrySize;
-                int32_t hash = -1;
-                std::memcpy(&hash, entry, sizeof(hash));
-                if (hash < 0) continue;
+                if (IsDictEntryFree(entry)) continue;
                 if (ManagedValuesEqual(kCls, entry + cls->dictKeyOffset, keyParam)) {
-                    int32_t negOne = -1;
-                    std::memcpy(entry, &negOne, sizeof(negOne));
+                    MarkDictEntryFree(entry);
                     ++freeCount;
                     ++version;
                     std::memcpy(bytes + kDictFreeCountOff, &freeCount, sizeof(freeCount));
@@ -2000,6 +2375,17 @@ static MockObject* Invoke_Type_MakeGenericType(const MockMethod*, void* obj, voi
                           kMethodPublic, nullptr, &Invoke_Collection_Contains);
                 AddMethod(inf, "Clear", &rt.clsVoid->thisType, {},
                           kMethodPublic, nullptr, &Invoke_Collection_Clear);
+            } else if (defCls == rt.clsNullable && argc == 1) {
+                const size_t elemSz    = StorageSizeOf(argClasses[0]);
+                const size_t elemAlign = StorageAlignOf(argClasses[0]);
+                const size_t nullSz    = elemSz + elemAlign;
+                inf->isValueType      = true;
+                inf->isBlittable      = argClasses[0]->isBlittable;
+                inf->valueSize        = static_cast<int32_t>(nullSz);
+                inf->instanceSize     = static_cast<int32_t>(kObjHdr + nullSz);
+                inf->arrayElementSize = static_cast<int>(nullSz);
+                inf->thisType.kind    = kTypeValueType;
+                inf->thisType.bits    = MakeTypeBits(kTypeValueType, 0, false, true);
             } else if (defCls == rt.clsStack && argc == 1) {
                 inf->instanceSize = static_cast<int32_t>(kListInstSize);
                 AddMethod(inf, ".ctor", &rt.clsVoid->thisType, {{&rt.clsInt32->thisType, "capacity"}},
@@ -2061,6 +2447,18 @@ static MockClass* MakeClass(MockImage* img, const char* ns, const char* name,
     img->classes.push_back(cls);
     RT().ownedClasses.push_back(cls);
     return cls;
+}
+
+static MockType* MakeByRefType(MockClass* baseCls, uint16_t paramAttrs = 0) {
+    auto* t = new MockType();
+    t->data     = baseCls;
+    t->kind     = baseCls->thisType.kind;
+    t->klass    = baseCls;
+    t->isByRef  = true;
+    t->bits     = MakeTypeBits(baseCls->thisType.kind, paramAttrs, /*byref=*/true, baseCls->isValueType);
+    t->fullName = baseCls->thisType.fullName + "&";
+    RT().ownedTypes.push_back(t);
+    return t;
 }
 
 static MockField* AddField(MockClass* owner, const char* name, const MockType* type,
@@ -2185,13 +2583,28 @@ static void EnsureInitialized() {
     rt.clsIntPtr->valueSize = static_cast<int32_t>(kPtrSize); rt.clsIntPtr->arrayElementSize = static_cast<int>(kPtrSize);
     rt.clsUIntPtr = MakeClass(&rt.imgCorlib, "System", "UIntPtr", kTypeU,       rt.clsValueType, true);
     rt.clsUIntPtr->valueSize = static_cast<int32_t>(kPtrSize); rt.clsUIntPtr->arrayElementSize = static_cast<int>(kPtrSize);
+    rt.clsTimeSpan = MakeClass(&rt.imgCorlib, "System", "TimeSpan", kTypeValueType, rt.clsValueType, true);
+    rt.clsTimeSpan->valueSize = 8; rt.clsTimeSpan->arrayElementSize = 8;
+    AddField(rt.clsTimeSpan, "_ticks", &rt.clsInt64->thisType, kObjHdr + 0u, kFieldPrivate);
 
     rt.clsString            = MakeClass(&rt.imgCorlib, "System", "String", kTypeString, rt.clsObject);
     rt.clsType              = MakeClass(&rt.imgCorlib, "System", "Type", kTypeClass, rt.clsObject);
     rt.clsArray             = MakeClass(&rt.imgCorlib, "System", "Array", kTypeClass, rt.clsObject);
     rt.clsException         = MakeClass(&rt.imgCorlib, "System", "Exception", kTypeClass, rt.clsObject);
     rt.clsDelegate          = MakeClass(&rt.imgCorlib, "System", "Delegate", kTypeClass, rt.clsObject);
+    rt.clsDelegate->instanceSize = static_cast<int32_t>(kObjHdr + 8u * kPtrSize);
+    AddField(rt.clsDelegate, "method_ptr",          &rt.clsIntPtr->thisType,  kObjHdr + 0u * kPtrSize, kFieldPrivate);
+    AddField(rt.clsDelegate, "invoke_impl",         &rt.clsIntPtr->thisType,  kObjHdr + 1u * kPtrSize, kFieldPrivate);
+    AddField(rt.clsDelegate, "m_target",            &rt.clsObject->thisType,  kObjHdr + 2u * kPtrSize, kFieldPrivate);
+    AddField(rt.clsDelegate, "method",              &rt.clsIntPtr->thisType,  kObjHdr + 3u * kPtrSize, kFieldPrivate);
+    AddField(rt.clsDelegate, "delegate_trampoline", &rt.clsIntPtr->thisType,  kObjHdr + 4u * kPtrSize, kFieldPrivate);
+    AddField(rt.clsDelegate, "extra_arg",           &rt.clsIntPtr->thisType,  kObjHdr + 5u * kPtrSize, kFieldPrivate);
+    AddField(rt.clsDelegate, "method_code",         &rt.clsIntPtr->thisType,  kObjHdr + 6u * kPtrSize, kFieldPrivate);
+    AddField(rt.clsDelegate, "method_is_virtual",   &rt.clsBoolean->thisType, kObjHdr + 7u * kPtrSize, kFieldPrivate);
+
     rt.clsMulticastDelegate = MakeClass(&rt.imgCorlib, "System", "MulticastDelegate", kTypeClass, rt.clsDelegate);
+    rt.clsMulticastDelegate->instanceSize = static_cast<int32_t>(kObjHdr + 9u * kPtrSize);
+    AddField(rt.clsMulticastDelegate, "delegates", &rt.clsArray->thisType, kObjHdr + 8u * kPtrSize, kFieldPrivate);
 
     // System.Type::MakeGenericType(Type[]) for generic inflation
     AddMethod(rt.clsType, "MakeGenericType", &rt.clsType->thisType,
@@ -2315,17 +2728,19 @@ static void EnsureInitialized() {
     rt.clsScene->valueSize = 4;
     AddField(rt.clsScene, "m_Handle", &rt.clsInt32->thisType, 0, kFieldPrivate);
     AddMethod(rt.clsScene, "IsValid", &rt.clsBoolean->thisType, {},
-              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_IsValid));
+              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_IsValid), &Invoke_Scene_IsValid);
     AddMethod(rt.clsScene, "get_name", &rt.clsString->thisType, {},
-              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetName));
+              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetName), &Invoke_Scene_GetName);
+    // Deliberately leave get_path with nativeFn=nullptr alongside GetRootGameObjects so CallSceneMethod
+    // exercises BOTH direct unboxed (&h) methodPointer AND boxed il2cpp_value_box + runtime_invoke paths!
     AddMethod(rt.clsScene, "get_path", &rt.clsString->thisType, {},
-              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetPath));
+              kMethodPublic, nullptr, &Invoke_Scene_GetPath);
     AddMethod(rt.clsScene, "get_buildIndex", &rt.clsInt32->thisType, {},
-              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetBuildIndex));
+              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetBuildIndex), &Invoke_Scene_GetBuildIndex);
     AddMethod(rt.clsScene, "get_isLoaded", &rt.clsBoolean->thisType, {},
-              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetIsLoaded));
+              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetIsLoaded), &Invoke_Scene_GetIsLoaded);
     AddMethod(rt.clsScene, "get_rootCount", &rt.clsInt32->thisType, {},
-              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetRootCount));
+              kMethodPublic, reinterpret_cast<void*>(&Mock_Scene_GetRootCount), &Invoke_Scene_GetRootCount);
     AddMethod(rt.clsScene, "GetRootGameObjects", &rt.clsArray->thisType, {},
               kMethodPublic, nullptr, &Invoke_Scene_GetRootGameObjects);
 
@@ -2393,11 +2808,83 @@ static void EnsureInitialized() {
         (void)makeNode("SecretPanel", false, trHiddenRoot);
     }
 
+    rt.clsVector2 = MakeClass(&rt.imgUnity, "UnityEngine", "Vector2", kTypeValueType, rt.clsValueType, true);
+    rt.clsVector2->valueSize = 8;
+    AddField(rt.clsVector2, "x", &rt.clsSingle->thisType, kObjHdr + 0u, kFieldPublic);
+    AddField(rt.clsVector2, "y", &rt.clsSingle->thisType, kObjHdr + 4u, kFieldPublic);
+
     rt.clsVector3 = MakeClass(&rt.imgUnity, "UnityEngine", "Vector3", kTypeValueType, rt.clsValueType, true);
     rt.clsVector3->valueSize = 12;
     AddField(rt.clsVector3, "x", &rt.clsSingle->thisType, 0, kFieldPublic);
     AddField(rt.clsVector3, "y", &rt.clsSingle->thisType, 4, kFieldPublic);
     AddField(rt.clsVector3, "z", &rt.clsSingle->thisType, 8, kFieldPublic);
+
+    rt.clsColor32 = MakeClass(&rt.imgUnity, "UnityEngine", "Color32", kTypeValueType, rt.clsValueType, true);
+    rt.clsColor32->valueSize = 4;
+    rt.clsColor32->arrayElementSize = 4;
+    AddField(rt.clsColor32, "r", &rt.clsByte->thisType, kObjHdr + 0u, kFieldPublic);
+    AddField(rt.clsColor32, "g", &rt.clsByte->thisType, kObjHdr + 1u, kFieldPublic);
+    AddField(rt.clsColor32, "b", &rt.clsByte->thisType, kObjHdr + 2u, kFieldPublic);
+    AddField(rt.clsColor32, "a", &rt.clsByte->thisType, kObjHdr + 3u, kFieldPublic);
+
+    rt.clsCollider = MakeClass(&rt.imgUnity, "UnityEngine", "Collider", kTypeClass, rt.clsComponent);
+    rt.clsCollider->instanceSize = static_cast<int32_t>(kObjHdr + 2u * kPtrSize);
+    {
+        auto* colMem = static_cast<uint8_t*>(std::calloc(1, static_cast<size_t>(rt.clsCollider->instanceSize)));
+        auto* col    = reinterpret_cast<MockObject*>(colMem);
+        col->klass   = rt.clsCollider;
+        void* colNat = reinterpret_cast<void*>(static_cast<uintptr_t>(0x2000BEE0u));
+        std::memcpy(colMem + kUnityCachedPtrOff, &colNat, sizeof(colNat));
+        rt.unityNames[col] = "MockHitCollider";
+        rt.mockColliderObj = col;
+        rt.heapObjects.push_back(col);
+    }
+
+    // RaycastHit (3D) & Physics: value-type fields use real IL2CPP boxed offsets (kObjHdr + structOffset)!
+    rt.clsRaycastHit = MakeClass(&rt.imgUnity, "UnityEngine", "RaycastHit", kTypeValueType, rt.clsValueType, true);
+    rt.clsRaycastHit->valueSize    = static_cast<int32_t>(sizeof(MockRaycastHit));
+    rt.clsRaycastHit->instanceSize = static_cast<int32_t>(kObjHdr + sizeof(MockRaycastHit));
+    AddField(rt.clsRaycastHit, "m_Point",    &rt.clsVector3->thisType, kObjHdr + 0u,  kFieldPrivate);
+    AddField(rt.clsRaycastHit, "m_Normal",   &rt.clsVector3->thisType, kObjHdr + 12u, kFieldPrivate);
+    AddField(rt.clsRaycastHit, "m_Distance", &rt.clsSingle->thisType,  kObjHdr + 24u, kFieldPrivate);
+    AddField(rt.clsRaycastHit, "m_UV",       &rt.clsVector2->thisType, kObjHdr + 28u, kFieldPrivate);
+    AddField(rt.clsRaycastHit, "m_Collider", &rt.clsInt32->thisType,   kObjHdr + 36u, kFieldPrivate);
+    rt.mRaycastHitGetCol = AddMethod(rt.clsRaycastHit, "get_collider", &rt.clsCollider->thisType, {},
+                                     kMethodPublic,
+                                     reinterpret_cast<void*>(&Mock_RaycastHit_GetCollider),
+                                     &Invoke_RaycastHit_GetCollider);
+
+    rt.clsPhysics = MakeClass(&rt.imgUnity, "UnityEngine", "Physics", kTypeClass, rt.clsObject);
+    MockType* refRaycastHit = MakeByRefType(rt.clsRaycastHit);
+    AddMethod(rt.clsPhysics, "Raycast", &rt.clsBoolean->thisType,
+              {{&rt.clsVector3->thisType, "origin"},
+               {&rt.clsVector3->thisType, "direction"},
+               {refRaycastHit, "hitInfo"},
+               {&rt.clsSingle->thisType, "maxDistance"},
+               {&rt.clsInt32->thisType, "layerMask"}},
+              kMethodPublic | kMethodStatic, nullptr, &Invoke_Physics_Raycast5);
+
+    // RaycastHit2D (2D) & Physics2D: default nativeFn=nullptr exercises boxed il2cpp_runtime_invoke!
+    rt.clsRaycastHit2D = MakeClass(&rt.imgUnity, "UnityEngine", "RaycastHit2D", kTypeValueType, rt.clsValueType, true);
+    rt.clsRaycastHit2D->valueSize    = static_cast<int32_t>(sizeof(MockRaycastHit2D));
+    rt.clsRaycastHit2D->instanceSize = static_cast<int32_t>(kObjHdr + sizeof(MockRaycastHit2D));
+    AddField(rt.clsRaycastHit2D, "m_Point",    &rt.clsVector2->thisType, kObjHdr + 0u,  kFieldPrivate);
+    AddField(rt.clsRaycastHit2D, "m_Normal",   &rt.clsVector2->thisType, kObjHdr + 8u,  kFieldPrivate);
+    AddField(rt.clsRaycastHit2D, "m_Distance", &rt.clsSingle->thisType,  kObjHdr + 16u, kFieldPrivate);
+    AddField(rt.clsRaycastHit2D, "m_Fraction", &rt.clsSingle->thisType,  kObjHdr + 20u, kFieldPrivate);
+    AddField(rt.clsRaycastHit2D, "m_Collider", &rt.clsInt32->thisType,   kObjHdr + 24u, kFieldPrivate);
+    rt.mRaycastHit2DGetCol = AddMethod(rt.clsRaycastHit2D, "get_collider", &rt.clsComponent->thisType, {},
+                                       kMethodPublic,
+                                       nullptr,
+                                       &Invoke_RaycastHit2D_GetCollider);
+
+    rt.clsPhysics2D = MakeClass(&rt.imgUnity, "UnityEngine", "Physics2D", kTypeClass, rt.clsObject);
+    AddMethod(rt.clsPhysics2D, "Raycast", &rt.clsRaycastHit2D->thisType,
+              {{&rt.clsVector2->thisType, "origin"},
+               {&rt.clsVector2->thisType, "direction"},
+               {&rt.clsSingle->thisType, "distance"},
+               {&rt.clsInt32->thisType, "layerMask"}},
+              kMethodPublic | kMethodStatic, nullptr, &Invoke_Physics2D_Raycast4);
 
     rt.clsApplication = MakeClass(&rt.imgUnity, "UnityEngine", "Application", kTypeClass, rt.clsObject);
     AddMethod(rt.clsApplication, "get_version", &rt.clsString->thisType, {},
@@ -2554,6 +3041,126 @@ static void EnsureInitialized() {
     AddField(rt.clsStaticInspectProbe, "rvaBlob", &rt.clsInt32->thisType, 0x007FFF00u, kFieldPublic | kFieldStatic | kFieldHasFieldRVA);
     AddField(rt.clsStaticInspectProbe, "oobStatic", &rt.clsInt32->thisType, 512u, kFieldPublic | kFieldStatic);
 
+    // Phase 2b regression probe hierarchy:
+    // - Static reference/value/literal fields
+    // - ByRef (int&, String&, Object&) direct & runtime-only methods + IntPtr (void*) + Nullable<Int32>
+    // - Virtual ComputeScore with one non-overriding subclass (Phase2bDerivedInherited) and
+    //   one overriding subclass (Phase2bDerivedOverride) for VTableHook propagateSubclasses testing!
+    rt.clsPhase2bProbe = MakeClass(&rt.imgGame, "Game", "Phase2bProbe", kTypeClass, rt.clsObject);
+    rt.clsPhase2bProbe->instanceSize = static_cast<int32_t>(kObjHdr + 2u * kPtrSize);
+    AddField(rt.clsPhase2bProbe, "staticLabel",  &rt.clsString->thisType, 0u,             kFieldPublic | kFieldStatic);
+    AddField(rt.clsPhase2bProbe, "staticTarget", &rt.clsObject->thisType, kPtrSize,       kFieldPublic | kFieldStatic);
+    auto* fProbeCounter = AddField(rt.clsPhase2bProbe, "staticCounter", &rt.clsInt32->thisType, 2u * kPtrSize, kFieldPublic | kFieldStatic);
+    const int32_t initProbeCounter = 135;
+    std::memcpy(fProbeCounter->staticStorage, &initProbeCounter, sizeof(initProbeCounter));
+    std::memcpy(rt.clsPhase2bProbe->staticData + 2u * kPtrSize, &initProbeCounter, sizeof(initProbeCounter));
+    AddField(rt.clsPhase2bProbe, "constMagic", &rt.clsInt32->thisType, 0u, kFieldPublic | kFieldStatic | kFieldLiteral, 777);
+
+    MockType* refI4  = MakeByRefType(rt.clsInt32);
+    MockType* refStr = MakeByRefType(rt.clsString);
+    MockType* refObj = MakeByRefType(rt.clsObject);
+    AddMethod(rt.clsPhase2bProbe, "MutateByRef", &rt.clsInt32->thisType,
+              {{refI4, "num"}, {refStr, "text"}, {refObj, "objOut"}},
+              kMethodPublic,
+              reinterpret_cast<void*>(&Mock_Probe_MutateByRef),
+              &Invoke_Probe_MutateByRef);
+    AddMethod(rt.clsPhase2bProbe, "MutateByRefRuntimeOnly", &rt.clsInt32->thisType,
+              {{refI4, "num"}, {refStr, "text"}, {refObj, "objOut"}},
+              kMethodPublic,
+              nullptr,
+              &Invoke_Probe_MutateByRef);
+    AddMethod(rt.clsPhase2bProbe, "EchoIntPtr", &rt.clsIntPtr->thisType,
+              {{&rt.clsIntPtr->thisType, "rawPtr"}, {&rt.clsInt32->thisType, "byteOffset"}},
+              kMethodPublic | kMethodStatic,
+              rt.profile.isPre2021MethodInfo
+                  ? reinterpret_cast<void*>(&Mock_Probe_EchoIntPtr_Mono)
+                  : reinterpret_cast<void*>(&Mock_Probe_EchoIntPtr_Modern),
+              &Invoke_Probe_EchoIntPtr);
+    AddMethod(rt.clsPhase2bProbe, "AddNullableInt", &rt.clsNullable->thisType,
+              {{&rt.clsNullable->thisType, "a"}, {&rt.clsInt32->thisType, "delta"}},
+              kMethodPublic | kMethodStatic,
+              nullptr,
+              &Invoke_Probe_AddNullableInt);
+    AddMethod(rt.clsPhase2bProbe, "MutateStringByRefStatic", &rt.clsInt32->thisType,
+              {{refStr, "text"}, {&rt.clsString->thisType, "suffix"}, {&rt.clsBoolean->thisType, "shouldThrow"}},
+              kMethodPublic | kMethodStatic,
+              rt.profile.isPre2021MethodInfo
+                  ? reinterpret_cast<void*>(&Mock_Probe_MutateStringByRefStatic_Mono)
+                  : reinterpret_cast<void*>(&Mock_Probe_MutateStringByRefStatic_Modern),
+              &Invoke_Probe_MutateStringByRefStatic);
+    AddMethod(rt.clsPhase2bProbe, "MutateStringByRefRuntimeOnlyStatic", &rt.clsInt32->thisType,
+              {{refStr, "text"}, {&rt.clsString->thisType, "suffix"}, {&rt.clsBoolean->thisType, "shouldThrow"}},
+              kMethodPublic | kMethodStatic,
+              nullptr,
+              &Invoke_Probe_MutateStringByRefStatic);
+    AddMethod(rt.clsPhase2bProbe, "ReadInStringByRefStatic", &rt.clsInt32->thisType,
+              {{refStr, "input"}},
+              kMethodPublic | kMethodStatic,
+              nullptr,
+              &Invoke_Probe_ReadInStringByRefStatic);
+    AddMethod(rt.clsPhase2bProbe, "MakeColor32", &rt.clsColor32->thisType,
+              {{&rt.clsByte->thisType, "r"},
+               {&rt.clsByte->thisType, "g"},
+               {&rt.clsByte->thisType, "b"},
+               {&rt.clsByte->thisType, "a"}},
+              kMethodPublic | kMethodStatic,
+              rt.profile.isPre2021MethodInfo
+                  ? reinterpret_cast<void*>(&Mock_Probe_MakeColor32_Mono)
+                  : reinterpret_cast<void*>(&Mock_Probe_MakeColor32_Modern),
+              &Invoke_Probe_MakeColor32);
+    AddMethod(rt.clsPhase2bProbe, "TintColor32", &rt.clsColor32->thisType,
+              {{&rt.clsByte->thisType, "deltaR"}, {&rt.clsByte->thisType, "deltaG"}},
+              kMethodPublic,
+              reinterpret_cast<void*>(&Mock_Probe_TintColor32),
+              &Invoke_Probe_TintColor32);
+    AddMethod(rt.clsPhase2bProbe, "MakeVector2", &rt.clsVector2->thisType,
+              {{&rt.clsSingle->thisType, "x"}, {&rt.clsSingle->thisType, "y"}},
+              kMethodPublic | kMethodStatic,
+              rt.profile.isPre2021MethodInfo
+                  ? reinterpret_cast<void*>(&Mock_Probe_MakeVector2_Mono)
+                  : reinterpret_cast<void*>(&Mock_Probe_MakeVector2_Modern),
+              &Invoke_Probe_MakeVector2);
+    AddMethod(rt.clsPhase2bProbe, "OffsetVector2", &rt.clsVector2->thisType,
+              {{&rt.clsSingle->thisType, "dx"}, {&rt.clsSingle->thisType, "dy"}},
+              kMethodPublic,
+              reinterpret_cast<void*>(&Mock_Probe_OffsetVector2),
+              &Invoke_Probe_OffsetVector2);
+    AddMethod(rt.clsPhase2bProbe, "MakeTimeSpan", &rt.clsTimeSpan->thisType,
+              {{&rt.clsInt64->thisType, "ticks"}},
+              kMethodPublic | kMethodStatic,
+              rt.profile.isPre2021MethodInfo
+                  ? reinterpret_cast<void*>(&Mock_Probe_MakeTimeSpan_Mono)
+                  : reinterpret_cast<void*>(&Mock_Probe_MakeTimeSpan_Modern),
+              &Invoke_Probe_MakeTimeSpan);
+    auto* mComputeScoreBase = AddMethod(rt.clsPhase2bProbe, "ComputeScore", &rt.clsInt32->thisType,
+                                        {{&rt.clsInt32->thisType, "x"}},
+                                        kMethodPublic | kMethodVirtual,
+                                        reinterpret_cast<void*>(&Mock_Probe_ComputeScore_Base),
+                                        &Invoke_Probe_ComputeScore_Virtual);
+    rt.clsPhase2bProbe->vtable[0] = rt.clsObject->vtable[0];
+    rt.clsPhase2bProbe->vtable[1] = rt.clsObject->vtable[1];
+    rt.clsPhase2bProbe->vtable[2] = rt.clsObject->vtable[2];
+    rt.clsPhase2bProbe->vtable[3] = rt.clsObject->vtable[3];
+    rt.clsPhase2bProbe->vtable[4] = {mComputeScoreBase->MethodPointer(), mComputeScoreBase};
+
+    rt.clsPhase2bDerivedInherited = MakeClass(&rt.imgGame, "Game", "Phase2bDerivedInherited", kTypeClass, rt.clsPhase2bProbe);
+    rt.clsPhase2bDerivedInherited->instanceSize = rt.clsPhase2bProbe->instanceSize;
+    for (size_t s = 0; s < 5u; ++s) {
+        rt.clsPhase2bDerivedInherited->vtable[s] = rt.clsPhase2bProbe->vtable[s];
+    }
+
+    rt.clsPhase2bDerivedOverride = MakeClass(&rt.imgGame, "Game", "Phase2bDerivedOverride", kTypeClass, rt.clsPhase2bProbe);
+    rt.clsPhase2bDerivedOverride->instanceSize = rt.clsPhase2bProbe->instanceSize;
+    auto* mComputeScoreOverride = AddMethod(rt.clsPhase2bDerivedOverride, "ComputeScore", &rt.clsInt32->thisType,
+                                            {{&rt.clsInt32->thisType, "x"}},
+                                            kMethodPublic | kMethodVirtual,
+                                            reinterpret_cast<void*>(&Mock_Probe_ComputeScore_Override),
+                                            &Invoke_Probe_ComputeScore_Virtual);
+    for (size_t s = 0; s < 4u; ++s) {
+        rt.clsPhase2bDerivedOverride->vtable[s] = rt.clsPhase2bProbe->vtable[s];
+    }
+    rt.clsPhase2bDerivedOverride->vtable[4] = {mComputeScoreOverride->MethodPointer(), mComputeScoreOverride};
+
     // Build realistic BoehmGC hblk trap pages:
     // 1. Small-object hblk (slotSize = 64B) with:
     //    - Slot 0 (+0x00): ReflectionField-style object with interior clsPlayer at +0x10!
@@ -2689,11 +3296,33 @@ static bool IsSubclassOfImpl(MockClass* klass, MockClass* klassc, bool checkInte
     return false;
 }
 
+static bool IsValueTypeField(const MockField* field) noexcept {
+    if (!field || !field->type) return false;
+    const uint8_t k = field->type->kind;
+    if (k == kTypeString || k == kTypeClass || k == kTypeObject ||
+        k == kTypeSzArray || k == kTypeArray) {
+        return false;
+    }
+    if (k == kTypeGenericInst) {
+        if (field->type->klass) return field->type->klass->isValueType;
+        return (field->type->bits & (1u << 31)) != 0u;
+    }
+    if (field->type->klass) {
+        return field->type->klass->isValueType;
+    }
+    return true;
+}
+
+static size_t FieldStorageByteSize(const MockField* field) noexcept {
+    if (IsValueTypeField(field) && field->type && field->type->klass && field->type->klass->valueSize > 0) {
+        return static_cast<size_t>(field->type->klass->valueSize);
+    }
+    return kPtrSize;
+}
+
 static void FieldGetValueImpl(MockObject* obj, MockField* field, void* value) {
     if (!obj || !field || !value) return;
-    size_t sz = (field->type && field->type->klass && field->type->klass->isValueType)
-                    ? static_cast<size_t>(field->type->klass->valueSize)
-                    : kPtrSize;
+    const size_t sz = FieldStorageByteSize(field);
     std::memcpy(value, reinterpret_cast<uint8_t*>(obj) + field->offset, sz);
 }
 
@@ -2704,9 +3333,7 @@ static void FieldStaticGetValueImpl(MockField* field, void* value) {
         std::memcpy(value, &v, sizeof(v));
         return;
     }
-    size_t sz = (field->type && field->type->klass && field->type->klass->isValueType)
-                    ? static_cast<size_t>(field->type->klass->valueSize)
-                    : kPtrSize;
+    const size_t sz = (std::min)(FieldStorageByteSize(field), sizeof(field->staticStorage));
     std::memcpy(value, field->staticStorage, sz);
 }
 
@@ -3086,9 +3713,7 @@ IL2CPP_EXPORT void SX_API_FN(il2cpp_field_get_value)(MockObject* obj, MockField*
 
 IL2CPP_EXPORT void SX_API_FN(il2cpp_field_set_value)(MockObject* obj, MockField* field, void* value) {
     if (!obj || !field || !value) return;
-    size_t sz = (field->type && field->type->klass && field->type->klass->isValueType)
-                    ? static_cast<size_t>(field->type->klass->valueSize)
-                    : kPtrSize;
+    const size_t sz = FieldStorageByteSize(field);
     std::memcpy(reinterpret_cast<uint8_t*>(obj) + field->offset, value, sz);
 }
 
@@ -3097,26 +3722,38 @@ IL2CPP_EXPORT void SX_API_FN(il2cpp_field_static_get_value)(MockField* field, vo
 }
 
 IL2CPP_EXPORT void SX_API_FN(il2cpp_field_static_set_value)(MockField* field, void* value) {
-    if (!field || !value) return;
-    size_t sz = (field->type && field->type->klass && field->type->klass->isValueType)
-                    ? static_cast<size_t>(field->type->klass->valueSize)
-                    : kPtrSize;
-    std::memcpy(field->staticStorage, value, sz);
-    if (field->parent && field->offset + sz <= sizeof(field->parent->staticData)) {
-        std::memcpy(field->parent->staticData + field->offset, value, sz);
+    // Matches real Unity libil2cpp Field::StaticSetValue -> Field::SetValueRaw(..., deref_pointer=false):
+    //   - Reference-type fields: `value` IS the Il2CppObject* pointer directly (including nullptr).
+    //   - Value-type fields: `value` points to the value bytes (passing nullptr in real Unity crashes!).
+    if (!field || (field->flags & (kFieldLiteral | kFieldHasFieldRVA)) != 0) return;
+    if (IsValueTypeField(field)) {
+        if (!value) {
+            RT().staticValueNullSetAttempts.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        const size_t sz = (std::min)(FieldStorageByteSize(field), sizeof(field->staticStorage));
+        std::memcpy(field->staticStorage, value, sz);
+        if (field->parent && field->offset + sz <= sizeof(field->parent->staticData)) {
+            std::memcpy(field->parent->staticData + field->offset, value, sz);
+        }
+    } else {
+        std::memcpy(field->staticStorage, &value, kPtrSize);
+        if (field->parent && field->offset + kPtrSize <= sizeof(field->parent->staticData)) {
+            std::memcpy(field->parent->staticData + field->offset, &value, kPtrSize);
+        }
     }
 }
 
 IL2CPP_EXPORT MockObject* SX_API_FN(il2cpp_field_get_value_object)(MockField* field, MockObject* obj) {
     if (!field) return nullptr;
-    uint8_t buf[16]{};
+    uint8_t buf[64]{};
     if ((field->flags & kFieldStatic) != 0) {
         FieldStaticGetValueImpl(field, buf);
     } else if (obj) {
         FieldGetValueImpl(obj, field, buf);
     }
-    if (field->type && field->type->klass && field->type->klass->isValueType) {
-        return BoxValue(field->type->klass, buf, static_cast<size_t>(field->type->klass->valueSize));
+    if (IsValueTypeField(field) && field->type && field->type->klass) {
+        return BoxValue(field->type->klass, buf, FieldStorageByteSize(field));
     }
     MockObject* ref = nullptr;
     std::memcpy(&ref, buf, sizeof(ref));
@@ -3254,6 +3891,19 @@ IL2CPP_EXPORT uint32_t SX_API_FN(il2cpp_object_get_size)(MockObject* obj) {
 
 IL2CPP_EXPORT const MockMethod* SX_API_FN(il2cpp_object_get_virtual_method)(MockObject* obj, const MockMethod* method) {
     if (!obj || !obj->klass || !method) return method;
+    if (const MockMethodMeta* meta = method->Meta()) {
+        if (MockClass* decl = meta->declaringType) {
+            constexpr size_t kVTableLen = sizeof(decl->vtable) / sizeof(decl->vtable[0]);
+            for (size_t i = 0u; i < kVTableLen; ++i) {
+                if (decl->vtable[i].method == method) {
+                    if (obj->klass->vtable[i].method != nullptr) {
+                        return obj->klass->vtable[i].method;
+                    }
+                    break;
+                }
+            }
+        }
+    }
     for (const auto& slot : obj->klass->vtable) {
         if (slot.method == method) return slot.method;
     }
@@ -3635,6 +4285,28 @@ IL2CPP_EXPORT bool mock_uses_64bit_gchandle() {
     return RT().profile.use64BitGcHandle;
 }
 IL2CPP_EXPORT int  mock_get_wrong_ctor_count()        { return RT().wrongCtorCallCount.load(std::memory_order_relaxed); }
+IL2CPP_EXPORT int  mock_get_static_value_null_set_count() {
+    return RT().staticValueNullSetAttempts.load(std::memory_order_relaxed);
+}
+IL2CPP_EXPORT MockObject* mock_get_collider_obj() {
+    EnsureInitialized();
+    return RT().mockColliderObj;
+}
+IL2CPP_EXPORT void mock_set_raycasthit_direct_ptr(bool enable) {
+    EnsureInitialized();
+    std::lock_guard lock(RT().mutex);
+    auto& rt = RT();
+    if (rt.mRaycastHitGetCol) {
+        void* fn = enable ? reinterpret_cast<void*>(&Mock_RaycastHit_GetCollider) : nullptr;
+        rt.mRaycastHitGetCol->words[0] = fn;
+        if (!rt.profile.isPre2021MethodInfo) rt.mRaycastHitGetCol->words[1] = fn;
+    }
+    if (rt.mRaycastHit2DGetCol) {
+        void* fn2d = enable ? reinterpret_cast<void*>(&Mock_RaycastHit2D_GetCollider) : nullptr;
+        rt.mRaycastHit2DGetCol->words[0] = fn2d;
+        if (!rt.profile.isPre2021MethodInfo) rt.mRaycastHit2DGetCol->words[1] = fn2d;
+    }
+}
 
 IL2CPP_EXPORT void mock_set_nullable_mono_layout(bool monoLayout) {
     EnsureInitialized();

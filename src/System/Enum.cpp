@@ -11,11 +11,56 @@ namespace Sx::System {
 
 namespace {
 
+[[nodiscard]] bool IsSafeEnumField(const Exports& ex, FieldInfo* field) noexcept {
+    if (!field) return false;
+    if (ex.il2cpp_field_get_flags) {
+        const uint32_t flags = static_cast<uint32_t>(ex.il2cpp_field_get_flags(field));
+        if ((flags & FieldAttr::Static) == 0) return false;
+    }
+    if (ex.il2cpp_field_get_type && ex.il2cpp_type_get_type) {
+        if (const Il2CppType* ft = ex.il2cpp_field_get_type(field)) {
+            const TypeEnum k = static_cast<TypeEnum>(ex.il2cpp_type_get_type(ft) & 0xFF);
+            switch (k) {
+                case TypeEnum::I1:
+                case TypeEnum::U1:
+                case TypeEnum::Boolean:
+                case TypeEnum::I2:
+                case TypeEnum::U2:
+                case TypeEnum::Char:
+                case TypeEnum::I4:
+                case TypeEnum::U4:
+                case TypeEnum::I8:
+                case TypeEnum::U8:
+                case TypeEnum::Enum:
+                    return true;
+                case TypeEnum::ValueType: {
+                    if (ex.il2cpp_class_from_type) {
+                        if (Il2CppClass* cls = ex.il2cpp_class_from_type(ft)) {
+                            if (ex.il2cpp_class_is_enum && ex.il2cpp_class_is_enum(cls)) {
+                                if (ex.il2cpp_class_value_size) {
+                                    uint32_t align = 0u;
+                                    const int32_t sz = ex.il2cpp_class_value_size(cls, &align);
+                                    return sz > 0 && sz <= 8;
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
+                default:
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] int64_t ReadEnumFieldValue(FieldInfo* field, TypeEnum baseKind) noexcept {
     const Exports& ex = GetExports();
-    if (!field || !ex.il2cpp_field_static_get_value) return 0;
+    if (!field || !ex.il2cpp_field_static_get_value || !IsSafeEnumField(ex, field)) return 0;
 
-    uint8_t buf[8] = {};
+    uint8_t buf[16] = {};
     ex.il2cpp_field_static_get_value(field, buf);
 
     switch (baseKind) {
@@ -84,10 +129,11 @@ std::vector<std::pair<std::string, int64_t>> Enum::Values(Sx::Class enumClass) {
     }
 
     const TypeEnum baseKind = ResolveEnumBaseKind(enumClass);
-    const std::vector<Sx::Field> fields = enumClass.Fields();
-    result.reserve(fields.size());
+    const auto rawFields = enumClass.FieldsSpan();
+    result.reserve(rawFields.size());
 
-    for (const Sx::Field& field : fields) {
+    for (FieldInfo* rawField : rawFields) {
+        const Sx::Field field(rawField);
         if (!field.Valid() || !field.IsStatic() || !field.IsLiteral()) {
             continue;
         }
@@ -95,7 +141,7 @@ std::vector<std::pair<std::string, int64_t>> Enum::Values(Sx::Class enumClass) {
         if (name.empty() || name == "value__") {
             continue;
         }
-        result.emplace_back(std::string(name), ReadEnumFieldValue(field.Raw(), baseKind));
+        result.emplace_back(std::string(name), ReadEnumFieldValue(rawField, baseKind));
     }
 
     return result;
@@ -107,8 +153,8 @@ std::string Enum::NameOf(Sx::Class enumClass, int64_t value) {
     }
 
     const TypeEnum baseKind = ResolveEnumBaseKind(enumClass);
-    const std::vector<Sx::Field> fields = enumClass.Fields();
-    for (const Sx::Field& field : fields) {
+    for (FieldInfo* rawField : enumClass.FieldsSpan()) {
+        const Sx::Field field(rawField);
         if (!field.Valid() || !field.IsStatic() || !field.IsLiteral()) {
             continue;
         }
@@ -116,7 +162,7 @@ std::string Enum::NameOf(Sx::Class enumClass, int64_t value) {
         if (name.empty() || name == "value__") {
             continue;
         }
-        if (ReadEnumFieldValue(field.Raw(), baseKind) == value) {
+        if (ReadEnumFieldValue(rawField, baseKind) == value) {
             return std::string(name);
         }
     }
@@ -129,14 +175,14 @@ bool Enum::Parse(Sx::Class enumClass, std::string_view name, int64_t& outValue) 
     }
 
     const TypeEnum baseKind = ResolveEnumBaseKind(enumClass);
-    const std::vector<Sx::Field> fields = enumClass.Fields();
-    for (const Sx::Field& field : fields) {
+    for (FieldInfo* rawField : enumClass.FieldsSpan()) {
+        const Sx::Field field(rawField);
         if (!field.Valid() || !field.IsStatic() || !field.IsLiteral()) {
             continue;
         }
         const std::string_view fieldName = field.Name();
         if (fieldName == name) {
-            outValue = ReadEnumFieldValue(field.Raw(), baseKind);
+            outValue = ReadEnumFieldValue(rawField, baseKind);
             return true;
         }
     }

@@ -1,6 +1,7 @@
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
 #include "../../include/SxIL2CPP/Core/Log.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -11,7 +12,8 @@ namespace Sx {
 
 namespace {
 
-Exports g_exports{};
+Exports               g_exports{};
+std::atomic<uint32_t> g_exportEpoch{1u};
 
 enum ExportSlot : size_t {
 #define SX_EXPORT_ENUM(ret, name, params) kSlot_##name,
@@ -169,14 +171,18 @@ struct SinglePassRecoveryCtx {
     }
 
     void LockAffix(std::string_view prefix, std::string_view suffix) noexcept {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
+#endif
             learnedPrefix.assign(prefix);
             learnedSuffix.assign(suffix);
             affixLocked = true;
             ReplayBufferedWithLearnedAffix();
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         } catch (...) {
             affixLocked = false;
         }
+#endif
     }
 
     void RecordAnchorVote(std::string_view prefix, std::string_view suffix, bool isUnique) noexcept {
@@ -193,15 +199,19 @@ struct SinglePassRecoveryCtx {
         if (votes.size() >= kMaxVotes) {
             return;
         }
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
+#endif
             AffixVote v{};
             v.prefix          = std::string(prefix);
             v.suffix          = std::string(suffix);
             v.votes           = 1u;
             v.hasUniqueAnchor = isUnique;
             votes.push_back(std::move(v));
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         } catch (...) {
         }
+#endif
     }
 
     void BufferCandidate(std::string_view symName, void* addr) noexcept {
@@ -209,12 +219,16 @@ struct SinglePassRecoveryCtx {
             nameArena.size() + symName.size() > kMaxBufferedArenaLen) {
             return;
         }
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
+#endif
             const size_t off = nameArena.size();
             nameArena.append(symName.data(), symName.size());
             buffered.push_back(BufferedCandidate{off, symName.size(), addr});
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         } catch (...) {
         }
+#endif
     }
 };
 
@@ -340,15 +354,20 @@ void FinalizeAffixRecovery(SinglePassRecoveryCtx& ctx) noexcept {
 
 void CommitResolvedTable(void* const (&resolved)[kExportCount]) noexcept {
 #define SX_ASSIGN_EXPORT(ret, name, params) \
-    g_exports.name = reinterpret_cast<ret(*) params>(resolved[kSlot_##name]);
+    g_exports.name = reinterpret_cast<ret(*) params>(SX_SIGN_PAC_FN(resolved[kSlot_##name]));
     SX_IL2CPP_EXPORTS(SX_ASSIGN_EXPORT, SX_ASSIGN_EXPORT)
 #undef SX_ASSIGN_EXPORT
+    g_exportEpoch.fetch_add(1u, std::memory_order_release);
 }
 
 } // namespace
 
 const Exports& GetExports() noexcept {
     return g_exports;
+}
+
+uint32_t GetExportEpoch() noexcept {
+    return g_exportEpoch.load(std::memory_order_acquire);
 }
 
 bool ResolveExports(const Platform::ModuleHandle& mod,
@@ -429,7 +448,8 @@ bool ResolveExports(const Platform::ModuleHandle& mod,
 }
 
 void ResetExports() noexcept {
-    std::memset(&g_exports, 0, sizeof(g_exports));
+    g_exports = Exports{};
+    g_exportEpoch.fetch_add(1u, std::memory_order_release);
 }
 
 } // namespace Sx

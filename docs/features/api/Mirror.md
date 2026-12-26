@@ -16,6 +16,7 @@ struct Enemy : Sx::Mirror<Enemy, Sx::Unity::Component> {
     SX_MIRROR_FIELD(float, Health, Sx::FieldQuery{}.Type("Single").Nth(0))
     SX_MIRROR_STATIC_FIELD(int32_t, AliveCount, "AliveCount")
     SX_MIRROR_METHOD(void, TakeDamage, (float amount), "TakeDamage")
+    SX_MIRROR_METHOD(bool, TryGetTarget, (Sx::Object& outTarget), "TryGetTarget") // C# `out` / `ref` ByRef
     SX_MIRROR_PROPERTY(float, MoveSpeed, "MoveSpeed")
 };
 ```
@@ -58,7 +59,7 @@ if (g_health && g_heal) {
 | `Sx::Mirror<Derived, Base>` | Base class providing `IsInstance()`, `Is<T>()`, `As<T>()`, `Cast(obj)`, `CastUnchecked<T>()`, `New(callCtor)`, `AsObject()`, `AsBase()` |
 | `SX_MIRROR_CLASS(img, nameOrQuery)` / `SX_MIRROR_CLASS_RESOLVER(fn)` | Binds the C# class and generates `ClassBinding()` and `StaticClass()` |
 | `SX_MIRROR_FIELD(T, Name, nameOrQuery)` / `SX_MIRROR_STATIC_FIELD(...)` | Generates `Name()`, `Set_Name(val)`, and `Field_Name()` (`MirrorField` / `MirrorStaticField`) |
-| `SX_MIRROR_METHOD(Ret, Name, (Args...), nameOrQuery)` / `SX_MIRROR_STATIC_METHOD(...)` | Generates direct `Name(...)`, safe `Try_Name(...)`, and `Method_Name()`; supports C++ overloads |
+| `SX_MIRROR_METHOD(Ret, Name, (Args...), nameOrQuery)` / `SX_MIRROR_STATIC_METHOD(...)` | Generates direct `Name(...)`, safe `Try_Name(...)`, and `Method_Name()`; supports C++ overloads and C# `ref`/`out` `ByRef` args (`T&`, `Sx::String&`, `Sx::Object&`) |
 | `SX_MIRROR_PROPERTY(T, Name, propName)` / `SX_MIRROR_STATIC_PROPERTY(...)` | Generates `Name()`, `Set_Name(val)`, and `Prop_Name()` (`MirrorProperty`) |
 | `MirrorClass` / `MirrorField` / `MirrorStaticField` / `MirrorMethod` / `MirrorProperty` | Macro-free atomic cached descriptors (`Get`, `Set`, `Call`, `CallDirect`, `TryInvoke`, `Valid`, `Reset`) |
 

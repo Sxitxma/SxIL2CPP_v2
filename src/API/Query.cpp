@@ -98,6 +98,25 @@ constexpr int kMaxRefDepth = 8;
            spec == "OBF_CLASS";
 }
 
+[[nodiscard]] bool MatchesQualifiedView(std::string_view ns,
+                                        std::string_view name,
+                                        std::string_view spec) noexcept {
+    if (name == spec) return true;
+    if (ns.empty()) return false;
+    if (spec.size() != ns.size() + 1u + name.size()) return false;
+    return spec[ns.size()] == '.' &&
+           spec.substr(0, ns.size()) == ns &&
+           spec.substr(ns.size() + 1u) == name;
+}
+
+[[nodiscard]] bool SpecCouldMatchPatternOnly(std::string_view spec) noexcept {
+    return spec.find("nullptr") != std::string_view::npos ||
+           spec.find("ENUM") != std::string_view::npos ||
+           spec.find('<') != std::string_view::npos ||
+           spec.find('[') != std::string_view::npos ||
+           spec.find('&') != std::string_view::npos;
+}
+
 [[nodiscard]] bool MatchesTypeSpec(Type type, std::string_view spec) {
     if (spec == "*") return true;
     if (!type.Valid()) return false;
@@ -109,14 +128,36 @@ constexpr int kMaxRefDepth = 8;
         return cls.Valid() && NameClassifier::SemanticObfTag(cls) == spec;
     }
 
+    // Zero-allocation fast path for >90% of types (non-ByRef, non-nested, non-generic, non-array, non-ptr)
+    if (!type.IsByRef() &&
+        kind != TypeEnum::Var && kind != TypeEnum::MVar &&
+        kind != TypeEnum::SzArray && kind != TypeEnum::Array &&
+        kind != TypeEnum::Ptr && kind != TypeEnum::GenericInst) {
+        const Class cls = type.GetClass();
+        if (cls.Valid() && !cls.DeclaringType().Valid()) {
+            const std::string_view nm = cls.Name();
+            const std::string_view ns = cls.Namespace();
+            if (MatchesQualifiedView(ns, nm, spec)) {
+                return true;
+            }
+            if (cls.IsEnum()) {
+                return spec == "ENUM";
+            }
+            if (nm.empty() || IsObfuscated(nm)) {
+                return spec == "nullptr";
+            }
+            return false;
+        }
+    }
+
     if (type.FullName() == spec) return true;
     if (type.Name() == spec) return true;
-    if (type.PatternFullName() == spec) return true;
+    if (SpecCouldMatchPatternOnly(spec) && type.PatternFullName() == spec) return true;
 
     if (kind != TypeEnum::Var && kind != TypeEnum::MVar) {
         const Class cls = type.GetClass();
         if (cls.Valid()) {
-            if (cls.FullName() == spec || cls.Name() == spec) return true;
+            if (cls.Name() == spec || cls.FullName() == spec) return true;
         }
     }
     return false;
@@ -320,11 +361,55 @@ void CollectReferencedClasses(Type type, std::vector<Il2CppClass*>& outClasses, 
     return TypeEnum::I4;
 }
 
+[[nodiscard]] bool IsSafeQueryEnumField(const Exports& ex, FieldInfo* field) noexcept {
+    if (!field) return false;
+    if (ex.il2cpp_field_get_flags) {
+        const uint32_t flags = static_cast<uint32_t>(ex.il2cpp_field_get_flags(field));
+        if ((flags & FieldAttr::Static) == 0u) return false;
+    }
+    if (ex.il2cpp_field_get_type && ex.il2cpp_type_get_type) {
+        if (const Il2CppType* ft = ex.il2cpp_field_get_type(field)) {
+            const TypeEnum k = static_cast<TypeEnum>(ex.il2cpp_type_get_type(ft) & 0xFF);
+            switch (k) {
+                case TypeEnum::I1:
+                case TypeEnum::U1:
+                case TypeEnum::Boolean:
+                case TypeEnum::I2:
+                case TypeEnum::U2:
+                case TypeEnum::Char:
+                case TypeEnum::I4:
+                case TypeEnum::U4:
+                case TypeEnum::I8:
+                case TypeEnum::U8:
+                case TypeEnum::Enum:
+                    return true;
+                case TypeEnum::ValueType:
+                    if (ex.il2cpp_class_from_type) {
+                        if (Il2CppClass* cls = ex.il2cpp_class_from_type(ft)) {
+                            if (ex.il2cpp_class_is_enum && ex.il2cpp_class_is_enum(cls)) {
+                                if (ex.il2cpp_class_value_size) {
+                                    uint32_t align = 0u;
+                                    const int32_t sz = ex.il2cpp_class_value_size(cls, &align);
+                                    return sz > 0 && sz <= 8;
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                default:
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] int64_t ReadEnumFieldValue(FieldInfo* field, TypeEnum baseKind) noexcept {
     const Exports& ex = GetExports();
-    if (!field || !ex.il2cpp_field_static_get_value) return 0;
+    if (!field || !ex.il2cpp_field_static_get_value || !IsSafeQueryEnumField(ex, field)) return 0;
 
-    uint8_t buf[8]{};
+    uint8_t buf[16]{};
     ex.il2cpp_field_static_get_value(field, buf);
 
     switch (baseKind) {
@@ -383,12 +468,18 @@ void CollectReferencedClasses(Type type, std::vector<Il2CppClass*>& outClasses, 
     const size_t n = rawFields.size();
     if (n < k) return false;
 
+    std::vector<Type> fieldTypes;
+    fieldTypes.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        fieldTypes.push_back(Field(rawFields[i]).GetType());
+    }
+
     std::vector<uint8_t> prev(n, 0u);
     std::vector<uint8_t> curr(n, 0u);
 
     bool anyPrev = false;
     for (size_t i = 0; i < n; ++i) {
-        if (MatchesTypeSpec(Field(rawFields[i]).GetType(), orderedTypes[0])) {
+        if (MatchesTypeSpec(fieldTypes[i], orderedTypes[0])) {
             prev[i] = 1u;
             anyPrev = true;
         }
@@ -403,7 +494,7 @@ void CollectReferencedClasses(Type type, std::vector<Il2CppClass*>& outClasses, 
 
         for (size_t i = 0; i < n; ++i) {
             if (lastReachable != kNoIdx && (i - lastReachable - 1u) <= maxGap) {
-                if (MatchesTypeSpec(Field(rawFields[i]).GetType(), orderedTypes[step])) {
+                if (MatchesTypeSpec(fieldTypes[i], orderedTypes[step])) {
                     curr[i] = 1u;
                     anyCurr = true;
                 }
@@ -1334,7 +1425,10 @@ float ClassQuery::Score(Class cls) const {
     if (!Matches(cls)) {
         return 0.0f;
     }
+    return ScoreAssumingMatched(cls);
+}
 
+float ClassQuery::ScoreAssumingMatched(Class cls) const {
     float totalWeight  = 0.0f;
     float earnedWeight = 0.0f;
 
@@ -1408,25 +1502,33 @@ std::vector<Il2CppClass*> ClassQuery::CollectCandidates(Image image, bool forceA
         }
     };
 
-    // Fast O(degree) candidate narrowing using MetadataIndex whenever sharp anchors exist
+    auto isAuthoritativeIndexAnchor = [](Il2CppClass* raw) noexcept {
+        if (!raw) return false;
+        const Class c(raw);
+        return !c.IsGeneric() && !c.IsInflated() && MetadataIndex::IsIndexed(c);
+    };
+
+    // Fast O(degree) candidate narrowing using MetadataIndex whenever sharp anchors exist.
+    // Never inject baseRaw / ifaceRaw itself into candidates (a class does not inherit/implement itself).
     if (!inheritsClasses_.empty() && inheritsClasses_[0] != nullptr) {
         Il2CppClass* baseRaw = inheritsClasses_[0];
-        filterAndAppend(MetadataIndex::DerivedClasses(Class(baseRaw), true), baseRaw);
-        if (!candidates.empty()) return candidates;
+        filterAndAppend(MetadataIndex::DerivedClasses(Class(baseRaw), true));
+        if (!candidates.empty() || isAuthoritativeIndexAnchor(baseRaw)) return candidates;
     }
     if (!implementsClasses_.empty() && implementsClasses_[0] != nullptr) {
         Il2CppClass* ifaceRaw = implementsClasses_[0];
-        filterAndAppend(MetadataIndex::Implementers(Class(ifaceRaw)), ifaceRaw);
-        if (!candidates.empty()) return candidates;
+        filterAndAppend(MetadataIndex::Implementers(Class(ifaceRaw)));
+        if (!candidates.empty() || isAuthoritativeIndexAnchor(ifaceRaw)) return candidates;
     }
     if (!referencesClasses_.empty() && referencesClasses_[0] != nullptr) {
         Il2CppClass* targetRaw = referencesClasses_[0];
         filterAndAppend(MetadataIndex::ClassesWithFieldOfType(Class(targetRaw)));
-        if (!candidates.empty()) return candidates;
+        if (!candidates.empty() || isAuthoritativeIndexAnchor(targetRaw)) return candidates;
     }
     if (declaringClass_.has_value() && *declaringClass_ != nullptr) {
-        filterAndAppend(MetadataIndex::NestedClassesOf(Class(*declaringClass_)));
-        if (!candidates.empty()) return candidates;
+        Il2CppClass* declRaw = *declaringClass_;
+        filterAndAppend(MetadataIndex::NestedClassesOf(Class(declRaw)));
+        if (!candidates.empty() || isAuthoritativeIndexAnchor(declRaw)) return candidates;
     }
 
     if (searchAll) {
@@ -1494,7 +1596,7 @@ std::vector<ScoredClassMatch> ClassQuery::FindTopK(Image image, size_t k) const 
     for (Il2CppClass* raw : candidates) {
         const Class cls(raw);
         if (!cls.Valid() || !Matches(cls)) continue;
-        const float s = Score(cls);
+        const float s = ScoreAssumingMatched(cls);
         scored.push_back(ScoredClassMatch{cls, s, 0.0f});
     }
 

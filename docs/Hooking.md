@@ -106,7 +106,7 @@ void HookTimeScale() {
 | --- | --- |
 | `HookHub::Attach<Sig>(target, priority, cb, userData, opts)` | Adds a subscriber (lower `priority` runs first); returns move-only `ChainHandle` |
 | `HookHub::AttachOneShot<Sig>(target, priority, cb, userData, opts)` | Fires once and auto-detaches cleanly |
-| `HookContext::Original(args...)` / `SkipOriginal([val])` / `SetReturnValue(val)` | Calls original (Titanox-safe), skips default original call, or overrides return value |
+| `HookContext::Original(args...)` / `SkipOriginal([val])` / `SetReturnValue(val)` | Calls original (Titanox-safe), skips default original call, or overrides return value (with or without skipping original) |
 | `HookContext::StopPropagation()` / `UserDataAs<T>()` / `Target()` | Stops lower-priority callbacks and reads per-subscriber context |
 | `HookHub::ActiveTargetCount()` / `SlotsSaved()` / `Shutdown()` | Slot-sharing stats and full teardown (auto-called on `Sx::Shutdown()`) |
 
@@ -142,7 +142,7 @@ void AttachSpreadChain(void* targetFn) {
 | API | What it does |
 | --- | --- |
 | `Install(method, detour)` | Swaps `MethodInfo::methodPointer` (and Unity 2021.2+ `virtualMethodPointer`) |
-| `Install(klass, method, detour, propagateSubclasses = true)` | Also patches matching class vtable slots and all initialized derived classes |
+| `Install(klass, method, detour, propagateSubclasses = true)` | Also patches matching class vtable slots and inherited (non-overridden) slots on initialized derived classes |
 | `Install(instance, virtualMethod, detour, propagateSubclasses = true)` | Resolves the concrete override on `instance` and installs |
 | `Restore()` / `Original<FnPtr>()` / `IsInstalled()` | Restores every patched slot atomically (also runs in destructor) |
 

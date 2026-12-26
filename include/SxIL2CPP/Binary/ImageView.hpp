@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,7 +41,9 @@ struct SegmentView {
     bool        executable = false;
 
     [[nodiscard]] constexpr uintptr_t End() const noexcept {
-        return base + size;
+        return (size <= (std::numeric_limits<uintptr_t>::max)() - base)
+                   ? (base + size)
+                   : (std::numeric_limits<uintptr_t>::max)();
     }
 
     [[nodiscard]] constexpr bool Empty() const noexcept {

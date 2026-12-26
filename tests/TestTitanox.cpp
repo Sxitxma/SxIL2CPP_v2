@@ -19,9 +19,15 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <stdlib.h>
+#include <string.h>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+#if !defined(_WIN32) || defined(__MINGW32__)
+#include <pthread.h>
+#endif
 
 // ===========================================================================
 // Deterministic Mock Darwin / Mach / ARM64 Kernel Layer
@@ -265,6 +271,7 @@ static inline void os_unfair_lock_unlock(os_unfair_lock *l) {
     l->flag.clear(std::memory_order_release);
 }
 
+#if defined(_WIN32) && !defined(__MINGW32__)
 typedef struct {
     std::mutex *mu;
 } pthread_mutex_t;
@@ -272,14 +279,6 @@ typedef struct {
 typedef struct {
     std::condition_variable *cv;
 } pthread_cond_t;
-
-struct mock_pthread_s {
-    std::thread *th;
-    uint64_t     tid;
-};
-typedef struct mock_pthread_s *pthread_t;
-
-typedef uint32_t pthread_key_t;
 
 static inline int pthread_mutex_init(pthread_mutex_t *m, const void *) {
     m->mu = new std::mutex();
@@ -317,6 +316,34 @@ static inline int pthread_cond_signal(pthread_cond_t *c) {
     c->cv->notify_one();
     return 0;
 }
+#endif
+
+struct mock_pthread_s {
+    std::thread *th;
+    uint64_t     tid;
+};
+typedef uintptr_t titanox_mock_pthread_t;
+typedef uint32_t  titanox_mock_pthread_key_t;
+
+#undef pthread_t
+#undef pthread_key_t
+#undef pthread_create
+#undef pthread_join
+#undef pthread_threadid_np
+#undef pthread_key_create
+#undef pthread_setspecific
+#undef sysctlbyname
+#undef sysconf
+
+#define pthread_t           titanox_mock_pthread_t
+#define pthread_key_t       titanox_mock_pthread_key_t
+#define pthread_create      titanox_mock_pthread_create
+#define pthread_join        titanox_mock_pthread_join
+#define pthread_threadid_np titanox_mock_pthread_threadid_np
+#define pthread_key_create  titanox_mock_pthread_key_create
+#define pthread_setspecific titanox_mock_pthread_setspecific
+#define sysctlbyname        titanox_mock_sysctlbyname
+#define sysconf             titanox_mock_sysconf
 
 // Forward declarations of mock Mach/POSIX kernel routines used by hook.c
 static mach_port_t   mach_task_self(void);
@@ -915,6 +942,7 @@ static kern_return_t mach_msg_server(
     titanox_mig_server_fn, mach_msg_size_t, mach_port_t rcv_name, mach_msg_option_t options) {
     std::unique_lock<std::mutex> lk(MockKernel::g_k.mu);
     MockKernel::g_k.last_server_options = options;
+    MockKernel::g_k.cv.notify_all();
     auto it = MockKernel::g_k.ports.find(rcv_name);
     if (it == MockKernel::g_k.ports.end()) return MACH_RCV_INVALID_NAME;
     MockKernel::g_k.cv.wait(lk, [&]() {
@@ -1097,17 +1125,18 @@ static int pthread_create(pthread_t *thread, const void *, void *(*start)(void *
         MockKernel::g_current_mock_tid = tid;
         (void)start(arg);
     });
-    *thread = p;
+    *thread = reinterpret_cast<uintptr_t>(p);
     return 0;
 }
 
 static int pthread_join(pthread_t thread, void **) {
-    if (thread) {
-        if (thread->th) {
-            if (thread->th->joinable()) thread->th->join();
-            delete thread->th;
+    if (thread != 0u) {
+        auto *p = reinterpret_cast<mock_pthread_s *>(thread);
+        if (p->th) {
+            if (p->th->joinable()) p->th->join();
+            delete p->th;
         }
-        delete thread;
+        delete p;
     }
     return 0;
 }
@@ -1117,8 +1146,9 @@ static int pthread_threadid_np(pthread_t thread, uint64_t *tid) {
         MockKernel::g_k.fail_pthread_threadid_once = false;
         return -1;
     }
-    if (thread) {
-        *tid = thread->tid;
+    if (thread != 0u) {
+        const auto *p = reinterpret_cast<const mock_pthread_s *>(thread);
+        *tid = p->tid;
         return 0;
     }
     *tid = MockKernel::g_current_mock_tid;
@@ -1306,7 +1336,13 @@ void TestHwLifecycleAndLimits() {
     }
     CHECK(titanox_active_hooks() == 6);
     CHECK(titanox_active_hw_hooks() == 6);
-    CHECK(MockKernel::g_k.last_server_options == MACH_RCV_LARGE);
+    {
+        std::unique_lock<std::mutex> lk(MockKernel::g_k.mu);
+        MockKernel::g_k.cv.wait_for(lk, std::chrono::milliseconds(1000), [&]() {
+            return MockKernel::g_k.last_server_options != 0;
+        });
+        CHECK(MockKernel::g_k.last_server_options == MACH_RCV_LARGE);
+    }
 
     // Duplicate target -> TITANOX_ERR_ALREADY_HOOKED (even when HW slots are full!)
     CHECK(!titanox_hook((void *)p0, (void *)(detour_base + 0x1000u), TITANOX_ENGINE_HW));

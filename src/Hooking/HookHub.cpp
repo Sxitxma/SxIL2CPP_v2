@@ -337,13 +337,7 @@ void RemoveSubscribersLocked(HubRegistry&                                       
         }
 
         if (!rec->tearingDown) {
-            rec->tearingDown = true;
-            // Remove from byTarget immediately so a new Attach on the same target
-            // won't race onto this dying record (Hook::Remove will synchronize).
-            auto itTarget = reg.byTarget.find(rec->key);
-            if (itTarget != reg.byTarget.end() && itTarget->second.get() == rec.get()) {
-                reg.byTarget.erase(itTarget);
-            }
+            rec->tearingDown    = true;
             outNeedsTeardownNow = true;
         }
         return;
@@ -403,13 +397,33 @@ HubAttachResult AttachToHub(const HubAttachParams& params) {
             reg.shutdownReg = true;
         }
 
-        // Wait if another thread is mid-install on this exact target key.
+        // Wait if another thread is mid-install or mid-teardown on this exact target key.
         for (;;) {
             auto itWait = reg.byTarget.find(tKey);
-            if (itWait != reg.byTarget.end() && itWait->second->installing) {
-                auto waitingRec = itWait->second;
-                reg.stateCv.wait(lock, [&]() { return !waitingRec->installing; });
-                continue;
+            if (itWait != reg.byTarget.end()) {
+                const auto& waitingRec = itWait->second;
+                if (waitingRec->installing) {
+                    auto hold = waitingRec;
+                    reg.stateCv.wait(lock, [&]() { return !hold->installing; });
+                    continue;
+                }
+                if (waitingRec->tearingDown) {
+                    const bool selfInSlot =
+                        waitingRec->slot != nullptr &&
+                        waitingRec->slot->quiescenceSlot != nullptr &&
+                        waitingRec->slot->quiescenceSlot->SelfActiveCount() > 0;
+                    if (!selfInSlot) {
+                        auto hold = waitingRec;
+                        reg.stateCv.wait(lock, [&]() {
+                            auto curIt = reg.byTarget.find(tKey);
+                            return curIt == reg.byTarget.end() || curIt->second.get() != hold.get();
+                        });
+                        continue;
+                    }
+                    // Self-reentrant attach while another thread initiated teardown:
+                    // unlink the dying record from byTarget to avoid self-deadlock.
+                    reg.byTarget.erase(itWait);
+                }
             }
             break;
         }
@@ -653,7 +667,7 @@ void DetachFromHub(uint64_t subscriptionId) noexcept {
     bool needsTeardownNow = false;
     bool deferred         = false;
 
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         {
             std::lock_guard<std::mutex> lock(reg.mutex);
@@ -681,7 +695,7 @@ void DetachFromHub(uint64_t subscriptionId) noexcept {
             ReclaimSnapshotsUnlocked(rec, toReclaim);
         }
         (void)deferred;
-    } catch (...) {
+    } SX_CATCH_ALL {
         // Never throw from noexcept RAII destructor.
     }
 }
@@ -704,7 +718,7 @@ void CleanupFiredOneShots(uint64_t targetRecordId) noexcept {
     bool needsTeardownNow = false;
     bool deferred         = false;
 
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         {
             std::lock_guard<std::mutex> lock(reg.mutex);
@@ -735,7 +749,7 @@ void CleanupFiredOneShots(uint64_t targetRecordId) noexcept {
             ReclaimSnapshotsUnlocked(rec, toReclaim);
         }
         (void)deferred;
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
 }
 
@@ -747,7 +761,7 @@ void TryFinalizeDeferredSlot(uint64_t targetRecordId) noexcept {
     std::shared_ptr<TargetRecord> rec;
     bool shouldTeardown = false;
 
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         {
             std::lock_guard<std::mutex> lock(reg.mutex);
@@ -761,11 +775,7 @@ void TryFinalizeDeferredSlot(uint64_t targetRecordId) noexcept {
                 if (!rec->slot || !rec->slot->quiescenceSlot ||
                     rec->slot->quiescenceSlot->SelfActiveCount() == 0) {
                     rec->tearingDown = true;
-                    auto itTarget = reg.byTarget.find(rec->key);
-                    if (itTarget != reg.byTarget.end() && itTarget->second.get() == rec.get()) {
-                        reg.byTarget.erase(itTarget);
-                    }
-                    shouldTeardown = true;
+                    shouldTeardown   = true;
                 }
             }
         }
@@ -773,14 +783,14 @@ void TryFinalizeDeferredSlot(uint64_t targetRecordId) noexcept {
         if (shouldTeardown) {
             TeardownTargetRecordUnlocked(rec);
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
 }
 
 } // namespace Detail
 
 size_t HookHub::ActiveTargetCount() noexcept {
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         size_t count = 0u;
@@ -790,13 +800,13 @@ size_t HookHub::ActiveTargetCount() noexcept {
             }
         }
         return count;
-    } catch (...) {
+    } SX_CATCH_ALL {
         return 0u;
     }
 }
 
 size_t HookHub::ActiveSubscriberCount() noexcept {
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         size_t total = 0u;
@@ -806,13 +816,13 @@ size_t HookHub::ActiveSubscriberCount() noexcept {
             }
         }
         return total;
-    } catch (...) {
+    } SX_CATCH_ALL {
         return 0u;
     }
 }
 
 size_t HookHub::SlotsSaved() noexcept {
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         size_t saved = 0u;
@@ -822,7 +832,7 @@ size_t HookHub::SlotsSaved() noexcept {
             }
         }
         return saved;
-    } catch (...) {
+    } SX_CATCH_ALL {
         return 0u;
     }
 }
@@ -831,13 +841,13 @@ bool HookHub::IsTargetHooked(void* target) noexcept {
     if (target == nullptr) {
         return false;
     }
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         const TargetKey key{Detail::HubBacking::Native, SX_STRIP_PAC(target)};
         auto it = reg.byTarget.find(key);
         return it != reg.byTarget.end() && !it->second->tearingDown && !it->second->subscribers.empty();
-    } catch (...) {
+    } SX_CATCH_ALL {
         return false;
     }
 }
@@ -846,7 +856,7 @@ size_t HookHub::SubscriberCount(void* target) noexcept {
     if (target == nullptr) {
         return 0u;
     }
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         const TargetKey key{Detail::HubBacking::Native, SX_STRIP_PAC(target)};
@@ -855,7 +865,7 @@ size_t HookHub::SubscriberCount(void* target) noexcept {
             return 0u;
         }
         return it->second->subscribers.size();
-    } catch (...) {
+    } SX_CATCH_ALL {
         return 0u;
     }
 }
@@ -864,7 +874,7 @@ void HookHub::Shutdown() noexcept {
     std::vector<std::shared_ptr<TargetRecord>> records;
     std::vector<DetachNotification> notes;
 
-    try {
+    SX_TRY {
         auto& reg = GetRegistry();
         {
             std::lock_guard<std::mutex> lock(reg.mutex);
@@ -895,6 +905,7 @@ void HookHub::Shutdown() noexcept {
             }
             reg.byTarget.clear();
             reg.subToTarget.clear();
+            reg.stateCv.notify_all();
         }
 
         FireDetachNotifications(notes);
@@ -902,7 +913,7 @@ void HookHub::Shutdown() noexcept {
         for (const auto& rec : records) {
             TeardownTargetRecordUnlocked(rec);
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
 }
 

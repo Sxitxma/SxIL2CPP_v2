@@ -38,7 +38,7 @@ Because `MethodInfo` lives in writable runtime metadata memory (never `__TEXT`),
 
 > [!NOTE]
 > **Opt-In Toggle & 4-Platform Support**
-> - **Header:** `include/SxIL2CPP/Diagnostics/Tracer.hpp` (included by `include.h`)
+> - **Header:** `include/SxIL2CPP/Diagnostics/Tracer.hpp` (included by `diagnostics.h` and `include.h`)
 > - **CMake Target:** `SxIL2CPP_Tracer` (enabled when `-DSX_ENABLE_TRACER=ON`)
 > - **Toggle:** `SX_ENABLE_TRACER` — defaults to **`0`** (`OFF`). When disabled, every function compiles to a zero-overhead inline no-op stub returning `false` / `0` / `{}`.
 > - **Shutdown Safety:** Automatically registers `Tracer::StopAll()` in [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) and keeps retired slots alive in a tombstone table so calls racing with `UntraceMethod()` / `StopAll()` never UAF or drop their original invoker.

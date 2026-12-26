@@ -27,13 +27,13 @@ struct GlobalMetadataHeader {
 
 // -----------------------------------------------------------------------------
 // GlobalMetadataView: Non-signaling view over live or buffered IL2CPP
-// global-metadata.dat (magic 0xFAB11BAF, versions 24..31).
+// global-metadata.dat (magic 0xFAB11BAF, versions 24..38).
 // -----------------------------------------------------------------------------
 class GlobalMetadataView {
 public:
     static constexpr uint32_t kMagic      = 0xFAB11BAFu;
     static constexpr int32_t  kMinVersion = 24;
-    static constexpr int32_t  kMaxVersion = 31;
+    static constexpr int32_t  kMaxVersion = 38;
 
     GlobalMetadataView() = default;
 

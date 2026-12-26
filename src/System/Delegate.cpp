@@ -150,20 +150,32 @@ RetiredClosurePool& GetRetiredClosurePool() {
 void ClearRetiredClosurePool() {
     auto& pool = GetRetiredClosurePool();
     std::lock_guard<std::mutex> lock(pool.mutex);
+    for (auto& blk : pool.blocks) {
+        if (blk && blk->header.closure.activeCalls.load(std::memory_order_acquire) > 0u) {
+            // Detach rather than freeing under an in-flight callback thread on Shutdown().
+            (void)blk.release();
+        }
+    }
     pool.blocks.clear();
 }
 
 void RetireClosureBlock(Detail::ClosureMethodBlock* rawBlock) noexcept {
     if (!rawBlock) return;
-    try {
+    SX_TRY {
         auto& pool = GetRetiredClosurePool();
-        std::lock_guard<std::mutex> lock(pool.mutex);
-        if (!pool.shutdownRegistered) {
-            RegisterShutdownHook(&ClearRetiredClosurePool);
-            pool.shutdownRegistered = true;
+        bool needHook = false;
+        {
+            std::lock_guard<std::mutex> lock(pool.mutex);
+            if (!pool.shutdownRegistered) {
+                pool.shutdownRegistered = true;
+                needHook                = true;
+            }
+            pool.blocks.emplace_back(rawBlock);
         }
-        pool.blocks.emplace_back(rawBlock);
-    } catch (...) {
+        if (needHook) {
+            RegisterShutdownHook(&ClearRetiredClosurePool);
+        }
+    } SX_CATCH_ALL {
         // Never UAF on OOM: keep tombstoned block alive until process exit.
     }
 }
@@ -240,7 +252,8 @@ bool DetectHasVirtualMethodSlot(const Exports& ex,
 std::unique_ptr<Detail::ClosureMethodBlock> BuildFabricatedMethodBlock(
     const Exports& ex,
     const MethodInfo* templateMethod,
-    void* signedEntryPtr,
+    void* signedMethodPtr,
+    void* signedVirtualPtr,
     std::string_view name,
     bool patchNameSlot) {
     const size_t desiredSize = std::clamp(Layout().methodInfoSize,
@@ -277,23 +290,30 @@ std::unique_ptr<Detail::ClosureMethodBlock> BuildFabricatedMethodBlock(
     }
 
     // MethodInfo::methodPointer is at offset 0 across all IL2CPP versions.
-    std::memcpy(block->header.methodInfo, &signedEntryPtr, sizeof(void*));
+    std::memcpy(block->header.methodInfo, &signedMethodPtr, sizeof(void*));
     if (block->hasVirtualSlot) {
-        std::memcpy(block->header.methodInfo + sizeof(void*), &signedEntryPtr, sizeof(void*));
+        void* virtSlot = signedVirtualPtr ? signedVirtualPtr : signedMethodPtr;
+        std::memcpy(block->header.methodInfo + sizeof(void*), &virtSlot, sizeof(void*));
     }
 
     return block;
 }
 
 void PopulateDelegateObject(Il2CppObject* delObj,
-                            void* signedEntryPtr,
+                            void* signedMethodPtr,
+                            void* signedInvokeImpl,
                             Il2CppObject* target,
                             const Detail::ClosureMethodBlock* block) noexcept {
     const auto& dl = Layout().delegate;
-    WriteFieldAt<void*>(delObj, dl.methodPtr, signedEntryPtr);
-    WriteFieldAt<void*>(delObj, dl.invokeImpl, signedEntryPtr);
+    WriteFieldAt<void*>(delObj, dl.methodPtr, signedMethodPtr);
+    WriteFieldAt<void*>(delObj, dl.invokeImpl, signedInvokeImpl);
     WriteFieldAt<const void*>(delObj, dl.method, block->header.methodInfo);
     WriteRefFieldAt(delObj, dl.target, target);
+    if (dl.methodCode != RuntimeLayout::kInvalidOffset) {
+        void* mc = target ? static_cast<void*>(target)
+                          : (block->hasClosure ? static_cast<void*>(delObj) : nullptr);
+        WriteFieldAt<void*>(delObj, dl.methodCode, mc);
+    }
     if (dl.methodIsVirtual != RuntimeLayout::kInvalidOffset) {
         WriteFieldAt<uint8_t>(delObj, dl.methodIsVirtual, uint8_t{0});
     }
@@ -422,6 +442,22 @@ void ManagedCallback::Reset() noexcept {
         toRetire->header.closure.alive.store(false, std::memory_order_seq_cst);
         toRetire->retired.store(true, std::memory_order_release);
 
+        if (!toRetire->ownedName.empty() && toRetire->copiedBytes >= sizeof(void*) * 3u) {
+            static constexpr const char kRetiredName[] = "<retired_sx_callback>";
+            const void* oldNamePtr = static_cast<const void*>(toRetire->ownedName.c_str());
+            const void* newNamePtr = static_cast<const void*>(kRetiredName);
+            const size_t slotCount = toRetire->copiedBytes / sizeof(void*);
+            for (size_t i = 2u; i < slotCount; ++i) {
+                const void* slotVal = nullptr;
+                std::memcpy(&slotVal, toRetire->header.methodInfo + i * sizeof(void*), sizeof(void*));
+                if (slotVal == oldNamePtr) {
+                    std::memcpy(toRetire->header.methodInfo + i * sizeof(void*), &newNamePtr, sizeof(void*));
+                    break;
+                }
+            }
+            std::string{}.swap(toRetire->ownedName);
+        }
+
         if (!toRetire->hasClosure) {
             // For stateless raw native callbacks (which do not inspect ClosureState::alive),
             // redirect fabricated MethodInfo::methodPointer (and virtualMethodPointer) to
@@ -439,6 +475,9 @@ void ManagedCallback::Reset() noexcept {
             if (!toRetire || !toRetire->hasClosure) {
                 WriteFieldAt<void*>(del, dl.methodPtr, noop);
                 WriteFieldAt<void*>(del, dl.invokeImpl, noop);
+                if (dl.methodCode != RuntimeLayout::kInvalidOffset) {
+                    WriteFieldAt<void*>(del, dl.methodCode, nullptr);
+                }
             }
             WriteRefFieldAt(del, dl.target, nullptr);
         }
@@ -469,24 +508,29 @@ ManagedCallback ManagedCallback::Create(Sx::Class delegateClass,
         return cb;
     }
 
+    const Sx::GcRoot<Il2CppObject> targetRoot(target);
+    const Sx::Method invokeMethod = delegateClass.Method("Invoke", -1);
+
     Il2CppObject* delObj = ex.il2cpp_object_new(delegateClass.Raw());
     if (!delObj) {
         return cb;
     }
+    cb.delegateRoot_.Reset(delObj);
+    Il2CppObject* liveDel = cb.delegateRoot_.Valid() ? cb.delegateRoot_.Get() : delObj;
+    Il2CppObject* liveTarget = targetRoot.Valid() ? targetRoot.Get() : target;
 
     void* signedCb = SX_SIGN_PAC_FN(nativeCallback);
-    const Sx::Method invokeMethod = delegateClass.Method("Invoke", -1);
     auto block = BuildFabricatedMethodBlock(ex,
                                             invokeMethod.Valid() ? invokeMethod.Raw() : nullptr,
+                                            signedCb,
                                             signedCb,
                                             name,
                                             /*patchNameSlot=*/true);
     block->hasClosure = false;
 
-    PopulateDelegateObject(delObj, signedCb, target, block.get());
+    PopulateDelegateObject(liveDel, signedCb, signedCb, liveTarget, block.get());
 
     cb.block_ = block.release();
-    cb.delegateRoot_.Reset(delObj);
     return cb;
 }
 
@@ -508,23 +552,27 @@ ManagedCallback ManagedCallback::CreateFromMethod(Sx::Class delegateClass,
         return cb;
     }
 
+    const Sx::GcRoot<Il2CppObject> targetRoot(target);
     Il2CppObject* delObj = ex.il2cpp_object_new(delegateClass.Raw());
     if (!delObj) {
         return cb;
     }
+    cb.delegateRoot_.Reset(delObj);
+    Il2CppObject* liveDel = cb.delegateRoot_.Valid() ? cb.delegateRoot_.Get() : delObj;
+    Il2CppObject* liveTarget = targetRoot.Valid() ? targetRoot.Get() : target;
 
     void* signedPtr = SX_SIGN_PAC_FN(Detail::CallbackFnToVoid(rawPtr));
     auto block = BuildFabricatedMethodBlock(ex,
                                             method.Raw(),
                                             signedPtr,
+                                            signedPtr,
                                             method.Name(),
                                             /*patchNameSlot=*/false);
     block->hasClosure = false;
 
-    PopulateDelegateObject(delObj, signedPtr, target, block.get());
+    PopulateDelegateObject(liveDel, signedPtr, signedPtr, liveTarget, block.get());
 
     cb.block_ = block.release();
-    cb.delegateRoot_.Reset(delObj);
     return cb;
 }
 
@@ -535,7 +583,8 @@ ManagedCallback ManagedCallback::CreateFromMethod(Sx::Class delegateClass,
 }
 
 ManagedCallback ManagedCallback::CreateWithClosure(Sx::Class delegateClass,
-                                                   void* trampoline,
+                                                   void* methodPtrTrampoline,
+                                                   void* invokeImplTrampoline,
                                                    void* closureState,
                                                    void (*destroyFn)(void*) noexcept,
                                                    std::string_view name) {
@@ -543,7 +592,8 @@ ManagedCallback ManagedCallback::CreateWithClosure(Sx::Class delegateClass,
     ScopedClosureCleanup cleanup{closureState, destroyFn};
 
     ManagedCallback cb;
-    if (!Sx::IsInitialized() || !delegateClass.Valid() || !trampoline || !closureState) {
+    if (!Sx::IsInitialized() || !delegateClass.Valid() ||
+        !methodPtrTrampoline || !invokeImplTrampoline || !closureState) {
         return cb;
     }
 
@@ -552,16 +602,20 @@ ManagedCallback ManagedCallback::CreateWithClosure(Sx::Class delegateClass,
         return cb;
     }
 
+    const Sx::Method invokeMethod = delegateClass.Method("Invoke", -1);
     Il2CppObject* delObj = ex.il2cpp_object_new(delegateClass.Raw());
     if (!delObj) {
         return cb;
     }
+    cb.delegateRoot_.Reset(delObj);
+    Il2CppObject* liveDel = cb.delegateRoot_.Valid() ? cb.delegateRoot_.Get() : delObj;
 
-    void* signedTramp = SX_SIGN_PAC_FN(trampoline);
-    const Sx::Method invokeMethod = delegateClass.Method("Invoke", -1);
+    void* signedMethodTramp = SX_SIGN_PAC_FN(methodPtrTrampoline);
+    void* signedInvokeTramp = SX_SIGN_PAC_FN(invokeImplTrampoline);
     auto block = BuildFabricatedMethodBlock(ex,
                                             invokeMethod.Valid() ? invokeMethod.Raw() : nullptr,
-                                            signedTramp,
+                                            signedMethodTramp,
+                                            signedInvokeTramp,
                                             name,
                                             /*patchNameSlot=*/true);
     block->hasClosure = true;
@@ -574,10 +628,9 @@ ManagedCallback ManagedCallback::CreateWithClosure(Sx::Class delegateClass,
     block->header.closure.alive.store(true, std::memory_order_release);
     cleanup.Release();
 
-    PopulateDelegateObject(delObj, signedTramp, /*target=*/nullptr, block.get());
+    PopulateDelegateObject(liveDel, signedMethodTramp, signedInvokeTramp, /*target=*/nullptr, block.get());
 
     cb.block_ = block.release();
-    cb.delegateRoot_.Reset(delObj);
     return cb;
 }
 
@@ -673,7 +726,7 @@ void EventSubscription::Unsubscribe() noexcept {
     if (wasActive && Sx::IsInitialized()) {
         const Sx::Object delObj(callback.Raw());
         if (delObj.Valid()) {
-            try {
+            SX_TRY {
                 if (kind == Kind::ClrEvent) {
                     if (ev.Valid()) {
                         const Sx::Object instObj(targetRoot.Get());
@@ -693,7 +746,7 @@ void EventSubscription::Unsubscribe() noexcept {
                         }
                     }
                 }
-            } catch (...) {
+            } SX_CATCH_ALL {
                 // Never propagate exceptions out of RAII destructor / Unsubscribe.
             }
         }

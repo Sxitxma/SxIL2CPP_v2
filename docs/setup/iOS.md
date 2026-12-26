@@ -64,7 +64,7 @@ Section: Tweaks
 
 ## 3. Track A: Non-Jailbroken iOS (`SX_IOS_JAILBROKEN=0` — Titanox)
 
-Use this track for **stock (non-jailbroken) iPhones**. [`build/SxIL2CPP_v2.theos.mk`](../../build/SxIL2CPP_v2.theos.mk) automatically compiles audited static Titanox (`hook.c` + `mach_excServer.c`) when `SX_IOS_JAILBROKEN := 0`.
+Use this track for **stock (non-jailbroken) iPhones**. [`build/SxIL2CPP_v2.theos.mk`](../../build/SxIL2CPP_v2.theos.mk) automatically compiles audited static Titanox (`hook.c` + `mach_excServer.c`) when `SX_IOS_JAILBROKEN := 0`, and includes `-std=c++20 -fexceptions` in `SXIL2CPP_CCFLAGS` by default (while the entire `SxIL2CPP_v2` library also compiles cleanly if you build with `-fno-exceptions` or `/EHs-c-`).
 
 ### A1. Copy-Paste Non-JB `Makefile`
 

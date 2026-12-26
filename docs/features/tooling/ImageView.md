@@ -2,7 +2,7 @@
 
 `ImageView` parses the segments and unwind function tables of a loaded PE, ELF, or Mach-O module using fault-safe memory reads, while `FunctionIndex` indexes those function ranges and live IL2CPP methods for fast `O(log N)` address lookups. Use them to check Execute-Only Memory (**XOM**), read binary bytes safely, and map raw instruction addresses (from crashes or watchpoints) back to a C# `Sx::Method`.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/binary.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_BINARY_ANALYSIS 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Binary/ImageView.hpp`
 

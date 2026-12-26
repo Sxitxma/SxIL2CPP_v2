@@ -19,6 +19,12 @@
 #include <string_view>
 #include <type_traits>
 
+namespace Sx::System {
+template <typename>
+struct Nullable;
+struct Vector2;
+} // namespace Sx::System
+
 namespace Sx::Dispatcher {
 
 // Forward declarations keep DebugChecks.hpp thin (avoids pulling <functional> from UnityDispatcher.hpp).
@@ -136,6 +142,20 @@ template <typename T>
 inline constexpr bool IsCharPointerV =
     std::is_same_v<std::decay_t<T>, const char*> ||
     std::is_same_v<std::decay_t<T>, char*>;
+
+template <typename T>
+struct IsSysVx64SseNullableMismatch : std::false_type {};
+
+template <typename U>
+struct IsSysVx64SseNullableMismatch<::Sx::System::Nullable<U>>
+    : std::bool_constant<sizeof(::Sx::System::Nullable<U>) == 16u &&
+                         sizeof(U) == 8u &&
+                         (std::is_floating_point_v<U> ||
+                          std::is_same_v<std::remove_cv_t<U>, ::Sx::System::Vector2>)> {};
+
+template <typename T>
+inline constexpr bool IsSysVx64SseNullableMismatchV =
+    IsSysVx64SseNullableMismatch<std::remove_cvref_t<T>>::value;
 
 template <typename T>
 concept CompleteType = requires { sizeof(T); };
@@ -432,6 +452,19 @@ template <typename T>
                                          idx,
                                          sizeof(Clean)));
                 } else {
+#if (SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID) && SX_ARCH_X64
+                    if constexpr (IsSysVx64SseNullableMismatchV<Clean>) {
+                        if (!managedType.IsByRef()) {
+                            return Result<void, Error>::Failure(
+                                Error::Formatted(
+                                    ErrorCode::AbiMismatch,
+                                    "SysV x86_64 16B float Nullable<T> register class mismatch",
+                                    "%s[%d]: 16B Nullable<T> byte storage passes in INTEGER regs on SysV x64 while IL2CPP uses SSE (use TryInvoke/RuntimeInvoke or NullableCoreFX/NullableMono)",
+                                    slotLabel,
+                                    idx));
+                        }
+                    }
+#endif
                     bool exactSize = false;
                     const size_t managedSize = QueryManagedValueSize(managedType.GetClass(), exactSize);
                     if (managedSize > 0) {
@@ -469,8 +502,12 @@ template <typename T>
 }
 
 // Validates a parameter (including ByRef indirection rules).
+// When allowStagedHandleRef is true (CallMode::Instance / CallMode::Static for BoundMethod / MirrorMethod),
+// mutable ManagedHandle& and mutable std::string& are staged as Il2CppObject** / Il2CppString**.
 template <typename T>
-[[nodiscard]] inline Result<void, Error> CheckParamAbi(Type managedType, int paramIndex) noexcept {
+[[nodiscard]] inline Result<void, Error> CheckParamAbi(Type managedType,
+                                                       int paramIndex,
+                                                       bool allowStagedHandleRef = false) noexcept {
     if (!managedType.Valid()) {
         return Result<void, Error>::Failure(
             Error::Formatted(ErrorCode::AbiMismatch,
@@ -484,9 +521,19 @@ template <typename T>
         constexpr bool isManagedHandle = ManagedHandle<Decayed>;
         constexpr bool isGcSmart       = Sx::Detail::IsGcSmartHandleV<Decayed>;
         constexpr bool isStringLike    = Sx::Detail::IsStringLikeArgV<T>;
+        constexpr bool isMutableLv     = std::is_lvalue_reference_v<T> &&
+                                         !std::is_const_v<std::remove_reference_t<T>>;
 
-        // Note: MarshalDirectArg passes ManagedHandle& by value (h.Raw()), not by pointer!
-        if constexpr (std::is_lvalue_reference_v<T> && !isManagedHandle && !isGcSmart && !isStringLike) {
+        if constexpr (isMutableLv && (isManagedHandle || std::is_same_v<T, std::string&>)) {
+            if (allowStagedHandleRef) {
+                return CheckTypeCore<Decayed>(managedType, paramIndex, false);
+            }
+            return Result<void, Error>::Failure(
+                Error::Formatted(ErrorCode::AbiMismatch,
+                                 "Raw Direct call ByRef handle requires pointer",
+                                 "param[%d]: raw Method::Invoke ByRef requires Il2CppObject** (use BoundMethod/MirrorMethod for Handle&)",
+                                 paramIndex));
+        } else if constexpr (std::is_lvalue_reference_v<T> && !isManagedHandle && !isGcSmart && !isStringLike) {
             using Referent = std::remove_cv_t<std::remove_reference_t<T>>;
             if constexpr (!CompleteType<Referent>) {
                 return Result<void, Error>::Success();
@@ -521,9 +568,24 @@ template <typename T>
         } else {
             return Result<void, Error>::Failure(
                 Error::Formatted(ErrorCode::AbiMismatch,
-                                 "ByRef parameter requires pointer or non-handle reference",
-                                 "param[%d]: managed ByRef (ref/out) requires T* or T& (use Handle* for ref Handle)",
+                                 "ByRef parameter requires pointer or reference",
+                                 "param[%d]: managed ByRef (ref/out) requires T* or T&",
                                  paramIndex));
+        }
+    }
+
+    if (allowStagedHandleRef) {
+        using Decayed = std::decay_t<T>;
+        constexpr bool isManagedHandle = ManagedHandle<Decayed>;
+        constexpr bool isMutableLv     = std::is_lvalue_reference_v<T> &&
+                                         !std::is_const_v<std::remove_reference_t<T>>;
+        if constexpr (isMutableLv && (isManagedHandle || std::is_same_v<T, std::string&>)) {
+            return Result<void, Error>::Failure(
+                Error::Formatted(
+                    ErrorCode::AbiMismatch,
+                    "Mutable ByRef-staged reference bound to non-ByRef managed parameter",
+                    "param[%d]: mutable Handle&/std::string& stages Il2CppObject** and requires managed ByRef (use by-value or const&)",
+                    paramIndex));
         }
     }
 
@@ -567,19 +629,23 @@ template <typename ThisArg>
 }
 
 template <typename... Params>
-[[nodiscard]] inline Result<void, Error> CheckParamPack(Method m, uint32_t offset) noexcept {
+[[nodiscard]] inline Result<void, Error> CheckParamPack(Method m,
+                                                        uint32_t offset,
+                                                        bool allowStagedHandleRef = false) noexcept {
     if constexpr (sizeof...(Params) == 0) {
         (void)m;
         (void)offset;
+        (void)allowStagedHandleRef;
         return Result<void, Error>::Success();
     } else {
         Result<void, Error> res = Result<void, Error>::Success();
         uint32_t idx = offset;
-        (void)([&]<typename P>() {
+        auto checkOne = [&]<typename P>(std::type_identity<P>) {
             if (!res.Ok()) return;
-            res = CheckParamAbi<P>(m.ParamType(idx), static_cast<int>(idx));
+            res = CheckParamAbi<P>(m.ParamType(idx), static_cast<int>(idx), allowStagedHandleRef);
             ++idx;
-        }.template operator()<Params>(), ...);
+        };
+        (checkOne(std::type_identity<Params>{}), ...);
         return res;
     }
 }
@@ -589,7 +655,7 @@ template <typename Ret, typename First, typename... Rest>
     if (auto thisRes = CheckThisArgAbi<First>(m); !thisRes.Ok()) {
         return thisRes;
     }
-    return CheckParamPack<Rest...>(m, 0);
+    return CheckParamPack<Rest...>(m, 0, false);
 }
 
 template <typename Signature>
@@ -614,7 +680,21 @@ struct AbiVerifier<Ret(Args...)> {
         const Type retType = m.ReturnType();
         if (retType.IsByRef()) {
             using DecayedRet = std::decay_t<Ret>;
-            if constexpr (!(std::is_pointer_v<DecayedRet> || std::is_lvalue_reference_v<Ret>)) {
+            if constexpr (std::is_lvalue_reference_v<Ret>) {
+                using Referent = std::remove_cv_t<std::remove_reference_t<Ret>>;
+                if constexpr (CompleteType<Referent>) {
+                    if (auto retRes = CheckTypeCore<Referent>(retType, -1, true); !retRes.Ok()) {
+                        return retRes;
+                    }
+                }
+            } else if constexpr (std::is_pointer_v<DecayedRet> && !IsCharPointerV<Ret>) {
+                using Pointee = std::remove_cv_t<std::remove_pointer_t<DecayedRet>>;
+                if constexpr (!std::is_void_v<Pointee> && CompleteType<Pointee>) {
+                    if (auto retRes = CheckTypeCore<Pointee>(retType, -1, true); !retRes.Ok()) {
+                        return retRes;
+                    }
+                }
+            } else {
                 return Result<void, Error>::Failure(
                     Error::Formatted(ErrorCode::AbiMismatch,
                                      "ByRef return requires pointer or reference",
@@ -642,7 +722,7 @@ struct AbiVerifier<Ret(Args...)> {
                                      paramCount,
                                      cppArgCount));
             }
-            return CheckParamPack<Args...>(m, 0);
+            return CheckParamPack<Args...>(m, 0, true);
         }
 
         if (mode == CallMode::Static) {
@@ -660,7 +740,7 @@ struct AbiVerifier<Ret(Args...)> {
                                      paramCount,
                                      cppArgCount));
             }
-            return CheckParamPack<Args...>(m, 0);
+            return CheckParamPack<Args...>(m, 0, true);
         }
 
         // CallMode::Direct: instance methods require leading `this` (ParamCount + 1), static requires ParamCount.
@@ -673,7 +753,7 @@ struct AbiVerifier<Ret(Args...)> {
                                      paramCount,
                                      cppArgCount));
             }
-            return CheckParamPack<Args...>(m, 0);
+            return CheckParamPack<Args...>(m, 0, false);
         }
 
         const uint32_t expectedDirect = paramCount + 1u;

@@ -6,9 +6,11 @@
 #include "../../include/SxIL2CPP/Core/CacheRegistry.hpp"
 #include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Core/Log.hpp"
+#include "../../include/SxIL2CPP/Diagnostics/Watch.hpp"
 #include "../../include/SxIL2CPP/Platform/DynLib.hpp"
 #include "../../include/SxIL2CPP/Platform/Env.hpp"
 #include "../../include/SxIL2CPP/Platform/Paths.hpp"
+#include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 #include "../../include/SxIL2CPP/System/Diagnostics.hpp"
 
 #if SX_ENABLE_HOOKS
@@ -32,12 +34,34 @@
         #define NOMINMAX
     #endif
     #include <Windows.h>
+    #include <TlHelp32.h>
+    #include <thread>
 #elif SX_PLATFORM_POSIX
     #include <cerrno>
     #include <dlfcn.h>
     #include <fcntl.h>
+    #include <pthread.h>
     #include <signal.h>
     #include <unistd.h>
+    #if SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
+        #include <ucontext.h>
+    #elif SX_PLATFORM_IOS
+        #if SX_ARCH_ARM64
+            #include <mach/arm/thread_status.h>
+        #endif
+        #if defined(__has_feature)
+            #if __has_feature(ptrauth_calls)
+                #include <ptrauth.h>
+                #define SX_CRASHGUARD_HAS_PTRAUTH 1
+            #endif
+        #endif
+        #ifndef SX_CRASHGUARD_HAS_PTRAUTH
+            #define SX_CRASHGUARD_HAS_PTRAUTH 0
+        #endif
+        #include <mach-o/dyld.h>
+        #include <mach-o/loader.h>
+        #include <sys/ucontext.h>
+    #endif
     #if defined(__has_include)
         #if __has_include(<execinfo.h>) && !SX_PLATFORM_ANDROID
             #include <execinfo.h>
@@ -61,13 +85,16 @@ namespace Sx::CrashGuard {
 
 namespace {
 
-constexpr size_t kPathCap         = 1024u;
-constexpr size_t kEnvCap          = 1024u;
-constexpr size_t kBuildIdCap      = 128u;
-constexpr size_t kScratchCap      = 65536u;
-constexpr size_t kMaxFrames       = 32u;
-constexpr size_t kAsyncLogSlots   = 64u;
-constexpr size_t kAsyncLogLineCap = 256u;
+constexpr size_t kPathCap           = 1024u;
+constexpr size_t kEnvCap            = 1024u;
+constexpr size_t kBuildIdCap        = 128u;
+constexpr size_t kScratchCap        = 65536u;
+constexpr size_t kMaxFrames         = 32u;
+constexpr size_t kAsyncLogSlots     = 64u;
+constexpr size_t kAsyncLogLineCap   = 256u;
+constexpr size_t kMaxCachedModules  = 128u;
+constexpr size_t kModuleNameCap     = 64u;
+constexpr size_t kAltSignalStackCap = 65536u;
 
 // -----------------------------------------------------------------------------
 // Async-Signal-Safe Fixed Buffer Writer (zero malloc, zero snprintf)
@@ -174,11 +201,11 @@ void CopyNullTerminated(std::string_view src, char* dst, size_t cap) noexcept {
 }
 
 // -----------------------------------------------------------------------------
-// Lock-Free Seqlock Log Mirror (64 recent entries, async-signal-safe readable)
+// Multi-Producer Wait-Free Seqlock Log Mirror (ARM64-fenced, async-signal-safe)
 // -----------------------------------------------------------------------------
 struct AsyncLogSlot {
     std::atomic<uint32_t> seq{0u};
-    uint32_t              len = 0u;
+    std::atomic<uint32_t> len{0u};
     char                  line[kAsyncLogLineCap]{};
 };
 
@@ -192,9 +219,15 @@ void PushAsyncLogLine(Sx::Log::Level level, std::string_view tag, std::string_vi
 
     uint32_t s = slot.seq.load(std::memory_order_relaxed);
     if ((s & 1u) != 0u) {
-        ++s;
+        // Another producer is concurrently writing to this wrapped slot; skip wait-free.
+        return;
     }
-    slot.seq.store(s + 1u, std::memory_order_release);
+    if (!slot.seq.compare_exchange_strong(
+            s, s + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+        return;
+    }
+    // Prevent subsequent plain byte stores into slot.line from hoisting before odd seq on ARM64.
+    std::atomic_thread_fence(std::memory_order_release);
 
     ScratchWriter w(slot.line, sizeof(slot.line));
     w.AppendChar('[');
@@ -203,7 +236,7 @@ void PushAsyncLogLine(Sx::Log::Level level, std::string_view tag, std::string_vi
     w.Append(tag);
     w.Append("] ");
     w.Append(msg);
-    slot.len = static_cast<uint32_t>(w.Size());
+    slot.len.store(static_cast<uint32_t>(w.Size()), std::memory_order_relaxed);
 
     slot.seq.store(s + 2u, std::memory_order_release);
 }
@@ -230,45 +263,243 @@ void AppendAsyncLogSnapshot(ScratchWriter& w) noexcept {
         const AsyncLogSlot& slot = g_asyncLogs[(start + i) % kAsyncLogSlots];
         const uint32_t s1 = slot.seq.load(std::memory_order_acquire);
         if ((s1 & 1u) != 0u) continue;
-        const uint32_t n = (slot.len < sizeof(copyBuf)) ? slot.len : static_cast<uint32_t>(sizeof(copyBuf) - 1u);
+        const uint32_t rawLen = slot.len.load(std::memory_order_relaxed);
+        const uint32_t n = (rawLen < sizeof(copyBuf))
+                               ? rawLen
+                               : static_cast<uint32_t>(sizeof(copyBuf) - 1u);
+        if (n == 0u) continue;
         std::memcpy(copyBuf, slot.line, n);
+        // Prevent prior plain byte loads from slot.line from sinking after s2 acquire load on ARM64.
+        std::atomic_thread_fence(std::memory_order_acquire);
         const uint32_t s2 = slot.seq.load(std::memory_order_acquire);
-        if (s1 != s2 || n == 0u) continue;
+        if (s1 != s2) continue;
         w.Append(std::string_view(copyBuf, n));
         w.AppendChar('\n');
     }
 }
 
 // -----------------------------------------------------------------------------
-// Pre-Allocated CrashGuard Global State
+// Pre-Allocated Double-Buffered CrashGuard State (Race-Free Re-Install & Read)
 // -----------------------------------------------------------------------------
+struct CachedModuleSpan {
+    uintptr_t base = 0u;
+    uintptr_t end  = 0u;
+    char      name[kModuleNameCap]{};
+};
+
+struct PreAllocatedConfig {
+    char             crashPath[kPathCap]{};
+#if SX_PLATFORM_WINDOWS
+    wchar_t          crashPathW[kPathCap]{};
+#endif
+    char             envSummary[kEnvCap]{};
+    char             cachedBuildId[kBuildIdCap]{};
+    uintptr_t        cachedModuleBase = 0u;
+    CachedModuleSpan modules[kMaxCachedModules]{};
+    size_t           moduleCount = 0u;
+};
+
 std::mutex            g_stateMutex;
 std::atomic<bool>     g_installed{false};
 std::atomic<bool>     g_chainPrevious{true};
 std::atomic<bool>     g_captureManagedStack{false};
 std::atomic<bool>     g_inCrashHandler{false};
+std::atomic<uint32_t> g_activeConfigIdx{0u};
 bool                  g_shutdownHookRegistered = false;
 
-char                  g_crashPath[kPathCap]{};
-char                  g_envSummary[kEnvCap]{};
-char                  g_cachedBuildId[kBuildIdCap]{};
-uintptr_t             g_cachedModuleBase = 0u;
+PreAllocatedConfig    g_configs[2]{};
 char                  g_scratchBuf[kScratchCap]{};
+#if SX_PLATFORM_WINDOWS
+char                  g_enrichedScratchBuf[kScratchCap]{};
+#endif
 
 #if SX_PLATFORM_WINDOWS
-wchar_t               g_crashPathW[kPathCap]{};
-PVOID                 g_vehHandle = nullptr;
-LPTOP_LEVEL_EXCEPTION_FILTER g_prevUef = nullptr;
-std::atomic<uint32_t> g_lastVehCode{0u};
-std::atomic<uintptr_t> g_lastVehAddr{0u};
+PVOID                        g_vehHandle = nullptr;
+LPTOP_LEVEL_EXCEPTION_FILTER g_prevUef   = nullptr;
+std::atomic<uint32_t>        g_lastVehCode{0u};
+std::atomic<uintptr_t>       g_lastVehAddr{0u};
+
+// Pre-spawned stack-overflow writer thread (zero stack usage on blown guard page)
+HANDLE                 g_overflowReqEvent  = nullptr;
+HANDLE                 g_overflowDoneEvent = nullptr;
+std::atomic<bool>      g_overflowStop{false};
+std::atomic<uintptr_t> g_overflowFaultAddr{0u};
+std::atomic<uint32_t>  g_overflowCode{0u};
+std::atomic<uintptr_t> g_overflowPc{0u};
+std::atomic<uintptr_t> g_overflowFp{0u};
+std::atomic<uint64_t>  g_overflowTid{0u};
+// Leak-on-exit heap wrapper: prevents std::thread::~thread() std::terminate() or
+// Windows LdrpLoaderLock join() deadlocks if the host exits without Uninstall().
+std::thread& OverflowThread() noexcept {
+    static std::thread* t = new std::thread();
+    return *t;
+}
 #elif SX_PLATFORM_POSIX
-constexpr int kTrackedSignals[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE};
-constexpr size_t kTrackedSignalCount = sizeof(kTrackedSignals) / sizeof(kTrackedSignals[0]);
-struct sigaction g_prevSignals[kTrackedSignalCount]{};
+constexpr int          kTrackedSignals[]    = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE};
+constexpr size_t       kTrackedSignalCount  = sizeof(kTrackedSignals) / sizeof(kTrackedSignals[0]);
+struct sigaction       g_prevSignals[kTrackedSignalCount]{};
+alignas(16) uint8_t    g_altSignalStack[kAltSignalStackCap]{};
+bool                   g_altStackInstalled = false;
+pthread_t              g_altStackThread{};
 #endif
 
 // -----------------------------------------------------------------------------
-// Platform Exception/Signal Names & Address Resolution
+// Pre-Cached Module Table Population (Called at Install() Time Outside Signal)
+// -----------------------------------------------------------------------------
+void PopulateCachedModules(PreAllocatedConfig& cfg) noexcept {
+    cfg.moduleCount = 0u;
+
+#if SX_PLATFORM_WINDOWS
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
+                                             ::GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return;
+
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof(me);
+    if (::Module32FirstW(snap, &me)) {
+        do {
+            if (cfg.moduleCount >= kMaxCachedModules) break;
+            const uintptr_t base = reinterpret_cast<uintptr_t>(me.modBaseAddr);
+            const uintptr_t size = static_cast<uintptr_t>(me.modBaseSize);
+            if (base == 0u || size == 0u || base > ~uintptr_t{0} - size) continue;
+
+            CachedModuleSpan& slot = cfg.modules[cfg.moduleCount];
+            slot.base = base;
+            slot.end  = base + size;
+            slot.name[0] = '\0';
+            const int n = ::WideCharToMultiByte(
+                CP_UTF8, 0, me.szModule, -1, slot.name, static_cast<int>(kModuleNameCap), nullptr, nullptr);
+            if (n <= 0) {
+                CopyNullTerminated("module", slot.name, kModuleNameCap);
+            } else {
+                slot.name[kModuleNameCap - 1u] = '\0';
+            }
+            ++cfg.moduleCount;
+        } while (::Module32NextW(snap, &me));
+    }
+    ::CloseHandle(snap);
+
+#elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
+    const int fd = ::open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+
+    char   buf[4096];
+    size_t carry = 0u;
+    auto parseHex = [](std::string_view sv, uintptr_t& out) noexcept -> bool {
+        if (sv.empty()) return false;
+        uintptr_t v = 0u;
+        for (char c : sv) {
+            uint32_t d = 0u;
+            if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') d = 10u + static_cast<uint32_t>(c - 'a');
+            else if (c >= 'A' && c <= 'F') d = 10u + static_cast<uint32_t>(c - 'A');
+            else return false;
+            v = (v << 4u) | static_cast<uintptr_t>(d);
+        }
+        out = v;
+        return true;
+    };
+
+    for (;;) {
+        const ssize_t r = ::read(fd, buf + carry, sizeof(buf) - carry);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        const size_t total = carry + static_cast<size_t>(r);
+        if (total == 0u) break;
+
+        size_t lineStart = 0u;
+        for (size_t i = 0u; i < total; ++i) {
+            if (buf[i] != '\n' && !(r == 0 && i + 1u == total)) continue;
+            const size_t lineEnd = (buf[i] == '\n') ? i : (i + 1u);
+            std::string_view line(buf + lineStart, lineEnd - lineStart);
+            lineStart = i + 1u;
+
+            const size_t sp = line.find(' ');
+            const size_t dash = line.find('-');
+            if (dash == std::string_view::npos || sp == std::string_view::npos || dash >= sp) continue;
+
+            uintptr_t lo = 0u, hi = 0u;
+            if (!parseHex(line.substr(0u, dash), lo) ||
+                !parseHex(line.substr(dash + 1u, sp - dash - 1u), hi) ||
+                hi <= lo) {
+                continue;
+            }
+
+            const size_t slash = line.find('/');
+            if (slash == std::string_view::npos) continue;
+            std::string_view path = line.substr(slash);
+            while (!path.empty() && (path.back() == '\r' || path.back() == ' ')) {
+                path.remove_suffix(1u);
+            }
+            const std::string_view baseName = BasenameOf(path);
+            if (baseName.empty()) continue;
+
+            if (cfg.moduleCount > 0u) {
+                CachedModuleSpan& prev = cfg.modules[cfg.moduleCount - 1u];
+                if (std::string_view(prev.name) == baseName && lo >= prev.base && lo <= prev.end + 0x10000u) {
+                    if (hi > prev.end) prev.end = hi;
+                    continue;
+                }
+            }
+            if (cfg.moduleCount < kMaxCachedModules) {
+                CachedModuleSpan& slot = cfg.modules[cfg.moduleCount++];
+                slot.base = lo;
+                slot.end  = hi;
+                CopyNullTerminated(baseName, slot.name, kModuleNameCap);
+            }
+        }
+
+        if (r == 0) break;
+        carry = total - lineStart;
+        if (carry >= sizeof(buf)) {
+            carry = 0u; // Single line longer than 4 KB; discard carry safely.
+        } else if (carry > 0u) {
+            std::memmove(buf, buf + lineStart, carry);
+        }
+    }
+    ::close(fd);
+
+#elif SX_PLATFORM_IOS
+    const uint32_t imgCount = ::_dyld_image_count();
+    for (uint32_t i = 0u; i < imgCount && cfg.moduleCount < kMaxCachedModules; ++i) {
+        const auto* hdr = reinterpret_cast<const mach_header_64*>(::_dyld_get_image_header(i));
+        if (!hdr || hdr->magic != MH_MAGIC_64) continue;
+        const intptr_t    slide = ::_dyld_get_image_vmaddr_slide(i);
+        const char*       nm    = ::_dyld_get_image_name(i);
+        const std::string_view baseName = nm ? BasenameOf(nm) : std::string_view("image");
+
+        const auto* cmdPtr = reinterpret_cast<const uint8_t*>(hdr) + sizeof(mach_header_64);
+        uintptr_t modBase = reinterpret_cast<uintptr_t>(hdr);
+        uintptr_t modEnd  = modBase;
+        for (uint32_t c = 0u; c < hdr->ncmds; ++c) {
+            const auto* lc = reinterpret_cast<const load_command*>(cmdPtr);
+            if (!lc || lc->cmdsize < sizeof(load_command)) break;
+            if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(segment_command_64)) {
+                const auto* seg = reinterpret_cast<const segment_command_64*>(lc);
+                if (std::strncmp(seg->segname, "__PAGEZERO", 10) != 0 && seg->vmsize > 0u) {
+                    const uintptr_t sLo = static_cast<uintptr_t>(
+                        static_cast<intptr_t>(seg->vmaddr) + slide);
+                    const uintptr_t sHi = sLo + static_cast<uintptr_t>(seg->vmsize);
+                    if (modEnd == modBase || sLo < modBase) modBase = sLo;
+                    if (sHi > modEnd) modEnd = sHi;
+                }
+            }
+            cmdPtr += lc->cmdsize;
+        }
+        if (modEnd > modBase) {
+            CachedModuleSpan& slot = cfg.modules[cfg.moduleCount++];
+            slot.base = modBase;
+            slot.end  = modEnd;
+            CopyNullTerminated(baseName, slot.name, kModuleNameCap);
+        }
+    }
+#endif
+}
+
+// -----------------------------------------------------------------------------
+// Platform Exception/Signal Names & Async-Safe vs Normal Address Resolution
 // -----------------------------------------------------------------------------
 const char* ExceptionCodeName(uint32_t code) noexcept {
     if (code == 0u) return "ManualSnapshot";
@@ -300,7 +531,32 @@ const char* ExceptionCodeName(uint32_t code) noexcept {
 #endif
 }
 
-void AppendAddressModuleInfo(ScratchWriter& w, uintptr_t addr) noexcept {
+void AppendAddressModuleInfoAsyncSafe(ScratchWriter&            w,
+                                      uintptr_t                 addr,
+                                      const PreAllocatedConfig& cfg) noexcept {
+    if (addr == 0u) return;
+    for (size_t i = 0u; i < cfg.moduleCount; ++i) {
+        const CachedModuleSpan& m = cfg.modules[i];
+        if (addr >= m.base && addr < m.end) {
+            w.Append(" [");
+            w.Append(m.name[0] != '\0' ? m.name : "module");
+            w.Append("+");
+            w.AppendHex(addr - m.base);
+            w.Append("]");
+            return;
+        }
+    }
+    if (cfg.cachedModuleBase != 0u && addr >= cfg.cachedModuleBase &&
+        (addr - cfg.cachedModuleBase) < 0x20000000u) {
+        w.Append(" [");
+        w.Append(SX_GAME_ASSEMBLY_NAME);
+        w.Append("+");
+        w.AppendHex(addr - cfg.cachedModuleBase);
+        w.Append("]");
+    }
+}
+
+void AppendAddressModuleInfoNormal(ScratchWriter& w, uintptr_t addr) noexcept {
     if (addr == 0u) return;
 #if SX_PLATFORM_WINDOWS
     HMODULE hMod = nullptr;
@@ -365,7 +621,58 @@ _Unwind_Reason_Code UnwindCaptureCallback(struct _Unwind_Context* ctx, void* arg
 }
 #endif
 
-void AppendNativeBacktrace(ScratchWriter& w) noexcept {
+// Zero-malloc, zero-dladdr, non-faulting frame-pointer walk via SafeMem::ReadNoFault.
+void AppendNativeBacktraceAsyncSafe(ScratchWriter&            w,
+                                    const PreAllocatedConfig& cfg,
+                                    uintptr_t                 initialPc,
+                                    uintptr_t                 initialFp) noexcept {
+    w.AppendLine("--- Native Backtrace ---");
+    uintptr_t addrs[kMaxFrames]{};
+    size_t    captured = 0u;
+
+    const uintptr_t strippedPc = reinterpret_cast<uintptr_t>(
+        SX_STRIP_PAC(reinterpret_cast<void*>(initialPc)));
+    if (strippedPc != 0u) {
+        addrs[captured++] = strippedPc;
+    }
+
+    uintptr_t fp = reinterpret_cast<uintptr_t>(
+        SX_STRIP_PAC(reinterpret_cast<void*>(initialFp)));
+    while (captured < kMaxFrames && fp != 0u && (fp & (sizeof(uintptr_t) - 1u)) == 0u) {
+        uintptr_t frame[2]{}; // [0] = savedFp, [1] = savedLr / returnAddress
+        if (!Sx::Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(fp), frame, sizeof(frame))) {
+            break;
+        }
+        const uintptr_t nextFp = reinterpret_cast<uintptr_t>(
+            SX_STRIP_PAC(reinterpret_cast<void*>(frame[0])));
+        const uintptr_t retPc  = reinterpret_cast<uintptr_t>(
+            SX_STRIP_PAC(reinterpret_cast<void*>(frame[1])));
+        if (retPc == 0u) {
+            break;
+        }
+        addrs[captured++] = retPc;
+        if (nextFp <= fp || (nextFp - fp) > (16u * 1024u * 1024u)) {
+            break;
+        }
+        fp = nextFp;
+    }
+
+    if (captured == 0u) {
+        w.AppendLine("(unavailable)");
+        return;
+    }
+
+    for (size_t i = 0u; i < captured; ++i) {
+        w.Append("  #");
+        w.AppendUInt64(i);
+        w.Append(" ");
+        w.AppendHex(addrs[i], sizeof(void*) * 2u);
+        AppendAddressModuleInfoAsyncSafe(w, addrs[i], cfg);
+        w.AppendChar('\n');
+    }
+}
+
+void AppendNativeBacktraceNormal(ScratchWriter& w) noexcept {
     w.AppendLine("--- Native Backtrace ---");
     uintptr_t addrs[kMaxFrames]{};
     size_t    captured = 0u;
@@ -404,7 +711,7 @@ void AppendNativeBacktrace(ScratchWriter& w) noexcept {
         w.AppendUInt64(i);
         w.Append(" ");
         w.AppendHex(addrs[i], sizeof(void*) * 2u);
-        AppendAddressModuleInfo(w, addrs[i]);
+        AppendAddressModuleInfoNormal(w, addrs[i]);
         w.AppendChar('\n');
     }
 }
@@ -513,19 +820,24 @@ void AppendRecentLogsNormal(ScratchWriter& w) {
 void FormatSnapshotInto(ScratchWriter& w,
                         uintptr_t      faultAddr,
                         uint32_t       code,
-                        bool           asyncSignalSafe) {
+                        bool           asyncSignalSafe,
+                        uintptr_t      crashPc = 0u,
+                        uintptr_t      crashFp = 0u,
+                        uint64_t       explicitTid = 0u) {
+    const PreAllocatedConfig& cfg = g_configs[g_activeConfigIdx.load(std::memory_order_acquire) & 1u];
+
     w.AppendLine("=== SxIL2CPP CrashGuard Diagnostics ===");
 
     w.Append("Environment: ");
     if (asyncSignalSafe) {
-        w.AppendLine(g_envSummary[0] != '\0' ? g_envSummary : "(not cached)");
+        w.AppendLine(cfg.envSummary[0] != '\0' ? cfg.envSummary : "(not cached)");
     } else {
         const std::string env = Sx::Platform::Env::Summary();
         w.AppendLine(env);
     }
 
     w.Append("ThreadId: ");
-    w.AppendUInt64(Sx::Platform::CurrentThreadId());
+    w.AppendUInt64(explicitTid != 0u ? explicitTid : Sx::Platform::CurrentThreadId());
     w.AppendChar('\n');
 
     w.Append("Code: ");
@@ -536,17 +848,21 @@ void FormatSnapshotInto(ScratchWriter& w,
 
     w.Append("FaultAddress: ");
     w.AppendHex(faultAddr, sizeof(void*) * 2u);
-    AppendAddressModuleInfo(w, faultAddr);
+    if (asyncSignalSafe) {
+        AppendAddressModuleInfoAsyncSafe(w, faultAddr, cfg);
+    } else {
+        AppendAddressModuleInfoNormal(w, faultAddr);
+    }
     w.AppendChar('\n');
 
     w.Append("IL2CPP: ");
     if (asyncSignalSafe) {
-        if (g_cachedModuleBase != 0u) {
+        if (cfg.cachedModuleBase != 0u) {
             w.Append("base=");
-            w.AppendHex(g_cachedModuleBase, sizeof(void*) * 2u);
-            if (g_cachedBuildId[0] != '\0') {
+            w.AppendHex(cfg.cachedModuleBase, sizeof(void*) * 2u);
+            if (cfg.cachedBuildId[0] != '\0') {
                 w.Append(" buildId=");
-                w.Append(g_cachedBuildId);
+                w.Append(cfg.cachedBuildId);
             }
             w.AppendChar('\n');
         } else {
@@ -565,11 +881,11 @@ void FormatSnapshotInto(ScratchWriter& w,
         w.AppendLine("uninitialized");
     }
 
-    AppendNativeBacktrace(w);
-
     if (asyncSignalSafe) {
+        AppendNativeBacktraceAsyncSafe(w, cfg, crashPc, crashFp);
         AppendAsyncLogSnapshot(w);
     } else {
+        AppendNativeBacktraceNormal(w);
         AppendManagedStackIfEnabled(w);
         AppendHooksSection(w);
         AppendRecentLogsNormal(w);
@@ -590,9 +906,10 @@ void ConvertPathToWideWin(std::string_view utf8, wchar_t* out, size_t cap) noexc
 }
 
 void WriteCrashFileWin(const char* data, size_t len) noexcept {
-    if (!data || len == 0u || g_crashPathW[0] == L'\0') return;
+    const PreAllocatedConfig& cfg = g_configs[g_activeConfigIdx.load(std::memory_order_acquire) & 1u];
+    if (!data || len == 0u || cfg.crashPathW[0] == L'\0') return;
     HANDLE hFile = ::CreateFileW(
-        g_crashPathW,
+        cfg.crashPathW,
         GENERIC_WRITE,
         FILE_SHARE_READ,
         nullptr,
@@ -612,6 +929,45 @@ void WriteCrashFileWin(const char* data, size_t len) noexcept {
         offset += static_cast<size_t>(written);
     }
     ::CloseHandle(hFile);
+}
+
+void ExtractWinPcFp(const CONTEXT* ctx, uintptr_t& outPc, uintptr_t& outFp) noexcept {
+    outPc = 0u;
+    outFp = 0u;
+    if (!ctx) return;
+#if SX_ARCH_X64
+    outPc = static_cast<uintptr_t>(ctx->Rip);
+    outFp = static_cast<uintptr_t>(ctx->Rbp);
+#elif SX_ARCH_X86
+    outPc = static_cast<uintptr_t>(ctx->Eip);
+    outFp = static_cast<uintptr_t>(ctx->Ebp);
+#elif SX_ARCH_ARM64
+    outPc = static_cast<uintptr_t>(ctx->Pc);
+    outFp = static_cast<uintptr_t>(ctx->Fp);
+#endif
+}
+
+void StackOverflowWriterLoop() noexcept {
+    while (g_overflowReqEvent != nullptr) {
+        if (::WaitForSingleObject(g_overflowReqEvent, INFINITE) != WAIT_OBJECT_0) {
+            break;
+        }
+        if (g_overflowStop.load(std::memory_order_acquire)) {
+            break;
+        }
+        ScratchWriter w(g_scratchBuf, sizeof(g_scratchBuf));
+        FormatSnapshotInto(w,
+                           g_overflowFaultAddr.load(std::memory_order_acquire),
+                           g_overflowCode.load(std::memory_order_acquire),
+                           /*asyncSignalSafe=*/true,
+                           g_overflowPc.load(std::memory_order_acquire),
+                           g_overflowFp.load(std::memory_order_acquire),
+                           g_overflowTid.load(std::memory_order_acquire));
+        WriteCrashFileWin(w.Data(), w.Size());
+        if (g_overflowDoneEvent != nullptr) {
+            ::SetEvent(g_overflowDoneEvent);
+        }
+    }
 }
 
 bool IsFatalWindowsCode(DWORD code) noexcept {
@@ -645,7 +1001,20 @@ bool IsImmediateVehFatalCode(DWORD code, DWORD flags) noexcept {
     }
 }
 
-void CaptureAndWriteWindowsCrash(EXCEPTION_POINTERS* ep, bool asyncSafeOnly) noexcept {
+struct EnrichedTryCtx {
+    uintptr_t addr;
+    uint32_t  code;
+    size_t    outLen;
+};
+
+void FormatEnrichedBody(void* rawCtx) {
+    auto* c = static_cast<EnrichedTryCtx*>(rawCtx);
+    ScratchWriter enriched(g_enrichedScratchBuf, sizeof(g_enrichedScratchBuf));
+    FormatSnapshotInto(enriched, c->addr, c->code, /*asyncSignalSafe=*/false);
+    c->outLen = enriched.Size();
+}
+
+void CaptureAndWriteWindowsCrash(EXCEPTION_POINTERS* ep, bool allowEnrichedSecondPass) noexcept {
     if (!ep || !ep->ExceptionRecord) return;
     if (g_inCrashHandler.exchange(true, std::memory_order_acq_rel)) {
         return;
@@ -653,19 +1022,54 @@ void CaptureAndWriteWindowsCrash(EXCEPTION_POINTERS* ep, bool asyncSafeOnly) noe
 
     const uint32_t  code = static_cast<uint32_t>(ep->ExceptionRecord->ExceptionCode);
     const uintptr_t addr = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+    uintptr_t       pc   = addr;
+    uintptr_t       fp   = 0u;
+    ExtractWinPcFp(ep->ContextRecord, pc, fp);
+    if (pc == 0u) pc = addr;
 
-    ScratchWriter w(g_scratchBuf, sizeof(g_scratchBuf));
-    try {
-        FormatSnapshotInto(w, addr, code, asyncSafeOnly);
-    } catch (...) {
-        ScratchWriter fallback(g_scratchBuf, sizeof(g_scratchBuf));
-        FormatSnapshotInto(fallback, addr, code, true);
-        WriteCrashFileWin(fallback.Data(), fallback.Size());
+    // Offload EXCEPTION_STACK_OVERFLOW to the pre-spawned dedicated stack thread
+    // so formatting & CreateFileW never exhaust the tiny remaining guard page.
+    if (code == EXCEPTION_STACK_OVERFLOW &&
+        g_overflowReqEvent != nullptr &&
+        g_overflowDoneEvent != nullptr &&
+        !g_overflowStop.load(std::memory_order_acquire)) {
+        g_overflowFaultAddr.store(addr, std::memory_order_release);
+        g_overflowCode.store(code, std::memory_order_release);
+        g_overflowPc.store(pc, std::memory_order_release);
+        g_overflowFp.store(fp, std::memory_order_release);
+        g_overflowTid.store(Sx::Platform::CurrentThreadId(), std::memory_order_release);
+        ::SetEvent(g_overflowReqEvent);
+        (void)::WaitForSingleObject(g_overflowDoneEvent, 3000u);
         g_inCrashHandler.store(false, std::memory_order_release);
         return;
     }
 
-    WriteCrashFileWin(w.Data(), w.Size());
+    // Stage 1: ALWAYS write the zero-malloc, zero-lock async-safe snapshot FIRST
+    // so corrupted heaps or held mutexes can never prevent the crash file from landing on disk.
+    {
+        ScratchWriter safeWriter(g_scratchBuf, sizeof(g_scratchBuf));
+        FormatSnapshotInto(safeWriter, addr, code, /*asyncSignalSafe=*/true, pc, fp);
+        WriteCrashFileWin(safeWriter.Data(), safeWriter.Size());
+    }
+
+    // Stage 2: Optional enriched pass (only in UEF when not stack-overflow / heap-corruption),
+    // guarded by SafeMem::SafeCall + try/catch so any secondary fault preserves Stage 1's file.
+    constexpr uint32_t kStatusHeapCorruption = 0xC0000374u;
+    if (allowEnrichedSecondPass && code != kStatusHeapCorruption) {
+        EnrichedTryCtx ctx{addr, code, 0u};
+        const bool ok = Sx::Platform::SafeMem::SafeCall(
+            [](void* p) {
+                SX_TRY {
+                    FormatEnrichedBody(p);
+                } SX_CATCH_ALL {
+                }
+            },
+            &ctx);
+        if (ok && ctx.outLen > 0u) {
+            WriteCrashFileWin(g_enrichedScratchBuf, ctx.outLen);
+        }
+    }
+
     g_inCrashHandler.store(false, std::memory_order_release);
 }
 
@@ -674,17 +1078,21 @@ LONG CALLBACK WinVectoredExceptionHandler(EXCEPTION_POINTERS* ep) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+    // Never fire on faults intentionally guarded by SafeMem::TryReadBytes / SafeMem::SafeCall!
+    if (Sx::Platform::SafeMem::IsInSafeGuard()) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
     const DWORD code  = ep->ExceptionRecord->ExceptionCode;
     const DWORD flags = ep->ExceptionRecord->ExceptionFlags;
 
-    // Never interfere with SEH SafeMem reads or IL2CPP managed NullReferenceException SEH!
     // Only flush immediately from VEH for non-continuable / stack-overflow / illegal-insn
-    // crashes that may bypass SetUnhandledExceptionFilter; always return EXCEPTION_CONTINUE_SEARCH.
+    // crashes that may bypass SetUnhandledExceptionFilter; strictly async-safe (no malloc/locks).
     if (IsImmediateVehFatalCode(code, flags)) {
         const uintptr_t addr = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
         g_lastVehCode.store(static_cast<uint32_t>(code), std::memory_order_relaxed);
         g_lastVehAddr.store(addr, std::memory_order_relaxed);
-        CaptureAndWriteWindowsCrash(ep, code == EXCEPTION_STACK_OVERFLOW);
+        CaptureAndWriteWindowsCrash(ep, /*allowEnrichedSecondPass=*/false);
     }
 
     return EXCEPTION_CONTINUE_SEARCH;
@@ -699,7 +1107,7 @@ LONG WINAPI WinUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
                 (g_lastVehCode.load(std::memory_order_relaxed) == static_cast<uint32_t>(code)) &&
                 (g_lastVehAddr.load(std::memory_order_relaxed) == addr);
             if (!alreadyWrote) {
-                CaptureAndWriteWindowsCrash(ep, false);
+                CaptureAndWriteWindowsCrash(ep, /*allowEnrichedSecondPass=*/true);
             }
         }
     }
@@ -712,9 +1120,65 @@ LONG WINAPI WinUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
 
 #elif SX_PLATFORM_POSIX
 
+void ExtractPosixPcFp(void* uctx, uintptr_t& outPc, uintptr_t& outFp) noexcept {
+    outPc = 0u;
+    outFp = 0u;
+    if (uctx == nullptr) return;
+#if SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
+    const auto* uc = static_cast<const ucontext_t*>(uctx);
+    #if SX_ARCH_ARM64
+    outPc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
+    outFp = static_cast<uintptr_t>(uc->uc_mcontext.regs[29]);
+    #elif SX_ARCH_ARM32
+    outPc = static_cast<uintptr_t>(uc->uc_mcontext.arm_pc);
+    outFp = static_cast<uintptr_t>(uc->uc_mcontext.arm_fp);
+    #elif SX_ARCH_X64
+    outPc = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]);
+    outFp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RBP]);
+    #elif SX_ARCH_X86
+    outPc = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_EIP]);
+    outFp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_EBP]);
+    #else
+    (void)uc;
+    #endif
+#elif SX_PLATFORM_IOS && SX_ARCH_ARM64
+    const auto* uc = static_cast<const ucontext_t*>(uctx);
+    if (uc->uc_mcontext != nullptr) {
+        const auto& ss = uc->uc_mcontext->__ss;
+    #if defined(__DARWIN_OPAQUE_ARM_THREAD_STATE64) && __DARWIN_OPAQUE_ARM_THREAD_STATE64
+        #if SX_CRASHGUARD_HAS_PTRAUTH
+        const void* rawPc = ss.__opaque_pc;
+        const void* rawFp = ss.__opaque_fp;
+            #if defined(__DARWIN_ARM_THREAD_STATE64_FLAGS_NO_PTRAUTH)
+        if ((ss.__opaque_flags & __DARWIN_ARM_THREAD_STATE64_FLAGS_NO_PTRAUTH) != 0) {
+            outPc = reinterpret_cast<uintptr_t>(rawPc);
+            outFp = reinterpret_cast<uintptr_t>(rawFp);
+        } else
+            #endif
+        {
+            // Non-faulting XPACI/XPACD strip: never execute AUTIA/AUTDA (arm_thread_state64_get_pc/fp)
+            // inside a crash handler, which synchronously faults under FPAC on corrupted PC/FP!
+            outPc = reinterpret_cast<uintptr_t>(
+                ptrauth_strip(rawPc, ptrauth_key_process_independent_code));
+            outFp = reinterpret_cast<uintptr_t>(
+                ptrauth_strip(rawFp, ptrauth_key_process_independent_data));
+        }
+        #else
+        outPc = static_cast<uintptr_t>(arm_thread_state64_get_pc(ss));
+        outFp = static_cast<uintptr_t>(arm_thread_state64_get_fp(ss));
+        #endif
+    #else
+        outPc = static_cast<uintptr_t>(ss.__pc);
+        outFp = static_cast<uintptr_t>(ss.__fp);
+    #endif
+    }
+#endif
+}
+
 void WriteCrashFilePosix(const char* data, size_t len) noexcept {
-    if (!data || len == 0u || g_crashPath[0] == '\0') return;
-    const int fd = ::open(g_crashPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    const PreAllocatedConfig& cfg = g_configs[g_activeConfigIdx.load(std::memory_order_acquire) & 1u];
+    if (!data || len == 0u || cfg.crashPath[0] == '\0') return;
+    const int fd = ::open(cfg.crashPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return;
 
     size_t offset = 0u;
@@ -760,18 +1224,48 @@ void ChainPosixSignal(int sig, siginfo_t* info, void* uctx, const struct sigacti
 }
 
 void PosixSignalHandler(int sig, siginfo_t* info, void* uctx) {
-    const int idx = SignalIndex(sig);
+    const int savedErrno = errno;
+    const int idx        = SignalIndex(sig);
+
+    // 1. Skip faults actively guarded by SafeMem::TryReadBytes / SafeMem::SafeCall
+    //    so probing unreadable memory never overwrites sx_last_crash.txt!
+    if (Sx::Platform::SafeMem::IsInSafeGuard()) {
+        if (idx >= 0) {
+            errno = savedErrno;
+            ChainPosixSignal(sig, info, uctx, g_prevSignals[idx]);
+            return;
+        }
+    }
+
+    // 2. Skip non-fatal Sx::Watch mprotect(PROT_READ) page write-traps regardless of
+    //    whether CrashGuard::Install() ran before or after WatchManager::InstallDataWatch()!
+    if (sig == SIGSEGV) {
+        if (const auto watchFilter =
+                Sx::Watch::Detail::g_posixFaultPreFilter.load(std::memory_order_acquire)) {
+            if (watchFilter(sig, info, uctx)) {
+                errno = savedErrno;
+                return;
+            }
+        }
+    }
 
     if (!g_inCrashHandler.exchange(true, std::memory_order_acq_rel)) {
         const uintptr_t faultAddr = (info != nullptr) ? reinterpret_cast<uintptr_t>(info->si_addr) : 0u;
-        ScratchWriter   w(g_scratchBuf, sizeof(g_scratchBuf));
-        FormatSnapshotInto(w, faultAddr, static_cast<uint32_t>(sig), /*asyncSignalSafe=*/true);
+        uintptr_t       pc        = 0u;
+        uintptr_t       fp        = 0u;
+        ExtractPosixPcFp(uctx, pc, fp);
+        if (pc == 0u) pc = faultAddr;
+
+        ScratchWriter w(g_scratchBuf, sizeof(g_scratchBuf));
+        FormatSnapshotInto(
+            w, faultAddr, static_cast<uint32_t>(sig), /*asyncSignalSafe=*/true, pc, fp);
         WriteCrashFilePosix(w.Data(), w.Size());
-        // Release guard BEFORE chaining so non-fatal handlers (SafeMem siglongjmp / IL2CPP NRE)
+        // Release guard BEFORE chaining so non-fatal downstream handlers (e.g. IL2CPP NRE)
         // never leave CrashGuard permanently latched.
         g_inCrashHandler.store(false, std::memory_order_release);
     }
 
+    errno = savedErrno;
     if (g_chainPrevious.load(std::memory_order_acquire) && idx >= 0) {
         ChainPosixSignal(sig, info, uctx, g_prevSignals[idx]);
         return;
@@ -802,22 +1296,29 @@ bool Install(const CrashGuardOptions& opts) {
         return false;
     }
 
-    CopyNullTerminated(fullPath, g_crashPath, sizeof(g_crashPath));
+    // Populate inactive double-buffer slot first so concurrent crash handlers never read torn state.
+    const uint32_t curIdx  = g_activeConfigIdx.load(std::memory_order_relaxed) & 1u;
+    const uint32_t nextIdx = g_installed.load(std::memory_order_acquire) ? (curIdx ^ 1u) : 0u;
+    PreAllocatedConfig& nextCfg = g_configs[nextIdx];
+
+    CopyNullTerminated(fullPath, nextCfg.crashPath, sizeof(nextCfg.crashPath));
 #if SX_PLATFORM_WINDOWS
-    ConvertPathToWideWin(fullPath, g_crashPathW, kPathCap);
+    ConvertPathToWideWin(fullPath, nextCfg.crashPathW, kPathCap);
 #endif
 
-    CopyNullTerminated(Sx::Platform::Env::Summary(), g_envSummary, sizeof(g_envSummary));
+    CopyNullTerminated(Sx::Platform::Env::Summary(), nextCfg.envSummary, sizeof(nextCfg.envSummary));
     if (Sx::IsInitialized()) {
-        g_cachedModuleBase = Sx::ModuleBase();
+        nextCfg.cachedModuleBase = Sx::ModuleBase();
         CopyNullTerminated(Sx::Platform::Env::ModuleBuildId(Sx::Module()),
-                           g_cachedBuildId,
-                           sizeof(g_cachedBuildId));
+                           nextCfg.cachedBuildId,
+                           sizeof(nextCfg.cachedBuildId));
     } else {
-        g_cachedModuleBase = 0u;
-        g_cachedBuildId[0] = '\0';
+        nextCfg.cachedModuleBase = 0u;
+        nextCfg.cachedBuildId[0] = '\0';
     }
+    PopulateCachedModules(nextCfg);
 
+    g_activeConfigIdx.store(nextIdx, std::memory_order_release);
     g_chainPrevious.store(opts.chainPreviousHandler, std::memory_order_release);
     g_captureManagedStack.store(opts.captureManagedStack, std::memory_order_release);
 
@@ -837,9 +1338,36 @@ bool Install(const CrashGuardOptions& opts) {
 #if SX_PLATFORM_WINDOWS
     g_lastVehCode.store(0u, std::memory_order_relaxed);
     g_lastVehAddr.store(0u, std::memory_order_relaxed);
+
+    g_overflowStop.store(false, std::memory_order_release);
+    g_overflowReqEvent  = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_overflowDoneEvent = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (g_overflowReqEvent != nullptr && g_overflowDoneEvent != nullptr) {
+        SX_TRY {
+            OverflowThread() = std::thread(&StackOverflowWriterLoop);
+        } SX_CATCH_ALL {
+            ::CloseHandle(g_overflowReqEvent);
+            ::CloseHandle(g_overflowDoneEvent);
+            g_overflowReqEvent  = nullptr;
+            g_overflowDoneEvent = nullptr;
+        }
+    }
+
     g_vehHandle = ::AddVectoredExceptionHandler(0u, &WinVectoredExceptionHandler);
     g_prevUef   = ::SetUnhandledExceptionFilter(&WinUnhandledExceptionFilter);
 #elif SX_PLATFORM_POSIX
+    stack_t curStack{};
+    if (::sigaltstack(nullptr, &curStack) == 0 && (curStack.ss_flags & SS_DISABLE) != 0) {
+        stack_t altStack{};
+        altStack.ss_sp    = g_altSignalStack;
+        altStack.ss_size  = sizeof(g_altSignalStack);
+        altStack.ss_flags = 0;
+        if (::sigaltstack(&altStack, nullptr) == 0) {
+            g_altStackInstalled = true;
+            g_altStackThread    = ::pthread_self();
+        }
+    }
+
     for (size_t i = 0u; i < kTrackedSignalCount; ++i) {
         ::sigaction(kTrackedSignals[i], nullptr, &g_prevSignals[i]);
     }
@@ -881,6 +1409,30 @@ void Uninstall() {
     }
     ::SetUnhandledExceptionFilter(g_prevUef);
     g_prevUef = nullptr;
+
+    g_overflowStop.store(true, std::memory_order_release);
+    if (g_overflowReqEvent != nullptr) {
+        ::SetEvent(g_overflowReqEvent);
+    }
+    std::thread& ovThread = OverflowThread();
+    if (ovThread.joinable()) {
+        if (ovThread.get_id() == std::this_thread::get_id()) {
+            ovThread.detach();
+        } else {
+            SX_TRY {
+                ovThread.join();
+            } SX_CATCH_ALL {
+            }
+        }
+    }
+    if (g_overflowReqEvent != nullptr) {
+        ::CloseHandle(g_overflowReqEvent);
+        g_overflowReqEvent = nullptr;
+    }
+    if (g_overflowDoneEvent != nullptr) {
+        ::CloseHandle(g_overflowDoneEvent);
+        g_overflowDoneEvent = nullptr;
+    }
 #elif SX_PLATFORM_POSIX
     for (size_t i = 0u; i < kTrackedSignalCount; ++i) {
         struct sigaction cur{};
@@ -888,6 +1440,18 @@ void Uninstall() {
             (cur.sa_flags & SA_SIGINFO) != 0 &&
             cur.sa_sigaction == &PosixSignalHandler) {
             ::sigaction(kTrackedSignals[i], &g_prevSignals[i], nullptr);
+        }
+    }
+    if (g_altStackInstalled && ::pthread_equal(::pthread_self(), g_altStackThread) != 0) {
+        stack_t curStack{};
+        if (::sigaltstack(nullptr, &curStack) == 0 &&
+            curStack.ss_sp == g_altSignalStack &&
+            (curStack.ss_flags & SS_ONSTACK) == 0) {
+            stack_t dis{};
+            dis.ss_flags = SS_DISABLE;
+            if (::sigaltstack(&dis, nullptr) == 0) {
+                g_altStackInstalled = false;
+            }
         }
     }
 #endif
@@ -904,7 +1468,8 @@ bool IsInstalled() noexcept {
 
 std::string LastCrashPath() {
     std::lock_guard lock(g_stateMutex);
-    return std::string(g_crashPath);
+    const PreAllocatedConfig& cfg = g_configs[g_activeConfigIdx.load(std::memory_order_acquire) & 1u];
+    return std::string(cfg.crashPath);
 }
 
 std::string FormatDiagnosticsSnapshot(uintptr_t faultAddr, uint32_t code) {

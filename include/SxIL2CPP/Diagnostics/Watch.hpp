@@ -4,6 +4,7 @@
 #include "../Core/Types.hpp"
 #include "../Platform/Platform.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -95,6 +96,8 @@ using WriteHitCallback    = void (*)(const WriteHit& hit, void* userData);
 
 namespace Detail {
 struct FieldWatcherState;
+using PosixFaultPreFilterFn = bool (*)(int sig, const void* siginfo, void* uctx) noexcept;
+inline std::atomic<PosixFaultPreFilterFn> g_posixFaultPreFilter{nullptr};
 } // namespace Detail
 
 #if defined(SX_ENABLE_WATCH) && SX_ENABLE_WATCH

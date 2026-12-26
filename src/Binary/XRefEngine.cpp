@@ -118,16 +118,18 @@ bool DecodeModRm(const uint8_t* p,
     return true;
 }
 
-void DecodeX86Region(const uint8_t*       buf,
-                     size_t               len,
-                     uintptr_t            regionVa,
-                     bool                 is64,
-                     const ImageView&     view,
-                     const FunctionIndex* fnIdx,
-                     std::vector<XRef>&   outCode,
-                     std::vector<XRef>&   outData) {
-    size_t off = 0u;
-    while (off < len) {
+size_t DecodeX86Region(const uint8_t*       buf,
+                       size_t               len,
+                       size_t               stopMargin,
+                       uintptr_t            regionVa,
+                       bool                 is64,
+                       const ImageView&     view,
+                       const FunctionIndex* fnIdx,
+                       std::vector<XRef>&   outCode,
+                       std::vector<XRef>&   outData) {
+    const size_t decodeLimit = (len > stopMargin) ? (len - stopMargin) : 0u;
+    size_t       off         = 0u;
+    while (off < decodeLimit) {
         const size_t    insnStart = off;
         const uintptr_t insnVa    = regionVa + off;
 
@@ -220,12 +222,16 @@ void DecodeX86Region(const uint8_t*       buf,
                     continue;
                 }
                 off += mr.bytesConsumed;
-                if (op2 == 0x3Au && off < len) ++off; // imm8
+                if (op2 == 0x3Au) {
+                    if (off >= len) break;
+                    ++off; // imm8
+                }
                 continue;
             }
 
             // Long conditional jump Jcc rel32 (0F 80..8F)
             if (op2 >= 0x80u && op2 <= 0x8Fu) {
+                if (off + imm32Or16 > len) break;
                 off += imm32Or16;
                 continue;
             }
@@ -250,7 +256,8 @@ void DecodeX86Region(const uint8_t*       buf,
             if (op2 == 0x70u || op2 == 0x71u || op2 == 0x72u || op2 == 0x73u ||
                 op2 == 0xA4u || op2 == 0xACu || op2 == 0xBAu || op2 == 0xC2u ||
                 op2 == 0xC4u || op2 == 0xC5u || op2 == 0xC6u) {
-                if (off < len) ++off;
+                if (off >= len) break;
+                ++off;
             }
 
             if (is64 && mr.isRipRel) {
@@ -345,25 +352,29 @@ void DecodeX86Region(const uint8_t*       buf,
         }
 
         // 8. Remaining 1-byte opcodes with fixed immediate sizes
+        size_t trailImm = 0u;
         if ((op <= 0x3Cu && (op & 0x07u) == 4u) || op == 0x6Au ||
             (op >= 0x70u && op <= 0x7Fu) || op == 0xA8u ||
             (op >= 0xB0u && op <= 0xB7u) || op == 0xCDu ||
             op == 0xD4u || op == 0xD5u ||
             (op >= 0xE0u && op <= 0xE7u) || op == 0xEBu) {
-            off += 1u;
+            trailImm = 1u;
         } else if ((op <= 0x3Du && (op & 0x07u) == 5u) || op == 0xA9u) {
-            off += imm32Or16;
+            trailImm = imm32Or16;
         } else if (op == 0xA0u || op == 0xA1u || op == 0xA2u || op == 0xA3u) {
-            off += is64 ? (addrOverride ? 4u : 8u) : (addrOverride ? 2u : 4u);
+            trailImm = is64 ? (addrOverride ? 4u : 8u) : (addrOverride ? 2u : 4u);
         } else if (op == 0xC2u || op == 0xCAu) {
-            off += 2u;
+            trailImm = 2u;
         } else if (op == 0xC8u) {
-            off += 3u;
+            trailImm = 3u;
         } else if (op == 0x9Au || op == 0xEAu) {
-            off += imm32Or16 + 2u;
+            trailImm = imm32Or16 + 2u;
         }
+        if (off + trailImm > len) break;
+        off += trailImm;
         // Single-byte opcodes (50..5F push/pop, 90 nop, C3 ret, CC int3, etc.): already consumed 1 byte.
     }
+    return (off <= len) ? off : len;
 }
 
 // =============================================================================
@@ -376,16 +387,15 @@ struct AdrpRegState {
     bool     valid = false;
 };
 
-void DecodeArm64Region(const uint8_t*       buf,
-                       size_t               len,
-                       uintptr_t            regionVa,
-                       const ImageView&     view,
-                       const FunctionIndex* fnIdx,
-                       std::vector<XRef>&   outCode,
-                       std::vector<XRef>&   outData) {
-    std::array<AdrpRegState, 32> regs{};
-    uintptr_t                    lastFuncStart = 0u;
-
+void DecodeArm64Region(const uint8_t*                buf,
+                       size_t                        len,
+                       uintptr_t                     regionVa,
+                       const ImageView&              view,
+                       const FunctionIndex*          fnIdx,
+                       std::array<AdrpRegState, 32>& regs,
+                       uintptr_t&                    lastFuncStart,
+                       std::vector<XRef>&            outCode,
+                       std::vector<XRef>&            outData) {
     auto resetAll = [&]() noexcept {
         for (auto& r : regs) r.valid = false;
     };
@@ -492,20 +502,27 @@ void DecodeArm64Region(const uint8_t*       buf,
             continue;
         }
 
-        // 7. LDR/STR (unsigned offset) paired with ADRP base register Rn
-        const bool isGpUnsignedLoad  = (insn & 0x3BC00000u) == 0x39400000u; // LDRB/H/W/X
-        const bool isGpUnsignedStore = (insn & 0x3BC00000u) == 0x39000000u; // STRB/H/W/X
-        const bool isLdrswUnsigned   = (insn & 0xFFC00000u) == 0xB9800000u;
-        const bool isFpUnsignedLdr   = (insn & 0x3FC00000u) == 0x3D400000u;
-        const bool isFp128Ldr        = (insn & 0xFFC00000u) == 0x3DC00000u;
+        // 7. LDR/STR (unsigned offset) paired with ADRP base register Rn (bit 26 V=0 GP vs V=1 SIMD/FP)
+        const bool isGpUnsignedLoad  = (insn & 0x3FC00000u) == 0x39400000u; // LDRB/H/W/X
+        const bool isGpUnsignedStore = (insn & 0x3FC00000u) == 0x39000000u; // STRB/H/W/X
+        const bool isGpSignedLoadB   = (insn & 0xFF800000u) == 0x39800000u; // LDRSB
+        const bool isGpSignedLoadH   = (insn & 0xFF800000u) == 0x79800000u; // LDRSH
+        const bool isLdrswUnsigned   = (insn & 0xFFC00000u) == 0xB9800000u; // LDRSW
+        const bool isFpUnsignedLdr   = (insn & 0x3FC00000u) == 0x3D400000u; // LDR B/H/S/D
+        const bool isFpUnsignedStr   = (insn & 0x3FC00000u) == 0x3D000000u; // STR B/H/S/D
+        const bool isFp128Ldr        = (insn & 0xFFC00000u) == 0x3DC00000u; // LDR Q
+        const bool isFp128Str        = (insn & 0xFFC00000u) == 0x3D800000u; // STR Q
 
-        if (isGpUnsignedLoad || isGpUnsignedStore || isLdrswUnsigned || isFpUnsignedLdr || isFp128Ldr) {
+        if (isGpUnsignedLoad || isGpUnsignedStore || isGpSignedLoadB || isGpSignedLoadH ||
+            isLdrswUnsigned || isFpUnsignedLdr || isFpUnsignedStr || isFp128Ldr || isFp128Str) {
             const uint32_t rt    = insn & 0x1Fu;
             const uint32_t rn    = (insn >> 5u) & 0x1Fu;
             const uint64_t imm12 = (insn >> 10u) & 0xFFFu;
             uint32_t       shift = (insn >> 30u) & 0x3u;
-            if (isLdrswUnsigned) shift = 2u;
-            else if (isFp128Ldr) shift = 4u;
+            if (isGpSignedLoadB) shift = 0u;
+            else if (isGpSignedLoadH) shift = 1u;
+            else if (isLdrswUnsigned) shift = 2u;
+            else if (isFp128Ldr || isFp128Str) shift = 4u;
 
             if (rn < 31u && regs[rn].valid) {
                 const uint64_t target64 = regs[rn].page + (imm12 << shift);
@@ -516,14 +533,14 @@ void DecodeArm64Region(const uint8_t*       buf,
                     }
                 }
             }
-            if ((isGpUnsignedLoad || isLdrswUnsigned) && rt < 31u) {
+            if ((isGpUnsignedLoad || isGpSignedLoadB || isGpSignedLoadH || isLdrswUnsigned) && rt < 31u) {
                 regs[rt].valid = false;
             }
             continue;
         }
 
-        // 8. LDR (literal) Wt/Xt, label (0x01 1000 ...)
-        if ((insn & 0xBF000000u) == 0x18000000u) {
+        // 8. LDR / LDRSW (literal) Wt/Xt, label (exclude PRFM literal 0xD8000000)
+        if ((insn & 0xBF000000u) == 0x18000000u && (insn & 0xFF000000u) != 0xD8000000u) {
             const uint32_t rt     = insn & 0x1Fu;
             const int64_t  delta  = SignExtend((insn >> 5u) & 0x7FFFFu, 19u) * 4;
             uintptr_t      target = 0u;
@@ -534,12 +551,27 @@ void DecodeArm64Region(const uint8_t*       buf,
             continue;
         }
 
-        // 9. Conservatively invalidate Rd on common GP register-writing opcodes
+        // 9. Conservatively invalidate destination GP registers on data-processing and GP load opcodes
         const uint32_t op0 = (insn >> 25u) & 0xFu;
         if (op0 == 0x8u || op0 == 0x9u || op0 == 0x5u || op0 == 0xDu) {
             // Data processing immediate / register
             const uint32_t rd = insn & 0x1Fu;
             if (rd < 31u) regs[rd].valid = false;
+        } else if ((op0 & 0x5u) == 0x4u && ((insn >> 26u) & 0x1u) == 0u) {
+            // General-purpose Load/Store family (V == 0)
+            if ((insn & 0x3A000000u) == 0x28000000u) {
+                // LDP / LDPSW / LDNP (bit 22 L == 1) writes both Rt and Rt2
+                if (((insn >> 22u) & 0x1u) != 0u) {
+                    const uint32_t rt  = insn & 0x1Fu;
+                    const uint32_t rt2 = (insn >> 10u) & 0x1Fu;
+                    if (rt < 31u) regs[rt].valid = false;
+                    if (rt2 < 31u) regs[rt2].valid = false;
+                }
+            } else if (((insn >> 22u) & 0x3u) != 0u) {
+                // Non-store GP load (LDUR, reg-offset LDR, pre/post-index LDR, atomics/exclusives)
+                const uint32_t rt = insn & 0x1Fu;
+                if (rt < 31u) regs[rt].valid = false;
+            }
         }
     }
 }
@@ -562,8 +594,13 @@ void SortAndDeduplicateBySource(std::vector<XRef>& v) {
     v.erase(std::unique(v.begin(), v.end()), v.end());
 }
 
-bool ManagedStringEqualsUtf8NoFault(uintptr_t il2cppStrPtr, std::string_view utf8) noexcept {
-    if (il2cppStrPtr < 0x1000u || utf8.empty()) return false;
+bool DecodeManagedStringUtf8NoFault(uintptr_t              il2cppStrPtr,
+                                    size_t                 minUtf16Len,
+                                    size_t                 maxUtf16Len,
+                                    std::vector<char16_t>& u16Scratch,
+                                    std::string&           utf8Out) {
+    utf8Out.clear();
+    if (il2cppStrPtr < 0x1000u || maxUtf16Len == 0u) return false;
 
     const RuntimeLayout& lay = Layout();
     int32_t              len = 0;
@@ -573,43 +610,48 @@ bool ManagedStringEqualsUtf8NoFault(uintptr_t il2cppStrPtr, std::string_view utf
     }
     if (len <= 0 || len > 4096) return false;
 
-    // Fast ASCII/UTF-16 compare via SafeMem
-    std::vector<char16_t> chars(static_cast<size_t>(len));
+    const size_t ulen = static_cast<size_t>(len);
+    if (ulen < minUtf16Len || ulen > maxUtf16Len) return false;
+
+    u16Scratch.resize(ulen);
     if (!Platform::SafeMem::ReadNoFault(
             reinterpret_cast<const void*>(il2cppStrPtr + lay.stringCharsOffset),
-            chars.data(),
-            chars.size() * sizeof(char16_t))) {
+            u16Scratch.data(),
+            u16Scratch.size() * sizeof(char16_t))) {
         return false;
     }
 
-    std::string decoded;
-    decoded.reserve(chars.size());
-    for (size_t i = 0u; i < chars.size(); ++i) {
-        uint32_t cp = static_cast<uint32_t>(chars[i]);
-        if (cp >= 0xD800u && cp <= 0xDBFFu && (i + 1u) < chars.size()) {
-            const uint32_t lo = static_cast<uint32_t>(chars[i + 1u]);
-            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+    utf8Out.reserve(ulen);
+    for (size_t i = 0u; i < ulen; ++i) {
+        uint32_t cp = static_cast<uint32_t>(u16Scratch[i]);
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if ((i + 1u) < ulen && u16Scratch[i + 1u] >= 0xDC00u && u16Scratch[i + 1u] <= 0xDFFFu) {
+                const uint32_t lo = static_cast<uint32_t>(u16Scratch[++i]);
                 cp = 0x10000u + (((cp - 0xD800u) << 10u) | (lo - 0xDC00u));
-                ++i;
+            } else {
+                cp = 0xFFFDu;
             }
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
         }
+
         if (cp < 0x80u) {
-            decoded.push_back(static_cast<char>(cp));
+            utf8Out.push_back(static_cast<char>(cp));
         } else if (cp < 0x800u) {
-            decoded.push_back(static_cast<char>(0xC0u | (cp >> 6u)));
-            decoded.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            utf8Out.push_back(static_cast<char>(0xC0u | (cp >> 6u)));
+            utf8Out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
         } else if (cp < 0x10000u) {
-            decoded.push_back(static_cast<char>(0xE0u | (cp >> 12u)));
-            decoded.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
-            decoded.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            utf8Out.push_back(static_cast<char>(0xE0u | (cp >> 12u)));
+            utf8Out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+            utf8Out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
         } else {
-            decoded.push_back(static_cast<char>(0xF0u | (cp >> 18u)));
-            decoded.push_back(static_cast<char>(0x80u | ((cp >> 12u) & 0x3Fu)));
-            decoded.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
-            decoded.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            utf8Out.push_back(static_cast<char>(0xF0u | (cp >> 18u)));
+            utf8Out.push_back(static_cast<char>(0x80u | ((cp >> 12u) & 0x3Fu)));
+            utf8Out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+            utf8Out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
         }
     }
-    return decoded == utf8;
+    return true;
 }
 
 } // namespace
@@ -627,30 +669,87 @@ XRefEngine XRefEngine::Build(const ImageView& view, const FunctionIndex* fnIdx) 
     eng.arch_  = view.Arch();
 
     std::vector<uint8_t> buf;
-    constexpr size_t     kChunk = 256u * 1024u;
+    constexpr size_t     kChunk    = 256u * 1024u;
+    constexpr size_t     kPageSize = 4096u;
+    constexpr size_t     kX86Guard = 15u; // Max x86/x64 instruction length
 
     for (const SegmentView& seg : view.Segments()) {
         if (!seg.executable || !seg.readable || seg.Empty()) continue;
 
+        std::array<AdrpRegState, 32> armRegs{};
+        uintptr_t                    lastFuncStart = 0u;
+
+        auto resetArmState = [&]() noexcept {
+            for (auto& r : armRegs) r.valid = false;
+            lastFuncStart = 0u;
+        };
+
+        auto decodeContiguousSpan = [&](const uint8_t* spanBuf,
+                                        size_t         spanLen,
+                                        uintptr_t      spanVa,
+                                        bool           isFinalSpan) -> size_t {
+            if (eng.arch_ == BinaryArch::Arm64) {
+                const size_t aligned = spanLen & ~size_t{3u};
+                if (aligned > 0u) {
+                    DecodeArm64Region(spanBuf, aligned, spanVa, view, fnIdx,
+                                      armRegs, lastFuncStart,
+                                      eng.codeByTarget_, eng.dataByTarget_);
+                }
+                return isFinalSpan ? spanLen : aligned;
+            }
+            if (eng.arch_ == BinaryArch::X64 || eng.arch_ == BinaryArch::X86) {
+                const bool   is64   = (eng.arch_ == BinaryArch::X64);
+                const size_t margin = (!isFinalSpan && spanLen > kX86Guard) ? kX86Guard : 0u;
+                const size_t used   = DecodeX86Region(spanBuf, spanLen, margin, spanVa, is64, view, fnIdx,
+                                                      eng.codeByTarget_, eng.dataByTarget_);
+                return (used > 0u) ? used : spanLen;
+            }
+            return spanLen;
+        };
+
+        buf.resize(kChunk);
         size_t offset = 0u;
         while (offset < seg.size) {
-            const size_t    toRead = (std::min)(kChunk, seg.size - offset);
-            const uintptr_t va     = seg.base + offset;
-            buf.resize(toRead);
+            const size_t    toRead      = (std::min)(kChunk, seg.size - offset);
+            const uintptr_t va          = seg.base + offset;
+            const bool      atSegTail   = (offset + toRead >= seg.size);
 
             if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(va), buf.data(), toRead)) {
-                if (eng.arch_ == BinaryArch::Arm64) {
-                    DecodeArm64Region(buf.data(), toRead, va, view, fnIdx,
-                                      eng.codeByTarget_, eng.dataByTarget_);
-                } else if (eng.arch_ == BinaryArch::X64) {
-                    DecodeX86Region(buf.data(), toRead, va, true, view, fnIdx,
-                                    eng.codeByTarget_, eng.dataByTarget_);
-                } else if (eng.arch_ == BinaryArch::X86) {
-                    DecodeX86Region(buf.data(), toRead, va, false, view, fnIdx,
-                                    eng.codeByTarget_, eng.dataByTarget_);
+                const size_t consumed = decodeContiguousSpan(buf.data(), toRead, va, atSegTail);
+                offset += (consumed > 0u) ? consumed : toRead;
+            } else {
+                // Page-by-page coalescing fallback so a single unmapped/guard page never
+                // drops an entire 256 KiB chunk of code XRefs.
+                size_t pageOff  = 0u;
+                size_t runStart = 0u;
+                size_t runLen   = 0u;
+                while (pageOff < toRead) {
+                    const size_t pageLen = (std::min)(kPageSize, toRead - pageOff);
+                    if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(va + pageOff),
+                                                       buf.data() + runLen,
+                                                       pageLen)) {
+                        if (runLen == 0u) runStart = pageOff;
+                        runLen += pageLen;
+                    } else {
+                        if (runLen > 0u) {
+                            (void)decodeContiguousSpan(buf.data(), runLen, va + runStart, true);
+                            runLen = 0u;
+                        }
+                        resetArmState();
+                    }
+                    pageOff += pageLen;
                 }
+                if (runLen > 0u) {
+                    const bool runReachesSegEnd = atSegTail && (runStart + runLen == toRead);
+                    const size_t consumed =
+                        decodeContiguousSpan(buf.data(), runLen, va + runStart, runReachesSegEnd);
+                    if (!runReachesSegEnd && (runStart + consumed < toRead)) {
+                        offset += runStart + consumed;
+                        continue;
+                    }
+                }
+                offset += toRead;
             }
-            offset += toRead;
         }
     }
 
@@ -685,7 +784,10 @@ std::vector<uintptr_t> XRefEngine::FindCalleesOf(FunctionRange range) const {
         codeBySource_.begin(), codeBySource_.end(), range.start,
         [](const XRef& x, uintptr_t key) noexcept { return x.fromVa < key; });
     while (it != codeBySource_.end() && it->fromVa < range.end) {
-        out.push_back(it->targetVa);
+        // Exclude intra-range local basic-block branches while keeping direct calls and external tail-jumps.
+        if (it->kind == XRefKind::Call || !range.Contains(it->targetVa)) {
+            out.push_back(it->targetVa);
+        }
         ++it;
     }
 
@@ -789,37 +891,59 @@ std::vector<XRef> XRefEngine::FindXRefsToString(std::string_view          utf8,
         const std::vector<size_t> indices = meta->FindStringLiteralIndices(utf8);
         if (!indices.empty()) {
             std::unordered_set<std::string> matchedLiterals;
-            matchedLiterals.reserve(indices.size());
+            matchedLiterals.reserve(indices.size() * 2u);
+            size_t minUtf16Len = (std::numeric_limits<size_t>::max)();
+            size_t maxUtf16Len = 0u;
             for (size_t idx : indices) {
                 std::string lit = meta->GetStringLiteral(idx);
                 if (!lit.empty()) {
+                    const size_t minU16 = (lit.size() + 3u) / 4u;
+                    const size_t maxU16 = lit.size();
+                    if (minU16 < minUtf16Len) minUtf16Len = minU16;
+                    if (maxU16 > maxUtf16Len) maxUtf16Len = maxU16;
                     matchedLiterals.insert(std::move(lit));
                 }
             }
 
-            // 2a. Check if any DataRefs target live Il2CppString* globals whose managed content matches
-            //     one of the resolved GlobalMetadata string literals.
+            // 2a. Check writable data-segment Il2CppString* slots in O(1) via hash lookup,
+            //     decoding each unique pointer at most once with reused scratch buffers.
             if (!matchedLiterals.empty() && !dataByTarget_.empty()) {
+                std::unordered_set<uintptr_t> matchedPtrs;
+                std::unordered_set<uintptr_t> rejectedPtrs;
+                std::vector<char16_t>         u16Scratch;
+                std::string                   decodedUtf8;
+
                 uintptr_t lastTarget = 0u;
                 for (const XRef& dr : dataByTarget_) {
                     if (dr.targetVa == lastTarget) continue;
                     lastTarget = dr.targetVa;
 
                     const SegmentView* seg = view_.FindSegmentContaining(dr.targetVa);
-                    if (!seg || !seg->readable || seg->executable) continue;
+                    if (!seg || !seg->readable || !seg->writable || seg->executable) continue;
 
                     uintptr_t ptrVal = 0u;
                     if (!Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(dr.targetVa), ptrVal)) {
                         continue;
                     }
-                    if (ptrVal < 0x1000u) continue;
+                    if (ptrVal < 0x1000u || rejectedPtrs.find(ptrVal) != rejectedPtrs.end()) {
+                        continue;
+                    }
 
-                    for (const std::string& lit : matchedLiterals) {
-                        if (ManagedStringEqualsUtf8NoFault(ptrVal, lit)) {
-                            const std::vector<XRef> hits = FindDataRefsTo(dr.targetVa);
-                            refs.insert(refs.end(), hits.begin(), hits.end());
-                            break;
+                    bool isMatch = (matchedPtrs.find(ptrVal) != matchedPtrs.end());
+                    if (!isMatch) {
+                        if (DecodeManagedStringUtf8NoFault(ptrVal, minUtf16Len, maxUtf16Len,
+                                                           u16Scratch, decodedUtf8) &&
+                            matchedLiterals.find(decodedUtf8) != matchedLiterals.end()) {
+                            matchedPtrs.insert(ptrVal);
+                            isMatch = true;
+                        } else {
+                            rejectedPtrs.insert(ptrVal);
                         }
+                    }
+
+                    if (isMatch) {
+                        const std::vector<XRef> hits = FindDataRefsTo(dr.targetVa);
+                        refs.insert(refs.end(), hits.begin(), hits.end());
                     }
                 }
             }

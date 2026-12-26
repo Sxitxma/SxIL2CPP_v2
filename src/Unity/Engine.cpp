@@ -4,6 +4,9 @@
 #include "../../include/SxIL2CPP/API/Type.hpp"
 #include "../../include/SxIL2CPP/Core/Bindings.hpp"
 #include "../../include/SxIL2CPP/Core/CacheRegistry.hpp"
+#include "../../include/SxIL2CPP/Core/Exports.hpp"
+#include "../../include/SxIL2CPP/Core/GcHandle.hpp"
+#include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Core/RuntimeLayout.hpp"
 
 #include <mutex>
@@ -15,6 +18,9 @@ namespace {
 
 template <typename Ret, typename... Args, typename Obj, typename... CallArgs>
 Ret CallFast(const BoundMethod<Ret(Args...)>& bm, const Obj& inst, CallArgs&&... args) noexcept {
+    if (!Sx::IsInitialized()) {
+        if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
+    }
     const MethodInfo* m = bm.Raw();
     if (!m) {
         if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
@@ -38,6 +44,9 @@ Ret CallFast(const BoundMethod<Ret(Args...)>& bm, const Obj& inst, CallArgs&&...
 
 template <typename Ret, typename... Args, typename... CallArgs>
 Ret CallFastStatic(const BoundMethod<Ret(Args...)>& bm, CallArgs&&... args) noexcept {
+    if (!Sx::IsInitialized()) {
+        if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
+    }
     const MethodInfo* m = bm.Raw();
     if (!m) {
         if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
@@ -57,6 +66,36 @@ Ret CallFastStatic(const BoundMethod<Ret(Args...)>& bm, CallArgs&&... args) noex
     } else {
         return bm.InvokeStatic(std::forward<CallArgs>(args)...);
     }
+}
+
+// Safe value-type `Scene` instance method invoker:
+// - Direct AOT `methodPointer` expects unboxed `Scene*` (`&h`, zero GC allocation).
+// - Fallback `il2cpp_runtime_invoke` ALWAYS expects a BOXED `Il2CppObject*` (`il2cpp_value_box`)!
+template <typename Ret>
+Ret CallSceneMethod(const BoundMethod<Ret()>& bm, Il2CppClass* sceneCls, int32_t handleVal) noexcept {
+    if (!Sx::IsInitialized()) {
+        return Ret{};
+    }
+    const MethodInfo* m = bm.Raw();
+    if (!m) {
+        return Ret{};
+    }
+    int32_t h = handleVal;
+    const Il2CppMethodPointer ptr = *reinterpret_cast<const Il2CppMethodPointer*>(m);
+    if (ptr) {
+        return bm.CallDirect(&h);
+    }
+
+    const Exports& ex = GetExports();
+    if (!sceneCls || !ex.il2cpp_value_box) {
+        return Ret{};
+    }
+    Il2CppObject* boxed = ex.il2cpp_value_box(sceneCls, &h);
+    if (!boxed) {
+        return Ret{};
+    }
+    Sx::GcRoot<Il2CppObject> boxGuard(boxed);
+    return bm.Invoke(boxGuard.Valid() ? boxGuard.Get() : boxed);
 }
 
 template <typename HandleT>
@@ -301,7 +340,9 @@ struct EngineBindings {
     BoundMethod<Il2CppObject*()>              camCurrent{cameraClass, "get_current", 0};
     BoundMethod<int32_t()>                    camAllCount{cameraClass, "get_allCamerasCount", 0};
     BoundMethod<Vector3(Vector3)>             camWorldToScreen{cameraClass, "WorldToScreenPoint", 1};
+    BoundMethod<Vector3(Vector3, int32_t)>    camWorldToScreen2{cameraClass, "WorldToScreenPoint", 2};
     BoundMethod<Vector3(Vector3)>             camScreenToWorld{cameraClass, "ScreenToWorldPoint", 1};
+    BoundMethod<Vector3(Vector3, int32_t)>    camScreenToWorld2{cameraClass, "ScreenToWorldPoint", 2};
     BoundMethod<Matrix4x4()>                  camWorldToCamera{cameraClass, "get_worldToCameraMatrix", 0};
     BoundMethod<Matrix4x4()>                  camProjection{cameraClass, "get_projectionMatrix", 0};
     BoundMethod<Rect()>                       camPixelRect{cameraClass, "get_pixelRect", 0};
@@ -395,7 +436,8 @@ struct EngineBindings {
 
         cameraClass.Reset();
         camMain.Reset(); camCurrent.Reset(); camAllCount.Reset();
-        camWorldToScreen.Reset(); camScreenToWorld.Reset();
+        camWorldToScreen.Reset(); camWorldToScreen2.Reset();
+        camScreenToWorld.Reset(); camScreenToWorld2.Reset();
         camWorldToCamera.Reset(); camProjection.Reset();
         camPixelRect.Reset(); camNormalizedRect.Reset(); camTargetTexture.Reset();
         camGetFov.Reset(); camSetFov.Reset(); camNearClip.Reset(); camFarClip.Reset();
@@ -426,7 +468,8 @@ EngineBindings& GetEngineBindings() {
     return bindings;
 }
 
-GameObject FindRootInScenes(std::string_view rootName) {
+void CollectRootsInScenes(std::string_view rootName, std::vector<GameObject>& outRoots) {
+    if (!Sx::IsInitialized()) return;
     const int32_t count = SceneManager::SceneCount();
     if (count > 0) {
         for (int32_t i = 0; i < count; ++i) {
@@ -434,7 +477,7 @@ GameObject FindRootInScenes(std::string_view rootName) {
             if (!sc.Valid() || !sc.IsLoaded()) continue;
             for (const GameObject& root : sc.GetRootGameObjects()) {
                 if (root.IsAlive() && root.Name() == rootName) {
-                    return root;
+                    outRoots.push_back(root);
                 }
             }
         }
@@ -443,12 +486,43 @@ GameObject FindRootInScenes(std::string_view rootName) {
         if (active.Valid()) {
             for (const GameObject& root : active.GetRootGameObjects()) {
                 if (root.IsAlive() && root.Name() == rootName) {
-                    return root;
+                    outRoots.push_back(root);
                 }
             }
         }
     }
-    return {};
+}
+
+GameObject WalkRelativeTransformPath(Transform cur, std::string_view rest) noexcept {
+    if (!cur.IsAlive()) return {};
+    if (rest.empty()) return cur.GetGameObject();
+
+    // Fast path: Unity Transform::Find natively resolves relative "HUD/HealthBar"
+    // paths including inactive children when no duplicate slashes exist.
+    if (rest.find("//") == std::string_view::npos) {
+        if (const Transform found = cur.Find(rest); found.IsAlive()) {
+            return found.GetGameObject();
+        }
+    }
+
+    // Segment-by-segment walk (handles normalized paths and custom hierarchies).
+    std::string_view remaining = rest;
+    while (!remaining.empty() && cur.IsAlive()) {
+        while (!remaining.empty() && remaining.front() == '/') {
+            remaining.remove_prefix(1);
+        }
+        if (remaining.empty()) break;
+        const size_t nextSlash = remaining.find('/');
+        const std::string_view seg = (nextSlash == std::string_view::npos)
+            ? remaining
+            : remaining.substr(0, nextSlash);
+        cur = cur.Find(seg);
+        if (nextSlash == std::string_view::npos) {
+            break;
+        }
+        remaining.remove_prefix(nextSlash + 1);
+    }
+    return cur.IsAlive() ? cur.GetGameObject() : GameObject{};
 }
 
 } // namespace
@@ -508,7 +582,7 @@ Transform Transform::Parent() const noexcept {
     return IsAlive() ? Transform(CallFast(GetEngineBindings().tGetParent, raw_)) : Transform{};
 }
 void Transform::SetParent(Transform parent, bool worldPositionStays) const noexcept {
-    if (!IsAlive()) return;
+    if (!Sx::IsInitialized() || !IsAlive()) return;
     Il2CppObject* parentRaw = parent.IsAlive() ? parent.Raw() : nullptr;
     auto& b = GetEngineBindings();
     if (b.tSetParent2.Valid()) {
@@ -523,7 +597,7 @@ int32_t Transform::ChildCount() const noexcept {
     return IsAlive() ? CallFast(GetEngineBindings().tGetChildCount, raw_) : 0;
 }
 Transform Transform::GetChild(int32_t index) const noexcept {
-    if (!IsAlive() || index < 0) return {};
+    if (!Sx::IsInitialized() || !IsAlive() || index < 0) return {};
     auto& b = GetEngineBindings();
     if (b.tGetChildCount.Valid()) {
         if (index >= CallFast(b.tGetChildCount, raw_)) return {};
@@ -532,7 +606,7 @@ Transform Transform::GetChild(int32_t index) const noexcept {
     return Transform(b.tGetChild.Invoke(raw_, index));
 }
 Transform Transform::Find(std::string_view name) const noexcept {
-    if (!IsAlive() || name.empty()) return {};
+    if (!Sx::IsInitialized() || !IsAlive() || name.empty()) return {};
     return Transform(GetEngineBindings().tFind.Invoke(raw_, name));
 }
 GameObject Transform::GetGameObject() const noexcept {
@@ -570,43 +644,42 @@ bool Behaviour::IsActiveAndEnabled() const noexcept {
 // Scene
 // -----------------------------------------------------------------------------
 bool Scene::Valid() const noexcept {
-    if (handle == 0) return false;
+    if (handle == 0 || !Sx::IsInitialized()) return false;
     auto& b = GetEngineBindings();
     if (b.sceneIsValid.Valid()) {
-        int32_t h = handle;
-        return CallFast(b.sceneIsValid, &h);
+        return CallSceneMethod(b.sceneIsValid, b.sceneClass.Raw(), handle);
     }
     return true;
 }
 std::string Scene::Name() const {
     if (!Valid()) return {};
-    int32_t h = handle;
-    return System::String(CallFast(GetEngineBindings().sceneGetName, &h)).ToUtf8();
+    auto& b = GetEngineBindings();
+    return System::String(CallSceneMethod(b.sceneGetName, b.sceneClass.Raw(), handle)).ToUtf8();
 }
 std::string Scene::Path() const {
     if (!Valid()) return {};
-    int32_t h = handle;
-    return System::String(CallFast(GetEngineBindings().sceneGetPath, &h)).ToUtf8();
+    auto& b = GetEngineBindings();
+    return System::String(CallSceneMethod(b.sceneGetPath, b.sceneClass.Raw(), handle)).ToUtf8();
 }
 int32_t Scene::BuildIndex() const noexcept {
     if (!Valid()) return -1;
-    int32_t h = handle;
-    return CallFast(GetEngineBindings().sceneGetBuildIndex, &h);
+    auto& b = GetEngineBindings();
+    return CallSceneMethod(b.sceneGetBuildIndex, b.sceneClass.Raw(), handle);
 }
 bool Scene::IsLoaded() const noexcept {
     if (!Valid()) return false;
-    int32_t h = handle;
-    return CallFast(GetEngineBindings().sceneGetIsLoaded, &h);
+    auto& b = GetEngineBindings();
+    return CallSceneMethod(b.sceneGetIsLoaded, b.sceneClass.Raw(), handle);
 }
 int32_t Scene::RootCount() const noexcept {
     if (!Valid()) return 0;
-    int32_t h = handle;
-    return CallFast(GetEngineBindings().sceneGetRootCount, &h);
+    auto& b = GetEngineBindings();
+    return CallSceneMethod(b.sceneGetRootCount, b.sceneClass.Raw(), handle);
 }
 std::vector<GameObject> Scene::GetRootGameObjects() const {
     if (!Valid()) return {};
-    int32_t h = handle;
-    Il2CppArray* arr = GetEngineBindings().sceneGetRootGameObjects.Invoke(&h);
+    auto& b = GetEngineBindings();
+    Il2CppArray* arr = CallSceneMethod(b.sceneGetRootGameObjects, b.sceneClass.Raw(), handle);
     return CollectAliveHandles<GameObject>(arr);
 }
 
@@ -636,17 +709,17 @@ std::string GameObject::Tag() const {
     return System::String(CallFast(GetEngineBindings().goGetTag, raw_)).ToUtf8();
 }
 Component GameObject::GetComponent(Sx::Class componentClass) const noexcept {
-    if (!IsAlive() || !componentClass.Valid()) return {};
+    if (!Sx::IsInitialized() || !IsAlive() || !componentClass.Valid()) return {};
     const Sx::Object typeObj = componentClass.GetType().ReflectionObject();
     if (!typeObj.Valid()) return {};
     return Component(GetEngineBindings().goGetComponentByType.Invoke(raw_, typeObj.Raw()));
 }
 Component GameObject::GetComponentByName(std::string_view typeName) const noexcept {
-    if (!IsAlive() || typeName.empty()) return {};
+    if (!Sx::IsInitialized() || !IsAlive() || typeName.empty()) return {};
     return Component(GetEngineBindings().goGetComponentByName.Invoke(raw_, typeName));
 }
 std::vector<Component> GameObject::GetComponents(Sx::Class componentClass) const {
-    if (!IsAlive() || !componentClass.Valid()) return {};
+    if (!Sx::IsInitialized() || !IsAlive() || !componentClass.Valid()) return {};
     const Sx::Object typeObj = componentClass.GetType().ReflectionObject();
     if (!typeObj.Valid()) return {};
     Il2CppArray* arr = GetEngineBindings().goGetComponentsByType.Invoke(raw_, typeObj.Raw());
@@ -654,7 +727,7 @@ std::vector<Component> GameObject::GetComponents(Sx::Class componentClass) const
 }
 std::vector<Component> GameObject::GetComponentsInChildren(Sx::Class componentClass,
                                                            bool includeInactive) const {
-    if (!IsAlive() || !componentClass.Valid()) return {};
+    if (!Sx::IsInitialized() || !IsAlive() || !componentClass.Valid()) return {};
     const Sx::Object typeObj = componentClass.GetType().ReflectionObject();
     if (!typeObj.Valid()) return {};
     auto& b = GetEngineBindings();
@@ -668,7 +741,7 @@ std::vector<Component> GameObject::GetComponentsInChildren(Sx::Class componentCl
 }
 Component GameObject::GetComponentInParent(Sx::Class componentClass,
                                            bool includeInactive) const noexcept {
-    if (!IsAlive() || !componentClass.Valid()) return {};
+    if (!Sx::IsInitialized() || !IsAlive() || !componentClass.Valid()) return {};
     const Sx::Object typeObj = componentClass.GetType().ReflectionObject();
     if (!typeObj.Valid()) return {};
     auto& b = GetEngineBindings();
@@ -681,11 +754,13 @@ Component GameObject::GetComponentInParent(Sx::Class componentClass,
     return {};
 }
 GameObject GameObject::Find(std::string_view name) noexcept {
-    if (name.empty()) return {};
+    if (name.empty() || !Sx::IsInitialized()) return {};
     return GameObject(GetEngineBindings().goFind.InvokeStatic(name));
 }
 GameObject GameObject::FindByPath(std::string_view path) noexcept {
-    try {
+    if (!Sx::IsInitialized()) return {};
+    SX_TRY {
+        const bool anchoredAtRoot = !path.empty() && path.front() == '/';
         while (!path.empty() && path.front() == '/') {
             path.remove_prefix(1);
         }
@@ -696,10 +771,23 @@ GameObject GameObject::FindByPath(std::string_view path) noexcept {
 
         const size_t slash = path.find('/');
         if (slash == std::string_view::npos) {
+            std::vector<GameObject> roots;
+            if (anchoredAtRoot) {
+                CollectRootsInScenes(path, roots);
+                if (!roots.empty()) {
+                    return roots.front();
+                }
+            }
             if (const GameObject direct = GameObject::Find(path); direct.IsAlive()) {
                 return direct;
             }
-            return FindRootInScenes(path);
+            if (!anchoredAtRoot) {
+                CollectRootsInScenes(path, roots);
+                if (!roots.empty()) {
+                    return roots.front();
+                }
+            }
+            return {};
         }
 
         const std::string_view rootName = path.substr(0, slash);
@@ -708,55 +796,41 @@ GameObject GameObject::FindByPath(std::string_view path) noexcept {
             rest.remove_prefix(1);
         }
 
-        GameObject root = GameObject::Find(rootName);
-        if (!root.IsAlive()) {
-            root = FindRootInScenes(rootName);
-        }
-
-        if (root.IsAlive()) {
+        // 1. Search all matching scene roots first (handles inactive roots, duplicate root
+        //    names across scenes, and prevents unrelated deep active children named `rootName`
+        //    from shadowing the real scene root).
+        std::vector<GameObject> roots;
+        CollectRootsInScenes(rootName, roots);
+        for (const GameObject& root : roots) {
+            if (!root.IsAlive()) continue;
             if (rest.empty()) {
                 return root;
             }
-            Transform cur = root.GetTransform();
-            if (cur.IsAlive()) {
-                // Fast path: Unity Transform::Find natively resolves relative "HUD/HealthBar"
-                // paths including inactive children when no duplicate slashes exist.
-                if (rest.find("//") == std::string_view::npos) {
-                    if (const Transform found = cur.Find(rest); found.IsAlive()) {
-                        return found.GetGameObject();
-                    }
+            if (const GameObject hit = WalkRelativeTransformPath(root.GetTransform(), rest); hit.IsAlive()) {
+                return hit;
+            }
+        }
+
+        // 2. If not anchored at '/', fall back to non-root active hierarchy lookup.
+        if (!anchoredAtRoot) {
+            if (const GameObject nonRoot = GameObject::Find(rootName); nonRoot.IsAlive()) {
+                if (rest.empty()) {
+                    return nonRoot;
                 }
-                // Segment-by-segment walk (handles normalized paths and custom hierarchies).
-                std::string_view remaining = rest;
-                while (!remaining.empty() && cur.IsAlive()) {
-                    while (!remaining.empty() && remaining.front() == '/') {
-                        remaining.remove_prefix(1);
-                    }
-                    if (remaining.empty()) break;
-                    const size_t nextSlash = remaining.find('/');
-                    const std::string_view seg = (nextSlash == std::string_view::npos)
-                        ? remaining
-                        : remaining.substr(0, nextSlash);
-                    cur = cur.Find(seg);
-                    if (nextSlash == std::string_view::npos) {
-                        break;
-                    }
-                    remaining.remove_prefix(nextSlash + 1);
-                }
-                if (cur.IsAlive()) {
-                    return cur.GetGameObject();
+                if (const GameObject hit = WalkRelativeTransformPath(nonRoot.GetTransform(), rest); hit.IsAlive()) {
+                    return hit;
                 }
             }
         }
 
         return GameObject::Find(path);
-    } catch (...) {
+    } SX_CATCH_ALL {
         return {};
     }
 }
 std::vector<UnityObject> GameObject::FindObjectsByType(Sx::Class typeClass,
                                                        bool includeInactive) {
-    if (!typeClass.Valid()) return {};
+    if (!Sx::IsInitialized() || !typeClass.Valid()) return {};
     const Sx::Object typeObj = typeClass.GetType().ReflectionObject();
     if (!typeObj.Valid()) return {};
 
@@ -805,10 +879,28 @@ int32_t Camera::AllCamerasCount() noexcept {
     return CallFastStatic(GetEngineBindings().camAllCount);
 }
 Vector3 Camera::WorldToScreenPoint(const Vector3& worldPos) const noexcept {
-    return IsAlive() ? CallFast(GetEngineBindings().camWorldToScreen, raw_, worldPos) : Vector3::Zero();
+    if (!Sx::IsInitialized() || !IsAlive()) return Vector3::Zero();
+    auto& b = GetEngineBindings();
+    if (b.camWorldToScreen.Valid()) {
+        return CallFast(b.camWorldToScreen, raw_, worldPos);
+    }
+    if (b.camWorldToScreen2.Valid()) {
+        // MonoOrStereoscopicEye.Mono = 2
+        return CallFast(b.camWorldToScreen2, raw_, worldPos, 2);
+    }
+    return Vector3::Zero();
 }
 Vector3 Camera::ScreenToWorldPoint(const Vector3& screenPos) const noexcept {
-    return IsAlive() ? CallFast(GetEngineBindings().camScreenToWorld, raw_, screenPos) : Vector3::Zero();
+    if (!Sx::IsInitialized() || !IsAlive()) return Vector3::Zero();
+    auto& b = GetEngineBindings();
+    if (b.camScreenToWorld.Valid()) {
+        return CallFast(b.camScreenToWorld, raw_, screenPos);
+    }
+    if (b.camScreenToWorld2.Valid()) {
+        // MonoOrStereoscopicEye.Mono = 2
+        return CallFast(b.camScreenToWorld2, raw_, screenPos, 2);
+    }
+    return Vector3::Zero();
 }
 Matrix4x4 Camera::WorldToCameraMatrix() const noexcept {
     return IsAlive() ? CallFast(GetEngineBindings().camWorldToCamera, raw_) : Matrix4x4::Identity();
@@ -912,7 +1004,7 @@ int32_t SceneManager::SceneCount() noexcept {
     return CallFastStatic(GetEngineBindings().smSceneCount);
 }
 Scene SceneManager::SceneAt(int32_t index) noexcept {
-    if (index < 0) return {};
+    if (index < 0 || !Sx::IsInitialized()) return {};
     auto& b = GetEngineBindings();
     if (b.smSceneCount.Valid()) {
         if (index >= CallFastStatic(b.smSceneCount)) return {};
@@ -924,11 +1016,11 @@ std::string SceneManager::ActiveSceneName() {
     return ActiveScene().Name();
 }
 void SceneManager::LoadScene(std::string_view sceneName) noexcept {
-    if (sceneName.empty()) return;
+    if (sceneName.empty() || !Sx::IsInitialized()) return;
     GetEngineBindings().smLoadSceneByName.InvokeStatic(sceneName);
 }
 void SceneManager::LoadScene(int32_t sceneBuildIndex) noexcept {
-    if (sceneBuildIndex < 0) return;
+    if (sceneBuildIndex < 0 || !Sx::IsInitialized()) return;
     GetEngineBindings().smLoadSceneByIndex.InvokeStatic(sceneBuildIndex);
 }
 

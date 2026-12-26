@@ -4,7 +4,7 @@ A cross-platform **C++20 toolkit for Unity IL2CPP games** (Unity 2018 through Un
 
 ## What It Offers
 
-- **Drop-In or Modular Headers:** Include everything with `#include "./SxIL2CPP_v2/include.h"` or pick smaller headers (`core.h`..`dumper.h`) — no extra `-I` flags needed, and no OS SDK or heavy STL headers leaked.
+- **Drop-In or Modular Headers:** Include everything with `#include "./SxIL2CPP_v2/include.h"` or pick smaller headers (`core.h`..`devbridge.h`) — no extra `-I` flags needed, and no OS SDK or heavy STL headers leaked.
 - **C#-Style Types & GC Safety:** Write natural C# values (`Sx::String`, `Sx::Array`, `Sx::List`, `Sx::Dictionary`, `Sx::HashSet`, `Sx::Queue`, `Sx::Stack`, `Sx::ManagedCallback`) with automatic GC write barriers (`GcWriteField`) and RAII GC handles (`GcRoot`, `GcPinned`, `GcWeakRef`).
 - **Obfuscation-Safe Class Wrappers:** Build pointer-sized C++20 wrappers (`Sx::Mirror`) and cached `BindingSet` tables using structural queries (`ClassQuery`, `FieldQuery`, `MethodQuery`) instead of brittle raw names.
 - **Zero-Slot-First Hooking:** `SmartRouter` picks `ICall` and `VTable` hooks first (0 native slots) before using `MinHook`, `Dobby`, `Titanox`, or `Substrate`, and `HookHub` lets multiple listeners share one hook slot.
@@ -38,8 +38,11 @@ A cross-platform **C++20 toolkit for Unity IL2CPP games** (Unity 2018 through Un
 // #include "./SxIL2CPP_v2/system.h"    // api.h + String, Array, List, Dictionary, Delegate
 // #include "./SxIL2CPP_v2/unity.h"     // system.h + UnityObject, Lifecycle, Snapshot, Camera
 // #include "./SxIL2CPP_v2/hooks.h"     // core.h + Hook, VTableHook, HookHub, SmartRouter
-// #include "./SxIL2CPP_v2/inspector.h" // api.h + ObjectInspector, ObjectScanner
-// #include "./SxIL2CPP_v2/dumper.h"    // Standalone dumper (does not require Sx::Init())
+// #include "./SxIL2CPP_v2/inspector.h"   // api.h + ObjectInspector, ObjectScanner
+// #include "./SxIL2CPP_v2/dumper.h"      // Standalone dumper (does not require Sx::Init())
+// #include "./SxIL2CPP_v2/binary.h"      // core.h + opt-in Binary/* (ImageView, Pattern, XRefs, ExportRecovery)
+// #include "./SxIL2CPP_v2/diagnostics.h" // core.h + opt-in Diagnostics/* (CrashGuard, Tracer, Watch)
+// #include "./SxIL2CPP_v2/devbridge.h"   // core.h + opt-in DevBridge/* (localhost HTTP/WS live explorer)
 ```
 
 ### 2. C#-Style Types & Getting Raw Pointers
@@ -127,7 +130,7 @@ Core toggles (`SX_ENABLE_LOGGING`, `SX_ENABLE_HOOKS`, `SX_ENABLE_DUMPER`) are `1
 |---|---|---|
 | **Windows** | [Windows.md](docs/setup/Windows.md) | `x64`/`x86`, VS 2022 (`SxIL2CPP_v2.props`) & CMake, static MinHook, safe `DllMain`, Proton/Steam Deck. |
 | **Linux** | [Linux.md](docs/setup/Linux.md) | `x86_64`/`aarch64`, CMake + static Dobby, `LD_PRELOAD`, Steam Runtime, local `DevBridge`. |
-| **Android** | [Android.md](docs/setup/Android.md) | Root & non-root, `arm64-v8a`/`armeabi-v7a`/`x86_64`, Gradle/CMake/`ndk-build`, BlueStacks & split-APK. |
+| **Android** | [Android.md](docs/setup/Android.md) | Root & non-root, `arm64-v8a`/`armeabi-v7a`/`x86_64`/`x86`, Gradle/CMake/`ndk-build`, BlueStacks & split-APK. |
 | **iOS** | [iOS.md](docs/setup/iOS.md) | Non-JB sideloaded `.ipa` (Titanox 6-hook rules) & JB Rootless/Rootful Theos (Dobby/ElleKit/Substrate). |
 
 ## Repository Layout
@@ -137,6 +140,7 @@ SxIL2CPP_v2/
 ├── config.h                     # Platform/arch detection, iOS mode, and feature toggles
 ├── include.h                    # Single drop-in header + Sx::* type aliases
 ├── core.h / api.h / system.h / unity.h / hooks.h / inspector.h / dumper.h
+├── binary.h / diagnostics.h / devbridge.h
 ├── include/SxIL2CPP/            # 77 thin C++20 headers across 12 subsystems
 ├── src/                         # Library source files
 ├── third_party/                 # Bundled static hook backends (minhook, dobby, titanox)

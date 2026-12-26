@@ -14,6 +14,7 @@
 #include "../../include/SxIL2CPP/Core/RuntimeLayout.hpp"
 #include "../../include/SxIL2CPP/Core/UnityDispatcher.hpp"
 #include "../../include/SxIL2CPP/Hooking/VTableHook.hpp"
+#include "../../include/SxIL2CPP/Platform/Platform.hpp"
 #include "../../include/SxIL2CPP/System/Delegate.hpp"
 #include "../../include/SxIL2CPP/System/String.hpp"
 
@@ -131,7 +132,8 @@ template <typename FnPtr>
 
 template <typename FnPtr>
 [[nodiscard]] FnPtr VoidToFn(void* p) noexcept {
-    return reinterpret_cast<FnPtr>(reinterpret_cast<uintptr_t>(p));
+    void* signedPtr = SX_SIGN_PAC_FN(p);
+    return reinterpret_cast<FnPtr>(reinterpret_cast<uintptr_t>(signedPtr));
 }
 
 Sx::Class FindUnityClass(std::string_view ns, std::string_view name) {
@@ -175,9 +177,9 @@ std::vector<std::shared_ptr<SubscriberEntry>> SnapshotSubscribers(Detail::Callba
 
 float QueryTimeMethod(const MethodInfo* mi) noexcept {
     if (!mi || !Sx::IsInitialized()) return 0.0f;
-    try {
+    SX_TRY {
         return Sx::Method(mi).Invoke<float>();
-    } catch (...) {
+    } SX_CATCH_ALL {
         return 0.0f;
     }
 }
@@ -194,7 +196,7 @@ float QueryFixedDeltaTime() noexcept {
 std::string ResolveSceneName(UnitySceneValue scene) noexcept {
     if (!Sx::IsInitialized()) return {};
     auto& st = State();
-    try {
+    SX_TRY {
         if (const MethodInfo* getName = st.sceneGetNameMethod.load(std::memory_order_acquire)) {
             Il2CppString* s = Sx::Method(getName).Invoke<Il2CppString*>(&scene);
             if (s) {
@@ -207,7 +209,7 @@ std::string ResolveSceneName(UnitySceneValue scene) noexcept {
                 return Sx::System::String(s).ToUtf8();
             }
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
     return {};
 }
@@ -219,9 +221,9 @@ void DispatchFrameSlot(Detail::CallbackSlot slot, float deltaTime) noexcept {
     }
 
     std::vector<std::shared_ptr<SubscriberEntry>> snapshot;
-    try {
+    SX_TRY {
         snapshot = SnapshotSubscribers(slot);
-    } catch (...) {
+    } SX_CATCH_ALL {
         return;
     }
 
@@ -234,9 +236,9 @@ void DispatchFrameSlot(Detail::CallbackSlot slot, float deltaTime) noexcept {
         }
         auto fn = VoidToFn<FrameCallback>(entry->invoke);
         if (!fn) continue;
-        try {
+        SX_TRY {
             fn(deltaTime, entry->userData);
-        } catch (...) {
+        } SX_CATCH_ALL {
             SX_LOG_ERROR(kLogTag, "Unhandled exception inside Unity::Lifecycle frame callback.");
         }
     }
@@ -249,9 +251,9 @@ void DispatchSceneLoaded(std::string_view sceneName, int loadMode) noexcept {
     }
 
     std::vector<std::shared_ptr<SubscriberEntry>> snapshot;
-    try {
+    SX_TRY {
         snapshot = SnapshotSubscribers(Detail::CallbackSlot::SceneLoaded);
-    } catch (...) {
+    } SX_CATCH_ALL {
         return;
     }
 
@@ -264,9 +266,9 @@ void DispatchSceneLoaded(std::string_view sceneName, int loadMode) noexcept {
         }
         auto fn = VoidToFn<SceneLoadedCallback>(entry->invoke);
         if (!fn) continue;
-        try {
+        SX_TRY {
             fn(sceneName, loadMode, entry->userData);
-        } catch (...) {
+        } SX_CATCH_ALL {
             SX_LOG_ERROR(kLogTag, "Unhandled exception inside Unity::Lifecycle OnSceneLoaded callback.");
         }
     }
@@ -279,9 +281,9 @@ void DispatchSceneUnloaded(std::string_view sceneName) noexcept {
     }
 
     std::vector<std::shared_ptr<SubscriberEntry>> snapshot;
-    try {
+    SX_TRY {
         snapshot = SnapshotSubscribers(Detail::CallbackSlot::SceneUnloaded);
-    } catch (...) {
+    } SX_CATCH_ALL {
         return;
     }
 
@@ -294,9 +296,9 @@ void DispatchSceneUnloaded(std::string_view sceneName) noexcept {
         }
         auto fn = VoidToFn<SceneUnloadedCallback>(entry->invoke);
         if (!fn) continue;
-        try {
+        SX_TRY {
             fn(sceneName, entry->userData);
-        } catch (...) {
+        } SX_CATCH_ALL {
             SX_LOG_ERROR(kLogTag, "Unhandled exception inside Unity::Lifecycle OnSceneUnloaded callback.");
         }
     }
@@ -726,7 +728,7 @@ bool MatchesPhaseType(Il2CppObject* typeObj,
     if (expectedReflType && typeObj == expectedReflType) {
         return true;
     }
-    try {
+    SX_TRY {
         const Sx::Object obj(typeObj);
         const Sx::Class cls = obj.GetClass();
         if (cls.Valid()) {
@@ -737,7 +739,7 @@ bool MatchesPhaseType(Il2CppObject* typeObj,
                 }
             }
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
     return false;
 }
@@ -883,7 +885,7 @@ void RemovePlayerLoopStageLocked(PlayerLoopInjection& target) noexcept {
 
     Il2CppObject* delRaw = cb.Raw();
     if (delRaw && Sx::IsInitialized()) {
-        try {
+        SX_TRY {
             const PlayerLoopLayout pl = ProbePlayerLoopLayout();
             if (pl.valid) {
                 const Exports& ex = GetExports();
@@ -936,7 +938,7 @@ void RemovePlayerLoopStageLocked(PlayerLoopInjection& target) noexcept {
                     }
                 }
             }
-        } catch (...) {
+        } SX_CATCH_ALL {
         }
     }
 
@@ -986,6 +988,22 @@ void EnsureLazyAttachmentsLocked() noexcept {
 
 void LifecycleShutdownHook() {
     Stop();
+
+    // Drain and destroy all registered subscriber closures while Sx::IsInitialized()
+    // is still true so captured GcRoot / GcPinned / UnityObjectPtr handles release
+    // their IL2CPP GC handle slots cleanly and stale listeners never persist across re-init.
+    auto& st = State();
+    std::vector<std::shared_ptr<SubscriberEntry>> toDestroy;
+    {
+        std::lock_guard<std::mutex> lock(st.subMutex);
+        for (auto& entry : st.subscribers) {
+            if (entry) {
+                entry->active.store(false, std::memory_order_release);
+            }
+        }
+        toDestroy.swap(st.subscribers);
+    }
+    toDestroy.clear();
 }
 
 struct ScopedUserDataGuard {
@@ -1156,9 +1174,9 @@ void Stop() noexcept {
         if (Sx::IsInitialized() && rem.Valid()) {
             const Sx::Object delObj(fallbackCb.Raw());
             if (delObj.Valid()) {
-                try {
+                SX_TRY {
                     (void)rem.TryRuntimeInvoke<void>(Sx::Object{}, delObj);
-                } catch (...) {
+                } SX_CATCH_ALL {
                 }
             }
         }

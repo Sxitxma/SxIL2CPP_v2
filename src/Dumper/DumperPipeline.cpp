@@ -81,6 +81,8 @@ namespace Sx::Dumper
 		Writer jsonFileWriter;
 		Writer jsonStreamWriter;
 
+		// 1. Validate and canonicalize all enabled output paths upfront (and reject duplicate paths)
+		//    before opening/truncating any target file on disk.
 		if (hasNormal) {
 			if (!BuildOutputPath(options.NormalPath, "dump", info.Version, options.VersionInFileName,
 			                     result.Normal.Path, sizeof(result.Normal.Path), ".cs")) {
@@ -89,13 +91,6 @@ namespace Sx::Dumper
 				result.Seconds = NowSeconds() - start;
 				return result;
 			}
-			if (!normalWriter.Open(result.Normal.Path, perFileBuf)) {
-				Fail(result.Normal, options.Log, "can't create %s", result.Normal.Path);
-				FailPipeline(result, options.Log, result.Normal.Error);
-				result.Seconds = NowSeconds() - start;
-				return result;
-			}
-			Log(options.Log, "[SxDumper] pipeline Normal -> %s", result.Normal.Path);
 		}
 
 		if (hasAdvanced) {
@@ -106,13 +101,6 @@ namespace Sx::Dumper
 				result.Seconds = NowSeconds() - start;
 				return result;
 			}
-			if (!advancedWriter.Open(result.Advanced.Path, perFileBuf)) {
-				Fail(result.Advanced, options.Log, "can't create %s", result.Advanced.Path);
-				FailPipeline(result, options.Log, result.Advanced.Error);
-				result.Seconds = NowSeconds() - start;
-				return result;
-			}
-			Log(options.Log, "[SxDumper] pipeline Advanced -> %s", result.Advanced.Path);
 		}
 
 		if (hasJsonFile) {
@@ -123,7 +111,51 @@ namespace Sx::Dumper
 				result.Seconds = NowSeconds() - start;
 				return result;
 			}
+		}
+
+		if ((hasNormal && hasAdvanced && std::strcmp(result.Normal.Path, result.Advanced.Path) == 0) ||
+		    (hasNormal && hasJsonFile && std::strcmp(result.Normal.Path, result.Json.Path) == 0) ||
+		    (hasAdvanced && hasJsonFile && std::strcmp(result.Advanced.Path, result.Json.Path) == 0)) {
+			FailPipeline(result, options.Log, "pipeline output file paths must be distinct");
+			result.Seconds = NowSeconds() - start;
+			return result;
+		}
+
+		// 2. Open validated output writers.
+		if (hasNormal) {
+			if (!normalWriter.Open(result.Normal.Path, perFileBuf)) {
+				Fail(result.Normal, options.Log, "can't create %s", result.Normal.Path);
+				FailPipeline(result, options.Log, result.Normal.Error);
+				result.Seconds = NowSeconds() - start;
+				return result;
+			}
+			Log(options.Log, "[SxDumper] pipeline Normal -> %s", result.Normal.Path);
+		}
+
+		if (hasAdvanced) {
+			if (!advancedWriter.Open(result.Advanced.Path, perFileBuf)) {
+				if (hasNormal) {
+					normalWriter.Close();
+					std::remove(result.Normal.Path);
+				}
+				Fail(result.Advanced, options.Log, "can't create %s", result.Advanced.Path);
+				FailPipeline(result, options.Log, result.Advanced.Error);
+				result.Seconds = NowSeconds() - start;
+				return result;
+			}
+			Log(options.Log, "[SxDumper] pipeline Advanced -> %s", result.Advanced.Path);
+		}
+
+		if (hasJsonFile) {
 			if (!jsonFileWriter.Open(result.Json.Path, Writer::kJsonBufferSize)) {
+				if (hasNormal) {
+					normalWriter.Close();
+					std::remove(result.Normal.Path);
+				}
+				if (hasAdvanced) {
+					advancedWriter.Close();
+					std::remove(result.Advanced.Path);
+				}
 				Fail(result.Json, options.Log, "can't create %s", result.Json.Path);
 				FailPipeline(result, options.Log, result.Json.Error);
 				result.Seconds = NowSeconds() - start;
@@ -135,6 +167,18 @@ namespace Sx::Dumper
 		if (hasJsonStream) {
 			if (!jsonStreamWriter.OpenCallback(options.JsonStreamCallback, options.JsonStreamUserData,
 			                                   Writer::kStreamBufferSize)) {
+				if (hasNormal) {
+					normalWriter.Close();
+					std::remove(result.Normal.Path);
+				}
+				if (hasAdvanced) {
+					advancedWriter.Close();
+					std::remove(result.Advanced.Path);
+				}
+				if (hasJsonFile) {
+					jsonFileWriter.Close();
+					std::remove(result.Json.Path);
+				}
 				Fail(result.Json, options.Log, "failed to allocate json stream buffer");
 				FailPipeline(result, options.Log, result.Json.Error);
 				result.Seconds = NowSeconds() - start;
@@ -181,12 +225,9 @@ namespace Sx::Dumper
 			jsonSink.WriteHeader(info, moduleName, assemblies, assemblyCount);
 
 		const bool needCollect = hasAdvanced || hasJson || hasCallback;
-		const bool needFieldPatterns =
-		    hasAdvanced || (hasJson && options.FieldPatterns) || (hasCallback && options.FieldPatterns);
+		const bool needFieldPatterns = options.FieldPatterns && (hasAdvanced || hasJson || hasCallback);
 		const bool needMethodPatterns = (hasAdvanced && options.MethodPatterns) || (hasJson && options.MethodPatterns);
-		const bool lintFields = options.LintPatterns && ((hasAdvanced && options.FieldPatterns) ||
-		                                                 (hasJson && options.FieldPatterns) ||
-		                                                 (hasCallback && options.FieldPatterns));
+		const bool lintFields = options.LintPatterns && needFieldPatterns;
 		const bool lintMethods = options.LintPatterns && needMethodPatterns;
 
 		auto anyFailed = [&]() noexcept -> bool {
@@ -222,25 +263,26 @@ namespace Sx::Dumper
 
 				bool classOk = true;
 				bool collected = false;
+				const uint32_t currentClassId = classId;
 
 				if (needCollect) {
-					try {
-						CollectClassData(sc, klass, classId, number, imageName);
+					SXD_TRY {
+						CollectClassData(sc, klass, currentClassId, number, imageName);
 						if (needFieldPatterns || needMethodPatterns) {
 							BuildAndLintPatterns(sc, needFieldPatterns, needMethodPatterns, lintFields, lintMethods);
 						}
 						collected = true;
-					} catch (...) {
+					} SXD_CATCH_ALL {
 						classOk = false;
 					}
 				}
 
 				if (hasNormal) {
 					bool normalOpen = false;
-					try {
+					SXD_TRY {
 						WriteNormalClass(api, normalWriter, klass, imageName, sc.defaults, normalOpen);
 						++result.Normal.Classes;
-					} catch (...) {
+					} SXD_CATCH_ALL {
 						normalWriter.Lit(
 						    "\n\t// [SxDumper] IL2CPP threw while reading this class, the rest of it was skipped\n");
 						if (normalOpen)
@@ -252,10 +294,10 @@ namespace Sx::Dumper
 
 				if (hasAdvanced && collected) {
 					bool advOpen = false;
-					try {
+					SXD_TRY {
 						advSink.WriteClass(advOpen);
 						++result.Advanced.Classes;
-					} catch (...) {
+					} SXD_CATCH_ALL {
 						advancedWriter.Lit(
 						    "\n\t// [SxDumper] IL2CPP threw while reading this class, the rest of it was skipped\n");
 						if (advOpen)
@@ -268,10 +310,10 @@ namespace Sx::Dumper
 				}
 
 				if (hasJson && collected) {
-					try {
+					SXD_TRY {
 						jsonSink.WriteClass();
 						++result.Json.Classes;
-					} catch (...) {
+					} SXD_CATCH_ALL {
 						++result.Json.Skipped;
 						classOk = false;
 					}
@@ -280,11 +322,11 @@ namespace Sx::Dumper
 				}
 
 				if (hasCallback && collected) {
-					try {
+					SXD_TRY {
 						PopulateClassSummary(sc, summary);
 						options.CallbackSink(summary, options.CallbackUserData);
 						++result.CallbackCount;
-					} catch (...) {
+					} SXD_CATCH_ALL {
 						classOk = false;
 					}
 				}
@@ -292,8 +334,12 @@ namespace Sx::Dumper
 				if (collected)
 					result.PatternCollisions += sc.classPatternCollisions;
 
-				if (classOk) {
+				// Advance classId monotonically whenever a collected class ID may have been
+				// emitted to JSON or CallbackSink, even if a sibling sink threw an exception.
+				if (collected || classOk)
 					++classId;
+
+				if (classOk) {
 					++result.Classes;
 				} else {
 					++result.Skipped;

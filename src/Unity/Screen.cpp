@@ -1,6 +1,7 @@
 #include "../../include/SxIL2CPP/Unity/Screen.hpp"
 #include "../../include/SxIL2CPP/Core/Bindings.hpp"
 #include "../../include/SxIL2CPP/Core/CacheRegistry.hpp"
+#include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Platform/Platform.hpp"
 
 #include <algorithm>
@@ -46,6 +47,9 @@ ScreenBindings& GetScreenBindings() {
 
 template <typename Ret, typename... Args, typename... CallArgs>
 [[nodiscard]] Ret CallFastStatic(const BoundMethod<Ret(Args...)>& bm, CallArgs&&... args) noexcept {
+    if (!Sx::IsInitialized()) {
+        if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
+    }
     const MethodInfo* m = bm.Raw();
     if (!m) {
         if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
@@ -124,6 +128,9 @@ float ScaleFactor() noexcept {
 }
 
 System::Rect SafeArea() noexcept {
+    if (!Sx::IsInitialized()) {
+        return System::Rect{};
+    }
     auto& b = GetScreenBindings();
     if (b.getSafeArea.Valid()) {
         const System::Rect r = CallFastStatic(b.getSafeArea);

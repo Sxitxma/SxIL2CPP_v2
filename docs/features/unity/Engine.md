@@ -62,7 +62,8 @@ if (active.Valid()) {
 
 | API | What it does |
 | --- | --- |
-| `GameObject::Find(name)` / `FindByPath(path)` | Finds an active `GameObject` by name or hierarchy path. |
+| `GameObject::Find(name)` / `FindByPath(path)` | Finds an active `GameObject` by name or hierarchy path (`FindByPath` also finds inactive objects). |
+| `IsAlive()` / `IsAliveSafe()` | Available on `GameObject`, `Transform`, `Component` (`Behaviour`), and `Camera` (`IsAliveSafe()` uses `SafeMem::ReadNoFault` on untrusted pointers). |
 | `GameObject::FindObjectsByType(cls, includeInactive)` | Finds all live `UnityObject` instances of a given `Sx::Class`. |
 | `GameObject::GetTransform()` / `SetActive(bool)` | Gets the object's `Transform` or enables/disables it. |
 | `GameObject::GetComponent(cls)` / `GetComponentByName(name)` | Fetches a `Component` by `Sx::Class` or type name string. |
@@ -81,7 +82,7 @@ if (active.Valid()) {
 
 - Unity engine calls (`Find`, `Transform`, `Camera`, `SceneManager`) must run on the Unity main thread. Use `Sx::Unity::Lifecycle::OnFrame` or `Sx::Dispatcher`.
 - Never call `Camera::Main()` from a DX11/Vulkan/Metal render thread—call `CaptureProjection()` on the main thread and pass it through `TripleSnapshot<T>`.
-- Every handle's `operator bool()` calls `IsAlive()`, checking both the managed pointer and Unity's native `m_CachedPtr`.
+- Every handle's `operator bool()` calls `IsAlive()`, checking both the managed pointer and Unity's native `m_CachedPtr`; call `IsAliveSafe()` directly on `Transform`, `Component` (`Behaviour`), `GameObject`, or `Camera` whenever probing unverified or potentially stale pointers.
 
 ## See Also
 

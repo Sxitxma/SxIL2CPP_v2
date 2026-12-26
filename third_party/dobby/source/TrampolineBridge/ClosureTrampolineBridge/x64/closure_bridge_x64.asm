@@ -49,12 +49,20 @@ cdecl(closure_bridge_asm):
   and rax, 0xf
   jz .Lstack_aligned_call_start
   push rax
+#if defined(__APPLE__) || defined(_WIN32)
   call cdecl(common_closure_bridge_handler)
+#else
+  call qword ptr [rip + common_closure_bridge_handler_addr]
+#endif
   pop rax
   jmp .Lcall_end
 
   .Lstack_aligned_call_start:
+#if defined(__APPLE__) || defined(_WIN32)
   call cdecl(common_closure_bridge_handler)
+#else
+  call qword ptr [rip + common_closure_bridge_handler_addr]
+#endif
   .Lcall_end:
 
   // general register
@@ -87,7 +95,7 @@ cdecl(closure_bridge_asm):
 cdecl(closure_bridge_asm_end):
 
 .data
-.align 8
+.p2align 3
 common_closure_bridge_handler_addr:
 .quad cdecl(common_closure_bridge_handler)
 #endif

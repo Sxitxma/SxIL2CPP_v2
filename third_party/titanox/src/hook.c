@@ -108,7 +108,13 @@ static inline void titanox_atomic_store_u64(titanox_atomic_u64_t *p,
 static inline uint64_t titanox_atomic_inc_u64(titanox_atomic_u64_t *p) {
     return p->fetch_add(1u, std::memory_order_relaxed) + 1u;
 }
+#if defined(__GNUC__) || defined(__clang__)
+#define TITANOX_CACHELINE_ALIGN __attribute__((aligned(64)))
+#elif defined(_MSC_VER)
+#define TITANOX_CACHELINE_ALIGN __declspec(align(64))
+#else
 #define TITANOX_CACHELINE_ALIGN alignas(64)
+#endif
 #elif defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
 typedef volatile long long titanox_atomic_u64_t;
@@ -145,10 +151,10 @@ static inline void titanox_atomic_store_u64(titanox_atomic_u64_t *p,
 static inline uint64_t titanox_atomic_inc_u64(titanox_atomic_u64_t *p) {
     return atomic_fetch_add_explicit(p, (uint64_t)1u, memory_order_relaxed) + 1u;
 }
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-#define TITANOX_CACHELINE_ALIGN _Alignas(64)
-#elif defined(__GNUC__) || defined(__clang__)
+#if defined(__GNUC__) || defined(__clang__)
 #define TITANOX_CACHELINE_ALIGN __attribute__((aligned(64)))
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define TITANOX_CACHELINE_ALIGN _Alignas(64)
 #else
 #define TITANOX_CACHELINE_ALIGN
 #endif
@@ -264,10 +270,10 @@ typedef struct {
     int             count;
 } hot_hw_table_t;
 
-static TITANOX_CACHELINE_ALIGN hot_hw_table_t g_hot_hw;
+TITANOX_CACHELINE_ALIGN static hot_hw_table_t g_hot_hw;
 
 // Lock placed on its own cache line away from g_hot_hw and write-heavy stats.
-static TITANOX_CACHELINE_ALIGN os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
+TITANOX_CACHELINE_ALIGN static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
 
 // Write-heavy lock-free diagnostics isolated on their own cache line.
 typedef struct {
@@ -278,7 +284,7 @@ typedef struct {
     titanox_atomic_u64_t handler_busy_since_ticks;
 } aligned_diag_t;
 
-static TITANOX_CACHELINE_ALIGN aligned_diag_t g_diag;
+TITANOX_CACHELINE_ALIGN static aligned_diag_t g_diag;
 
 static struct titanox_hook_entry g_hooks[TITANOX_MAX_HOOKS];
 static int                       g_hook_count = 0;
@@ -538,7 +544,7 @@ static inline uint64_t thread_id_of(mach_port_t thread) {
 
 static inline uint64_t current_thread_id(void) {
     uint64_t tid = 0u;
-    if (pthread_threadid_np(NULL, &tid) == 0 && tid != 0u) {
+    if (pthread_threadid_np((pthread_t)0, &tid) == 0 && tid != 0u) {
         return tid;
     }
     mach_port_t self = mach_thread_self();

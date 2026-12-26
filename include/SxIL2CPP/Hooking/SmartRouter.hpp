@@ -378,10 +378,10 @@ struct DirectDetourAdapter<Ret(Args...)> {
             return;
         }
         if constexpr (std::is_void_v<Ret>) {
-            fn(args...);
+            fn(std::forward<Args>(args)...);
             ctx.SkipOriginal();
         } else {
-            ctx.SkipOriginal(fn(args...));
+            ctx.SkipOriginal(fn(std::forward<Args>(args)...));
         }
     }
 };

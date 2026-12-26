@@ -7,8 +7,10 @@
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
 #include "../../include/SxIL2CPP/Core/Initializer.hpp"
 #include "../../include/SxIL2CPP/Core/Log.hpp"
+#include "../../include/SxIL2CPP/Platform/DynLib.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cinttypes>
@@ -23,6 +25,16 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#if SX_PLATFORM_WINDOWS
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <Windows.h>
+#endif
 
 namespace Sx::Detail {
 
@@ -69,26 +81,15 @@ struct ProfileBindingAccess {
     }
 
     static void SeedClass(BoundClass& b, Il2CppClass* cls) noexcept {
-        RegisterBindingNode(&b.node_);
-        b.cached_.store(cls, std::memory_order_relaxed);
-        b.state_.store(static_cast<uint8_t>(cls ? BindState::Resolved : BindState::Failed),
-                       std::memory_order_release);
+        b.SeedResolved(cls);
     }
 
     static void SeedField(BoundFieldBase& b, FieldInfo* field, size_t offset, bool isStatic) noexcept {
-        RegisterBindingNode(&b.node_);
-        b.isStatic_.store(isStatic, std::memory_order_relaxed);
-        b.offset_.store(offset, std::memory_order_relaxed);
-        b.field_.store(field, std::memory_order_relaxed);
-        b.state_.store(static_cast<uint8_t>(field ? BindState::Resolved : BindState::Failed),
-                       std::memory_order_release);
+        b.SeedResolved(field, offset, isStatic);
     }
 
     static void SeedMethod(BoundMethodBase& b, const MethodInfo* method) noexcept {
-        RegisterBindingNode(&b.node_);
-        b.method_.store(method, std::memory_order_relaxed);
-        b.state_.store(static_cast<uint8_t>(method ? BindState::Resolved : BindState::Failed),
-                       std::memory_order_release);
+        b.SeedResolved(method);
     }
 };
 
@@ -342,6 +343,9 @@ private:
                                 err = "Unpaired high surrogate in JSON string";
                                 return false;
                             }
+                        } else if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
+                            err = "Unpaired low surrogate in JSON string";
+                            return false;
                         } else {
                             AppendUtf8CodePoint(out, u1);
                         }
@@ -835,10 +839,13 @@ uint64_t MethodRva(const MethodInfo* m) noexcept {
     if (!m) return 0u;
     const uintptr_t base = ModuleBase();
     if (base == 0u) return 0u;
-    Il2CppMethodPointer ptr = nullptr;
-    std::memcpy(&ptr, m, sizeof(ptr));
-    const uintptr_t va = reinterpret_cast<uintptr_t>(ptr);
-    if (va < base) return 0u;
+    void* rawPtr = nullptr;
+    std::memcpy(&rawPtr, m, sizeof(rawPtr));
+    uintptr_t va = reinterpret_cast<uintptr_t>(SX_STRIP_PAC(rawPtr));
+#if SX_ARCH_ARM32
+    va &= ~uintptr_t(1u);
+#endif
+    if (va == 0u || va < base) return 0u;
     return static_cast<uint64_t>(va - base);
 }
 
@@ -905,16 +912,45 @@ bool ValidateMethodAbi(const Exports& ex,
     return true;
 }
 
-std::FILE* OpenFileSafe(const char* path, const char* mode) noexcept {
-    if (!path || !mode) return nullptr;
-#if defined(_MSC_VER)
+#if SX_PLATFORM_WINDOWS
+bool Utf8ToWidePath(std::string_view utf8, std::wstring& outWide) {
+    outWide.clear();
+    if (utf8.empty()) return false;
+    if (utf8.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return false;
+
+    int needed = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    if (needed <= 0) {
+        flags  = 0;
+        needed = ::MultiByteToWideChar(
+            CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    }
+    if (needed <= 0) return false;
+
+    outWide.resize(static_cast<size_t>(needed));
+    const int written = ::MultiByteToWideChar(
+        CP_UTF8, flags, utf8.data(), static_cast<int>(utf8.size()), outWide.data(), needed);
+    return written == needed;
+}
+#endif
+
+std::FILE* OpenFileSafe(std::string_view path, const char* mode) noexcept {
+    if (path.empty() || !mode) return nullptr;
+#if SX_PLATFORM_WINDOWS
+    std::wstring wpath;
+    std::wstring wmode;
+    if (!Utf8ToWidePath(path, wpath) || !Utf8ToWidePath(mode, wmode)) {
+        return nullptr;
+    }
     std::FILE* fp = nullptr;
-    if (fopen_s(&fp, path, mode) != 0) {
+    if (_wfopen_s(&fp, wpath.c_str(), wmode.c_str()) != 0) {
         return nullptr;
     }
     return fp;
 #else
-    return std::fopen(path, mode);
+    std::string pathStr(path);
+    return std::fopen(pathStr.c_str(), mode);
 #endif
 }
 
@@ -923,10 +959,9 @@ bool ReadFileToString(std::string_view filePath, std::string& outText, std::stri
         outError = "Empty file path";
         return false;
     }
-    std::string pathStr(filePath);
-    std::FILE* fp = OpenFileSafe(pathStr.c_str(), "rb");
+    std::FILE* fp = OpenFileSafe(filePath, "rb");
     if (!fp) {
-        outError = "Failed to open file: " + pathStr;
+        outError = "Failed to open file: " + std::string(filePath);
         return false;
     }
 
@@ -945,7 +980,7 @@ bool ReadFileToString(std::string_view filePath, std::string& outText, std::stri
         if (n < sizeof(chunk)) {
             if (std::ferror(fp)) {
                 std::fclose(fp);
-                outError = "I/O read error while reading file: " + pathStr;
+                outError = "I/O read error while reading file: " + std::string(filePath);
                 return false;
             }
             break;
@@ -958,40 +993,61 @@ bool ReadFileToString(std::string_view filePath, std::string& outText, std::stri
 
 bool WriteStringAtomic(std::string_view filePath, std::string_view content) {
     if (filePath.empty()) return false;
-    std::string targetPath(filePath);
-    std::string tmpPath = targetPath + ".tmp";
 
-    std::FILE* fp = OpenFileSafe(tmpPath.c_str(), "wb");
+    static std::atomic<uint64_t> s_tmpSeq{0u};
+    const uint64_t               seq = s_tmpSeq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    const uint64_t               tid = Platform::CurrentThreadId();
+
+    char suffix[64]{};
+    std::snprintf(suffix, sizeof(suffix), ".%" PRIx64 ".%" PRIx64 ".tmp", tid, seq);
+
+    std::string targetPath(filePath);
+    std::string tmpPath = targetPath + suffix;
+
+    std::lock_guard fileLock(GetProfileState().mutex);
+
+    std::FILE* fp = OpenFileSafe(tmpPath, "wb");
     if (!fp) {
         // Fallback: direct write if sibling temp file cannot be created
-        fp = OpenFileSafe(targetPath.c_str(), "wb");
+        fp = OpenFileSafe(targetPath, "wb");
         if (!fp) return false;
         const size_t written = content.empty() ? 0u : std::fwrite(content.data(), 1, content.size(), fp);
-        const bool ok = (written == content.size()) && (std::fflush(fp) == 0);
+        const bool   ok      = (written == content.size()) && (std::fflush(fp) == 0);
         std::fclose(fp);
         return ok;
     }
 
     const size_t written = content.empty() ? 0u : std::fwrite(content.data(), 1, content.size(), fp);
-    const bool writeOk = (written == content.size()) && (std::fflush(fp) == 0);
+    const bool   writeOk = (written == content.size()) && (std::fflush(fp) == 0);
     std::fclose(fp);
+
+#if SX_PLATFORM_WINDOWS
+    std::wstring wTmp;
+    std::wstring wTarget;
+    const bool   haveWide = Utf8ToWidePath(tmpPath, wTmp) && Utf8ToWidePath(targetPath, wTarget);
     if (!writeOk) {
-        std::remove(tmpPath.c_str());
+        if (haveWide) (void)::_wremove(wTmp.c_str());
+        else          (void)std::remove(tmpPath.c_str());
         return false;
     }
-
-    if (std::rename(tmpPath.c_str(), targetPath.c_str()) == 0) {
+    if (haveWide &&
+        ::MoveFileExW(wTmp.c_str(), wTarget.c_str(), MOVEFILE_REPLACE_EXISTING) != 0) {
         return true;
     }
-
-    // On Windows std::rename fails if target exists; remove then rename.
-    (void)std::remove(targetPath.c_str());
-    if (std::rename(tmpPath.c_str(), targetPath.c_str()) == 0) {
-        return true;
-    }
-
-    std::remove(tmpPath.c_str());
+    if (haveWide) (void)::_wremove(wTmp.c_str());
+    else          (void)std::remove(tmpPath.c_str());
     return false;
+#else
+    if (!writeOk) {
+        (void)std::remove(tmpPath.c_str());
+        return false;
+    }
+    if (std::rename(tmpPath.c_str(), targetPath.c_str()) == 0) {
+        return true;
+    }
+    (void)std::remove(tmpPath.c_str());
+    return false;
+#endif
 }
 
 // =============================================================================

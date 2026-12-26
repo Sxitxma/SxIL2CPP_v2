@@ -30,7 +30,7 @@ platforms: [windows, linux, android, ios]
 > - **ABI**: `static_assert` verified: `sizeof(Dictionary<K, V>) == sizeof(void*)`, `std::is_trivially_copyable_v<Dictionary<K, V>>`, satisfies `Sx::ManagedHandle`.
 > - **Zero hardcoded offsets**: Reads `_entries`, `_count`, and `_freeCount` via 3-tier probed `Layout().dictionary` (Tier 2 structural probing discriminates `SZARRAY(I4)` `_buckets` vs `SZARRAY(ValueType)` `_entries` even under full BeeByte obfuscation — see [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md)).
 > - **Accurate live `Count()`**: Computes `_count - _freeCount` clamped to `>= 0` (many naive IL2CPP wrappers erroneously report `_count`, which includes deleted free-list slots!).
-> - **Tombstone-safe `ForEach`**: Null-checks `_entries`, bounds by `min(_count, entries.Length())` (never `MaxLength`), and skips deleted/free slots (`hashCode < 0`).
+> - **Tombstone-safe & GC-pinned `ForEach` (Mono vs CoreFX)**: Null-checks and pins `_entries` via `GcPinned<Il2CppArray>`, bounds by `min(_count, entries.Length())`, verifies `il2cpp_class_array_element_size == sizeof(Entry)` (falling back to managed enumerator traversal on custom struct packing), and skips deleted/free slots using `Layout().dictionary.entryFreeUsesNext` (`slot.next < -1` on Unity 2021.2+/Unity 6 CoreFX where `uint hashCode` can exceed `0x7FFFFFFF`, vs `slot.hashCode < 0` on legacy Mono).
 > - **`ManagedHandle` `out` parameter safety in `TryGet`**: Properly passes `&outRaw` (`Il2CppObject*`) for any `Sx::ManagedHandle` value type `V`, unboxes the `bool` result, and wraps `outRaw` back into `V`.
 > - **Lock-Free Method Cache**: `Detail::DictMethodCache` (128-slot seqlock table keyed by `Il2CppClass*`) caches `set_Item`, `Remove`, `Clear`, `ContainsKey`, `TryGetValue`, `.ctor()`, and `.ctor(Int32)`, cleared automatically on `Sx::Shutdown()` via [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md).
 
@@ -100,7 +100,7 @@ Lightweight read/write proxy returned by `dict[key]` while keeping `Dictionary<K
 | `operator[](KeyU&& key)` | Constrained to `K == Sx::Object` (`KeyU != Sx::Object`) | Auto-converts key via `ManagedArg<Sx::Object>` |
 | `Count()` | `[[nodiscard]] int32_t Count() const noexcept` | Live entry count (`max(0, _count - _freeCount)`) |
 | `Empty()` | `[[nodiscard]] bool Empty() const noexcept` | `Count() == 0` |
-| `ForEach(Fn&& callback)` | `template <typename Fn> void ForEach(Fn&& callback) const` | Invokes `callback(key, value)` on live entries (`hashCode >= 0`); return `false` from a `bool`-returning lambda to break early |
+| `ForEach(Fn&& callback)` | `template <typename Fn> void ForEach(Fn&& callback) const` | Pins `_entries` and invokes `callback(key, value)` on live entries (CoreFX `next >= -1` / Mono `hashCode >= 0`); return `false` from a `bool`-returning lambda to break early |
 | `TryGet(const K& key, V& outValue)` | `[[nodiscard]] bool TryGet(const K& key, V& outValue) const` | Calls cached managed `TryGetValue(key, out value)` |
 | `ContainsKey(const K& key)` | `[[nodiscard]] bool ContainsKey(const K& key) const` | Calls cached managed `ContainsKey(key)` |
 | `Set(const K& key, const V& value)` | `void Set(const K& key, const V& value) const` | Calls cached managed `set_Item(key, value)` |

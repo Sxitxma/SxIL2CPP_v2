@@ -152,16 +152,16 @@ public:
 
     [[nodiscard]] R Invoke() const noexcept {
         if (plainFn_) {
-            try {
+            SX_TRY {
                 return plainFn_();
-            } catch (...) {
+            } SX_CATCH_ALL {
                 return R{};
             }
         }
         if (ops_) {
-            try {
+            SX_TRY {
                 return ops_->invoke(storage_);
-            } catch (...) {
+            } SX_CATCH_ALL {
                 return R{};
             }
         }
@@ -327,6 +327,13 @@ void UnregisterBindingNode(BindingNode* node) noexcept;
 
 [[nodiscard]] bool BindingFieldStaticGetRaw(FieldInfo* field, void* outBuffer) noexcept;
 [[nodiscard]] bool BindingFieldStaticSetRaw(FieldInfo* field, const void* inBuffer) noexcept;
+[[nodiscard]] bool BindingFieldStaticGetRefRaw(FieldInfo* field, void*& outObj) noexcept;
+[[nodiscard]] bool BindingFieldStaticGetValueRaw(FieldInfo* field, void* outBuffer, size_t outSize) noexcept;
+[[nodiscard]] bool BindingFieldStaticSetRefRaw(FieldInfo* field, void* managedObj) noexcept;
+[[nodiscard]] bool BindingFieldStaticSetValueRaw(FieldInfo* field, const void* inBuffer, size_t inSize) noexcept;
+[[nodiscard]] bool BindingMethodParamByRefInfo(const MethodInfo* method,
+                                               uint32_t paramIndex,
+                                               bool& outUnderlyingIsPtrOrIntPtr) noexcept;
 [[nodiscard]] Il2CppObject* BindingRuntimeInvokeRaw(const MethodInfo* method,
                                                     void* instance,
                                                     void** params,
@@ -336,24 +343,120 @@ void UnregisterBindingNode(BindingNode* node) noexcept;
                                                             const MethodInfo* method) noexcept;
 [[nodiscard]] void* BindingUnboxRaw(Il2CppObject* obj) noexcept;
 
+// Signature-aware runtime-invoke parameter staging for BoundMethod<Ret(Args...)>
+template <typename ParamT, size_t N>
+struct BindingRuntimeParamStage {
+    using Decayed = std::decay_t<ParamT>;
+    using Clean   = std::remove_cvref_t<ParamT>;
+
+    static constexpr bool kIsMutableLvalue =
+        std::is_lvalue_reference_v<ParamT> && !std::is_const_v<std::remove_reference_t<ParamT>>;
+    static constexpr bool kIsHandle        = ManagedHandle<Clean>;
+    static constexpr bool kIsMutableHandle = kIsMutableLvalue && kIsHandle;
+    static constexpr bool kIsMutableStdStr = std::is_same_v<ParamT, std::string&>;
+
+    void*         paramPtr       = nullptr;
+    Clean*        target         = nullptr;
+    Il2CppObject* rawSlot        = nullptr;
+    bool          useRawSlotAddr = false;
+
+    BindingRuntimeParamStage(std::add_lvalue_reference_t<ParamT> arg,
+                             MarshalScope<N>& scope,
+                             const MethodInfo* method,
+                             uint32_t paramIndex) noexcept {
+        bool underlyingIsPtr = false;
+        const bool isByRef   = BindingMethodParamByRefInfo(method, paramIndex, underlyingIsPtr);
+
+        if constexpr (kIsHandle) {
+            (void)scope;
+            rawSlot = ToRawHandle(arg);
+            if (isByRef) {
+                useRawSlotAddr = true;
+                if constexpr (kIsMutableHandle) {
+                    target = std::addressof(arg);
+                }
+            } else {
+                paramPtr = rawSlot;
+            }
+        } else if constexpr (IsStringLikeArgV<ParamT>) {
+            Il2CppString* str = nullptr;
+            if constexpr (std::is_same_v<Decayed, const char*> || std::is_same_v<Decayed, char*>) {
+                const char* cstr = arg;
+                str              = cstr ? scope.AllocTempString(cstr, std::strlen(cstr)) : nullptr;
+            } else {
+                str = scope.AllocTempString(arg.data(), arg.size());
+            }
+            rawSlot = reinterpret_cast<Il2CppObject*>(str);
+            if (isByRef) {
+                useRawSlotAddr = true;
+                if constexpr (kIsMutableStdStr) {
+                    target = std::addressof(arg);
+                }
+            } else {
+                paramPtr = rawSlot;
+            }
+        } else if constexpr (IsVmManagedObjectPtrV<Decayed>) {
+            if (isByRef) {
+                (void)scope;
+                if constexpr (kIsMutableLvalue) {
+                    paramPtr = const_cast<void*>(static_cast<const void*>(std::addressof(arg)));
+                } else {
+                    rawSlot = reinterpret_cast<Il2CppObject*>(
+                        const_cast<std::remove_const_t<std::remove_pointer_t<Decayed>>*>(arg));
+                    useRawSlotAddr = true;
+                }
+            } else {
+                paramPtr = MarshalRuntimeArg(arg, scope);
+            }
+        } else if constexpr (std::is_pointer_v<Decayed> && !IsStringLikeArgV<ParamT>) {
+            if (isByRef && !underlyingIsPtr) {
+                (void)scope;
+                paramPtr = reinterpret_cast<void*>(
+                    const_cast<std::remove_const_t<std::remove_pointer_t<Decayed>>*>(arg));
+            } else {
+                paramPtr = MarshalRuntimeArg(arg, scope);
+            }
+        } else {
+            paramPtr = MarshalRuntimeArg(arg, scope);
+        }
+    }
+
+    [[nodiscard]] void* Pass() noexcept {
+        return useRawSlotAddr ? static_cast<void*>(&rawSlot) : paramPtr;
+    }
+
+    void Commit() {
+        if (!target) return;
+        if constexpr (kIsMutableHandle) {
+            *target = FromRawHandle<Clean>(rawSlot);
+        } else if constexpr (kIsMutableStdStr) {
+            *target = ManagedStringToUtf8(reinterpret_cast<Il2CppString*>(rawSlot));
+        }
+    }
+};
+
 // Lightweight C++ type ABI descriptor for bind-time verification in BindingSet
 enum class CppAbiKind : uint8_t {
-    Unknown      = 0,
-    Void         = 1,
-    Bool         = 2,
-    SignedInt    = 3,
-    UnsignedInt  = 4,
-    Float        = 5,
-    Double       = 6,
-    PointerOrRef = 7,
-    ValueStruct  = 8,
+    Unknown       = 0,
+    Void          = 1,
+    Bool          = 2,
+    SignedInt     = 3,
+    UnsignedInt   = 4,
+    Float         = 5,
+    Double        = 6,
+    PointerOrRef  = 7,
+    ValueStruct   = 8,
+    ByRefArg      = 9,
+    StringViewArg = 10,
 };
 
 struct ProfileBindingAccess;
 
 struct CppTypeAbi {
-    CppAbiKind kind = CppAbiKind::Unknown;
-    size_t     size = 0;
+    CppAbiKind kind          = CppAbiKind::Unknown;
+    size_t     size          = 0;
+    CppAbiKind refTargetKind = CppAbiKind::Unknown;
+    bool       isParam       = false;
 };
 
 [[nodiscard]] bool BindingVerifyTypeAbi(CppTypeAbi cpp,
@@ -362,27 +465,56 @@ struct CppTypeAbi {
                                         std::string& outReason);
 
 template <typename T>
-[[nodiscard]] constexpr CppTypeAbi DescribeCppType() noexcept {
-    using D = std::remove_cvref_t<T>;
+[[nodiscard]] constexpr CppTypeAbi DescribeCppValueType() noexcept {
+    using D   = std::remove_cvref_t<T>;
+    using Dec = std::decay_t<T>;
     if constexpr (std::is_void_v<D>) {
-        return {CppAbiKind::Void, 0u};
+        return {CppAbiKind::Void, 0u, CppAbiKind::Unknown, false};
     } else if constexpr (std::is_same_v<D, bool>) {
-        return {CppAbiKind::Bool, sizeof(bool)};
+        return {CppAbiKind::Bool, sizeof(bool), CppAbiKind::Unknown, false};
+    } else if constexpr (std::is_same_v<D, std::string_view> ||
+                         std::is_same_v<Dec, const char*> ||
+                         std::is_same_v<Dec, char*>) {
+        return {CppAbiKind::StringViewArg, sizeof(void*), CppAbiKind::Unknown, false};
     } else if constexpr (ManagedHandle<D> || IsGcSmartHandleV<D> ||
                          std::is_pointer_v<D> || std::is_same_v<D, std::nullptr_t> ||
-                         std::is_same_v<D, std::string> || std::is_same_v<D, std::string_view>) {
-        return {CppAbiKind::PointerOrRef, sizeof(void*)};
+                         std::is_same_v<D, std::string>) {
+        return {CppAbiKind::PointerOrRef, sizeof(void*), CppAbiKind::Unknown, false};
     } else if constexpr (std::is_same_v<D, float>) {
-        return {CppAbiKind::Float, sizeof(float)};
+        return {CppAbiKind::Float, sizeof(float), CppAbiKind::Unknown, false};
     } else if constexpr (std::is_same_v<D, double>) {
-        return {CppAbiKind::Double, sizeof(double)};
+        return {CppAbiKind::Double, sizeof(double), CppAbiKind::Unknown, false};
     } else if constexpr (std::is_enum_v<D>) {
         using U = std::underlying_type_t<D>;
-        return {std::is_signed_v<U> ? CppAbiKind::SignedInt : CppAbiKind::UnsignedInt, sizeof(D)};
+        return {std::is_signed_v<U> ? CppAbiKind::SignedInt : CppAbiKind::UnsignedInt,
+                sizeof(D),
+                CppAbiKind::Unknown,
+                false};
     } else if constexpr (std::is_integral_v<D>) {
-        return {std::is_signed_v<D> ? CppAbiKind::SignedInt : CppAbiKind::UnsignedInt, sizeof(D)};
+        return {std::is_signed_v<D> ? CppAbiKind::SignedInt : CppAbiKind::UnsignedInt,
+                sizeof(D),
+                CppAbiKind::Unknown,
+                false};
     } else {
-        return {CppAbiKind::ValueStruct, sizeof(D)};
+        return {CppAbiKind::ValueStruct, sizeof(D), CppAbiKind::Unknown, false};
+    }
+}
+
+template <typename T, bool IsParam = false>
+[[nodiscard]] constexpr CppTypeAbi DescribeCppType() noexcept {
+    using Clean         = std::remove_cvref_t<T>;
+    constexpr bool isLv = std::is_lvalue_reference_v<T>;
+    constexpr bool isMutLv = isLv && !std::is_const_v<std::remove_reference_t<T>>;
+
+    if constexpr (isMutLv && (ManagedHandle<Clean> || std::is_same_v<Clean, std::string>)) {
+        return {CppAbiKind::ByRefArg, sizeof(void*), CppAbiKind::PointerOrRef, IsParam};
+    } else if constexpr (isLv && !ManagedHandle<Clean> && !IsGcSmartHandleV<Clean> && !IsStringLikeArgV<T>) {
+        const CppTypeAbi target = DescribeCppValueType<Clean>();
+        return {CppAbiKind::ByRefArg, target.size, target.kind, IsParam};
+    } else {
+        CppTypeAbi base = DescribeCppValueType<T>();
+        base.isParam    = IsParam;
+        return base;
     }
 }
 
@@ -557,6 +689,7 @@ private:
     friend struct Detail::ProfileBindingAccess;
 
     static void ResetFromNode(void* self) noexcept;
+    void SeedResolved(Il2CppClass* cls) noexcept;
     void AddFallback(Detail::TinyResolver<Il2CppClass*> resolver);
     void AppendFallbacks(ResolveChain<Il2CppClass*> chain);
     Il2CppClass* ResolveSlow() const noexcept;
@@ -598,7 +731,7 @@ public:
     [[nodiscard]] FieldInfo* Raw() const noexcept {
         const uint8_t st = state_.load(std::memory_order_acquire);
         if (st == static_cast<uint8_t>(BindState::Resolved)) {
-            return field_.load(std::memory_order_relaxed);
+            return field_.load(std::memory_order_acquire);
         }
         if (st == static_cast<uint8_t>(BindState::Failed)) {
             return nullptr;
@@ -609,7 +742,7 @@ public:
     [[nodiscard]] size_t Offset() const noexcept {
         const uint8_t st = state_.load(std::memory_order_acquire);
         if (st == static_cast<uint8_t>(BindState::Resolved)) {
-            return offset_.load(std::memory_order_relaxed);
+            return offset_.load(std::memory_order_acquire);
         }
         if (st == static_cast<uint8_t>(BindState::Failed)) {
             return kUnresolved;
@@ -621,7 +754,7 @@ public:
     [[nodiscard]] bool IsStatic() const noexcept {
         const uint8_t st = state_.load(std::memory_order_acquire);
         if (st == static_cast<uint8_t>(BindState::Resolved)) {
-            return isStatic_.load(std::memory_order_relaxed);
+            return isStatic_.load(std::memory_order_acquire);
         }
         if (st == static_cast<uint8_t>(BindState::Failed)) {
             return false;
@@ -653,6 +786,7 @@ private:
     friend struct ProfileBindingAccess;
 
     static void ResetFromNode(void* self) noexcept;
+    void SeedResolved(FieldInfo* field, size_t offset, bool isStatic) noexcept;
     FieldInfo* ResolveSlow() const noexcept;
 
     TinyResolver<FieldInfo*>                               resolver_{};
@@ -720,6 +854,7 @@ private:
     friend struct ProfileBindingAccess;
 
     static void ResetFromNode(void* self) noexcept;
+    void SeedResolved(const MethodInfo* method) noexcept;
     const MethodInfo* ResolveSlow() const noexcept;
 
     TinyResolver<const MethodInfo*>                               resolver_{};
@@ -760,6 +895,15 @@ inline ResolveChain<PtrT>& ResolveChain<PtrT>::ThenMethod(const BoundClass& owne
 // -----------------------------------------------------------------------------
 template <typename T>
 class BoundField : public Detail::BoundFieldBase {
+    static_assert(!std::is_reference_v<T>,
+                  "SxIL2CPP: BoundField<T> cannot be instantiated with a reference type.");
+    static_assert(!std::is_same_v<std::remove_cvref_t<T>, std::string_view> &&
+                      !std::is_same_v<std::decay_t<T>, const char*> &&
+                      !std::is_same_v<std::decay_t<T>, char*>,
+                  "SxIL2CPP: BoundField<T> cannot store std::string_view or char* (managed UTF-16 "
+                  "strings cannot alias UTF-8 views); use BoundField<std::string>, "
+                  "BoundField<Sx::String>, or BoundField<Il2CppString*>.");
+
 public:
     using Detail::BoundFieldBase::kUnresolved;
 
@@ -836,7 +980,8 @@ public:
         return *this;
     }
 
-    [[nodiscard]] T* Ptr(void* instance) const noexcept {
+    [[nodiscard]] T* Ptr(void* instance) const noexcept
+        requires (!Detail::IsStringLikeArgV<T> && !Detail::IsGcSmartHandleV<T>) {
         if (!instance) return nullptr;
         if (IsStatic()) {
             SX_LOG_ERROR("BoundField", "Ptr() called on static field; use GetStatic()/SetStatic() instead.");
@@ -847,7 +992,8 @@ public:
         return reinterpret_cast<T*>(static_cast<uint8_t*>(instance) + off);
     }
 
-    [[nodiscard]] const T* Ptr(const void* instance) const noexcept {
+    [[nodiscard]] const T* Ptr(const void* instance) const noexcept
+        requires (!Detail::IsStringLikeArgV<T> && !Detail::IsGcSmartHandleV<T>) {
         if (!instance) return nullptr;
         if (IsStatic()) {
             SX_LOG_ERROR("BoundField", "Ptr() called on static field; use GetStatic()/SetStatic() instead.");
@@ -859,7 +1005,8 @@ public:
     }
 
     template <ManagedHandle H>
-    [[nodiscard]] T* Ptr(const H& instance) const noexcept {
+    [[nodiscard]] T* Ptr(const H& instance) const noexcept
+        requires (!Detail::IsStringLikeArgV<T> && !Detail::IsGcSmartHandleV<T>) {
         return Ptr(static_cast<void*>(Detail::ToRawHandle(instance)));
     }
 
@@ -885,6 +1032,10 @@ public:
             Il2CppString* rawStr = nullptr;
             std::memcpy(&rawStr, addr, sizeof(void*));
             return Detail::ManagedStringToUtf8(rawStr);
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
+            void* rawPtr = nullptr;
+            std::memcpy(&rawPtr, addr, sizeof(void*));
+            return reinterpret_cast<T>(rawPtr);
         } else {
             T value{};
             std::memcpy(&value, addr, sizeof(T));
@@ -919,7 +1070,7 @@ public:
                              std::is_same_v<Decayed, std::string>) {
             Il2CppString* str = Detail::AllocManagedString(value.data(), value.size());
             GcWriteField(obj, reinterpret_cast<void**>(addr), str);
-        } else if constexpr (std::is_pointer_v<Decayed>) {
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
             GcWriteField(obj,
                          reinterpret_cast<void**>(addr),
                          reinterpret_cast<void*>(
@@ -927,6 +1078,24 @@ public:
         } else {
             std::memcpy(addr, &value, sizeof(T));
         }
+        return true;
+    }
+
+    template <typename Obj>
+    bool Set(const Obj& instance, std::string_view value) const noexcept
+        requires std::is_same_v<std::remove_cvref_t<T>, std::string> {
+        if (IsStatic()) {
+            SX_LOG_ERROR("BoundField", "Set() called on static field; use SetStatic() instead.");
+            return false;
+        }
+        Il2CppObject* obj = Detail::UnwrapObject(instance);
+        if (!obj) return false;
+        const size_t off = Offset();
+        if (off == kUnresolved) return false;
+
+        uint8_t*      addr = reinterpret_cast<uint8_t*>(obj) + off;
+        Il2CppString* str  = Detail::AllocManagedString(value.data(), value.size());
+        GcWriteField(obj, reinterpret_cast<void**>(addr), str);
         return true;
     }
 
@@ -939,15 +1108,19 @@ public:
         using Decayed = std::decay_t<U>;
         if constexpr (ManagedHandle<Decayed>) {
             void* out = nullptr;
-            if (!Detail::BindingFieldStaticGetRaw(f, &out)) return U{};
+            if (!Detail::BindingFieldStaticGetRefRaw(f, out)) return U{};
             return Detail::FromRawHandle<Decayed>(out);
         } else if constexpr (std::is_same_v<Decayed, std::string>) {
-            Il2CppString* out = nullptr;
-            if (!Detail::BindingFieldStaticGetRaw(f, &out)) return {};
-            return Detail::ManagedStringToUtf8(out);
+            void* out = nullptr;
+            if (!Detail::BindingFieldStaticGetRefRaw(f, out)) return {};
+            return Detail::ManagedStringToUtf8(static_cast<Il2CppString*>(out));
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
+            void* out = nullptr;
+            if (!Detail::BindingFieldStaticGetRefRaw(f, out)) return nullptr;
+            return reinterpret_cast<U>(out);
         } else {
             U out{};
-            if (!Detail::BindingFieldStaticGetRaw(f, &out)) return U{};
+            if (!Detail::BindingFieldStaticGetValueRaw(f, &out, sizeof(U))) return U{};
             return out;
         }
     }
@@ -959,25 +1132,26 @@ public:
 
         using Decayed = std::decay_t<U>;
         if constexpr (ManagedHandle<Decayed>) {
-            void* rawVal = Detail::ToRawHandle(value);
-            return Detail::BindingFieldStaticSetRaw(f, &rawVal);
+            return Detail::BindingFieldStaticSetRefRaw(f, Detail::ToRawHandle(value));
         } else if constexpr (Detail::IsGcSmartHandleV<Decayed>) {
-            void* rawVal = reinterpret_cast<void*>(value.Get());
-            return Detail::BindingFieldStaticSetRaw(f, &rawVal);
+            return Detail::BindingFieldStaticSetRefRaw(f, reinterpret_cast<void*>(value.Get()));
         } else if constexpr (std::is_same_v<Decayed, std::nullptr_t>) {
-            void* rawVal = nullptr;
-            return Detail::BindingFieldStaticSetRaw(f, &rawVal);
+            return Detail::BindingFieldStaticSetRefRaw(f, nullptr);
         } else if constexpr (std::is_same_v<Decayed, const char*> || std::is_same_v<Decayed, char*>) {
-            const char* cstr = value;
+            const char*   cstr   = value;
             Il2CppString* rawStr = cstr ? Detail::AllocManagedString(cstr, std::strlen(cstr)) : nullptr;
-            return Detail::BindingFieldStaticSetRaw(f, &rawStr);
+            return Detail::BindingFieldStaticSetRefRaw(f, rawStr);
         } else if constexpr (std::is_same_v<Decayed, std::string_view> ||
                              std::is_same_v<Decayed, std::string>) {
             Il2CppString* rawStr = Detail::AllocManagedString(value.data(), value.size());
-            return Detail::BindingFieldStaticSetRaw(f, &rawStr);
+            return Detail::BindingFieldStaticSetRefRaw(f, rawStr);
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
+            return Detail::BindingFieldStaticSetRefRaw(
+                f,
+                reinterpret_cast<void*>(
+                    const_cast<std::remove_const_t<std::remove_pointer_t<Decayed>>*>(value)));
         } else {
-            U copy = value;
-            return Detail::BindingFieldStaticSetRaw(f, &copy);
+            return Detail::BindingFieldStaticSetValueRaw(f, &value, sizeof(U));
         }
     }
 };
@@ -993,6 +1167,16 @@ class BoundMethod;
 
 template <typename Ret, typename... Args>
 class BoundMethod<Ret(Args...)> : public Detail::BoundMethodBase {
+    static_assert(!std::is_same_v<std::remove_cvref_t<Ret>, std::string_view> &&
+                      !std::is_same_v<std::decay_t<Ret>, const char*> &&
+                      !std::is_same_v<std::decay_t<Ret>, char*>,
+                  "SxIL2CPP: BoundMethod return type cannot be std::string_view or char* "
+                  "(use std::string, Sx::String, or Il2CppString*).");
+
+    static constexpr bool kMayAllocStdString =
+        std::is_same_v<std::remove_cvref_t<Ret>, std::string> ||
+        (std::is_same_v<Args, std::string&> || ...);
+
 public:
     BoundMethod() noexcept = default;
 
@@ -1095,8 +1279,17 @@ public:
                 (size_t{0} + ... + (Detail::IsStringLikeArgV<Args> ? size_t{1} : size_t{0}));
             Detail::MarshalScope<kStrCount> scope;
             (void)scope;
-            void* params[sizeof...(Args)] = { Detail::MarshalRuntimeArg(args, scope)... };
-            resultObj = Detail::BindingRuntimeInvokeRaw(m, instPtr, params, &exc, invoked);
+            [&]<size_t... Is>(std::index_sequence<Is...>) {
+                auto runStaged = [&](auto&&... stages) {
+                    void* params[sizeof...(Args)] = { stages.Pass()... };
+                    resultObj = Detail::BindingRuntimeInvokeRaw(m, instPtr, params, &exc, invoked);
+                    if (invoked && exc == nullptr) {
+                        (stages.Commit(), ...);
+                    }
+                };
+                runStaged(Detail::BindingRuntimeParamStage<Args, kStrCount>(
+                    args, scope, m, static_cast<uint32_t>(Is))...);
+            }(std::index_sequence_for<Args...>{});
         }
 
         if (!invoked) {
@@ -1109,9 +1302,10 @@ public:
         using DecayedR = std::remove_cvref_t<Ret>;
         if constexpr (std::is_void_v<DecayedR>) {
             return InvokeResult<void>::Success();
-        } else if constexpr (ManagedHandle<DecayedR> ||
+        } else if constexpr (Detail::NullableTraits<DecayedR>::kIsNullable ||
+                             ManagedHandle<DecayedR> ||
                              std::is_same_v<DecayedR, std::string> ||
-                             std::is_pointer_v<DecayedR>) {
+                             Detail::IsVmManagedObjectPtrV<DecayedR>) {
             return InvokeResult<Ret>::Success(Detail::UnwrapRuntimeReturn<Ret>(resultObj));
         } else {
             if (!resultObj) {
@@ -1133,7 +1327,7 @@ public:
 
     template <typename Obj>
     Ret InvokeEx(const Obj& instance, Il2CppException** outException, Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+        noexcept(!kMayAllocStdString) {
         if (outException) *outException = nullptr;
         const MethodInfo* m = Raw();
         if (!m) {
@@ -1156,8 +1350,17 @@ public:
                 (size_t{0} + ... + (Detail::IsStringLikeArgV<Args> ? size_t{1} : size_t{0}));
             Detail::MarshalScope<kStrCount> scope;
             (void)scope;
-            void* params[sizeof...(Args)] = { Detail::MarshalRuntimeArg(args, scope)... };
-            resultObj = Detail::BindingRuntimeInvokeRaw(m, instPtr, params, &exc, invoked);
+            [&]<size_t... Is>(std::index_sequence<Is...>) {
+                auto runStaged = [&](auto&&... stages) {
+                    void* params[sizeof...(Args)] = { stages.Pass()... };
+                    resultObj = Detail::BindingRuntimeInvokeRaw(m, instPtr, params, &exc, invoked);
+                    if (invoked && exc == nullptr) {
+                        (stages.Commit(), ...);
+                    }
+                };
+                runStaged(Detail::BindingRuntimeParamStage<Args, kStrCount>(
+                    args, scope, m, static_cast<uint32_t>(Is))...);
+            }(std::index_sequence_for<Args...>{});
         }
 
         if (outException) *outException = exc;
@@ -1178,12 +1381,12 @@ public:
 
     template <typename Obj>
     Ret Invoke(const Obj& instance, Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+        noexcept(!kMayAllocStdString) {
         return InvokeEx(instance, nullptr, std::forward<Args>(args)...);
     }
 
     Ret InvokeStatic(Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+        noexcept(!kMayAllocStdString) {
         return InvokeEx(nullptr, nullptr, std::forward<Args>(args)...);
     }
 
@@ -1191,14 +1394,14 @@ public:
     // Direct Native Path: Zero GC Boxing via MethodInfo::methodPointer
     // -------------------------------------------------------------------------
     template <typename Obj>
-    Ret CallDirect(const Obj& instance, Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+    Ret CallDirect(const Obj& instance, Args... args) const {
         const MethodInfo* m = Raw();
         if (!m) {
             if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
         }
-        Il2CppMethodPointer ptr = *reinterpret_cast<const Il2CppMethodPointer*>(m);
-        if (!ptr) {
+        void* rawPtr = nullptr;
+        std::memcpy(&rawPtr, m, sizeof(rawPtr));
+        if (!rawPtr) {
             if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
         }
 
@@ -1207,28 +1410,32 @@ public:
         Detail::MarshalScope<kStrCount> scope;
         (void)scope;
         using NativeRet = Detail::DirectReturnTypeT<Ret>;
-        using Fn = NativeRet (*)(void*,
-                                 decltype(Detail::MarshalDirectArg(std::forward<Args>(args), scope))...,
-                                 const MethodInfo*);
-        auto fn = reinterpret_cast<Fn>(ptr);
-        void* instPtr = Detail::UnwrapObject(instance);
-        if constexpr (std::is_void_v<Ret>) {
-            fn(instPtr, Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., m);
-            return;
-        } else {
-            return Detail::UnwrapDirectReturn<Ret>(
-                fn(instPtr, Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., m));
-        }
+        void* instPtr   = Detail::UnwrapDirectThis(instance);
+
+        auto invokeStaged = [&](auto&&... stages) -> Ret {
+            using Fn = NativeRet (*)(void*, decltype(stages.Pass())..., const MethodInfo*);
+            auto fn  = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(rawPtr));
+            if constexpr (std::is_void_v<Ret>) {
+                fn(instPtr, stages.Pass()..., m);
+                (stages.Commit(), ...);
+                return;
+            } else {
+                NativeRet nativeRet = fn(instPtr, stages.Pass()..., m);
+                (stages.Commit(), ...);
+                return Detail::UnwrapDirectReturn<Ret>(std::move(nativeRet));
+            }
+        };
+        return invokeStaged(Detail::DirectCallParamStage<Args, kStrCount>(std::forward<Args>(args), scope)...);
     }
 
-    Ret CallDirectStatic(Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+    Ret CallDirectStatic(Args... args) const {
         const MethodInfo* m = Raw();
         if (!m) {
             if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
         }
-        Il2CppMethodPointer ptr = *reinterpret_cast<const Il2CppMethodPointer*>(m);
-        if (!ptr) {
+        void* rawPtr = nullptr;
+        std::memcpy(&rawPtr, m, sizeof(rawPtr));
+        if (!rawPtr) {
             if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
         }
 
@@ -1239,35 +1446,41 @@ public:
         using NativeRet = Detail::DirectReturnTypeT<Ret>;
 
         if (Layout().staticMethodHasDummyThis) {
-            using Fn = NativeRet (*)(void*,
-                                     decltype(Detail::MarshalDirectArg(std::forward<Args>(args), scope))...,
-                                     const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
-            if constexpr (std::is_void_v<Ret>) {
-                fn(nullptr, Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., m);
-                return;
-            } else {
-                return Detail::UnwrapDirectReturn<Ret>(
-                    fn(nullptr, Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., m));
-            }
+            auto invokeStaged = [&](auto&&... stages) -> Ret {
+                using Fn = NativeRet (*)(void*, decltype(stages.Pass())..., const MethodInfo*);
+                auto fn  = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(rawPtr));
+                if constexpr (std::is_void_v<Ret>) {
+                    fn(nullptr, stages.Pass()..., m);
+                    (stages.Commit(), ...);
+                    return;
+                } else {
+                    NativeRet nativeRet = fn(nullptr, stages.Pass()..., m);
+                    (stages.Commit(), ...);
+                    return Detail::UnwrapDirectReturn<Ret>(std::move(nativeRet));
+                }
+            };
+            return invokeStaged(Detail::DirectCallParamStage<Args, kStrCount>(std::forward<Args>(args), scope)...);
         } else {
-            using Fn = NativeRet (*)(decltype(Detail::MarshalDirectArg(std::forward<Args>(args), scope))...,
-                                     const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
-            if constexpr (std::is_void_v<Ret>) {
-                fn(Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., m);
-                return;
-            } else {
-                return Detail::UnwrapDirectReturn<Ret>(
-                    fn(Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., m));
-            }
+            auto invokeStaged = [&](auto&&... stages) -> Ret {
+                using Fn = NativeRet (*)(decltype(stages.Pass())..., const MethodInfo*);
+                auto fn  = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(rawPtr));
+                if constexpr (std::is_void_v<Ret>) {
+                    fn(stages.Pass()..., m);
+                    (stages.Commit(), ...);
+                    return;
+                } else {
+                    NativeRet nativeRet = fn(stages.Pass()..., m);
+                    (stages.Commit(), ...);
+                    return Detail::UnwrapDirectReturn<Ret>(std::move(nativeRet));
+                }
+            };
+            return invokeStaged(Detail::DirectCallParamStage<Args, kStrCount>(std::forward<Args>(args), scope)...);
         }
     }
 
     // Virtual dispatch via il2cpp_object_get_virtual_method -> direct native call (zero boxing)
     template <typename Obj>
-    Ret CallVirtual(const Obj& instance, Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+    Ret CallVirtual(const Obj& instance, Args... args) const {
         const MethodInfo* baseMethod = Raw();
         Il2CppObject* instPtr = Detail::UnwrapObject(instance);
         if (!baseMethod || !instPtr) {
@@ -1277,8 +1490,9 @@ public:
         const MethodInfo* resolved = Detail::BindingResolveVirtualMethod(instPtr, baseMethod);
         if (!resolved) resolved = baseMethod;
 
-        Il2CppMethodPointer ptr = *reinterpret_cast<const Il2CppMethodPointer*>(resolved);
-        if (!ptr) {
+        void* rawPtr = nullptr;
+        std::memcpy(&rawPtr, resolved, sizeof(rawPtr));
+        if (!rawPtr) {
             if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
         }
 
@@ -1287,17 +1501,21 @@ public:
         Detail::MarshalScope<kStrCount> scope;
         (void)scope;
         using NativeRet = Detail::DirectReturnTypeT<Ret>;
-        using Fn = NativeRet (*)(void*,
-                                 decltype(Detail::MarshalDirectArg(std::forward<Args>(args), scope))...,
-                                 const MethodInfo*);
-        auto fn = reinterpret_cast<Fn>(ptr);
-        if constexpr (std::is_void_v<Ret>) {
-            fn(instPtr, Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., resolved);
-            return;
-        } else {
-            return Detail::UnwrapDirectReturn<Ret>(
-                fn(instPtr, Detail::MarshalDirectArg(std::forward<Args>(args), scope)..., resolved));
-        }
+
+        auto invokeStaged = [&](auto&&... stages) -> Ret {
+            using Fn = NativeRet (*)(void*, decltype(stages.Pass())..., const MethodInfo*);
+            auto fn  = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(rawPtr));
+            if constexpr (std::is_void_v<Ret>) {
+                fn(instPtr, stages.Pass()..., resolved);
+                (stages.Commit(), ...);
+                return;
+            } else {
+                NativeRet nativeRet = fn(instPtr, stages.Pass()..., resolved);
+                (stages.Commit(), ...);
+                return Detail::UnwrapDirectReturn<Ret>(std::move(nativeRet));
+            }
+        };
+        return invokeStaged(Detail::DirectCallParamStage<Args, kStrCount>(std::forward<Args>(args), scope)...);
     }
 };
 
@@ -1376,10 +1594,10 @@ public:
         e.label            = label.empty() ? DefaultMethodLabel(binding) : std::string(label);
         e.methodBinding    = &binding;
         e.expectedStatic   = expectedStatic;
-        e.returnOrFieldAbi = Detail::DescribeCppType<Ret>();
+        e.returnOrFieldAbi = Detail::DescribeCppType<Ret, false>();
         e.expectedArgCount = sizeof...(Args);
         if constexpr (sizeof...(Args) > 0) {
-            e.paramAbis = { Detail::DescribeCppType<Args>()... };
+            e.paramAbis = { Detail::DescribeCppType<Args, true>()... };
         }
         entries_.push_back(std::move(e));
         return *this;

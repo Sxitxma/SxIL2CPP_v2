@@ -2,7 +2,7 @@
 
 `Sx::Watch` helps you track down obfuscated fields and the code that modifies them using two tiers: **Tier 1** (`FieldWatcher` and `WatchManager::WatchField`) snapshots and compares field values on a live C# object, and **Tier 2** (`WatchManager::InstallDataWatch`) sets a memory write trap to report the exact instruction address that wrote to a field.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/diagnostics.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_WATCH 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Diagnostics/Watch.hpp`
 

@@ -2,7 +2,7 @@
 
 `Sx::CrashGuard` installs crash handlers across Windows, Linux, Android, and iOS that write a detailed `sx_last_crash.txt` report when the process faults. Use it to capture the crashing module and RVA, native stack trace, active hooks, and recent `Sx::Log` messages without allocating memory during a crash.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/diagnostics.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_CRASHGUARD 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Diagnostics/CrashGuard.hpp`
 
@@ -59,7 +59,7 @@ void CleanupCrashGuard() {
 ## Good to Know
 
 - All paths and scratch buffers are pre-allocated inside `Install()` so the crash path avoids heap allocations.
-- Keep `chainPreviousHandler = true` so `Sx::Platform::SafeMem` and IL2CPP's own `NullReferenceException` handlers continue to work normally.
+- Keep `chainPreviousHandler = true` so `Sx::Platform::SafeMem` (`IsInSafeGuard()`) and IL2CPP's own `NullReferenceException` handlers continue to work normally without false crash reports.
 - If you install `CrashGuard` before IL2CPP loads, call `Install()` again after `Sx::Init()` so handlers chain in the right order.
 
 ## See Also

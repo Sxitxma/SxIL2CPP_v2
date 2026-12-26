@@ -175,15 +175,651 @@ inline void DestroyAt(T* p) noexcept(std::is_nothrow_destructible_v<T>) {
     p->~T();
 }
 
+enum class ResultState : uint8_t {
+    Error = 0,
+    Value = 1,
+    Empty = 2,
+};
+
+struct ResultUninitTag {
+    explicit constexpr ResultUninitTag() noexcept = default;
+};
+
+#if defined(_MSC_VER)
+    #pragma warning(push)
+    #pragma warning(disable : 4324) // structure padded due to alignas(...) on T (e.g. Nullable<T>)
+#endif
+
+// Layered storage & special-member bases avoid constrained `= default` on a class
+// directly holding a non-trivial union (Clang 14 / NDK r25c pre-CWG2596 compatibility)
+// while preserving triviality traits and constexpr evaluation for trivial T/E.
+template <typename T, typename E,
+          bool TrivialDtor = (std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)>
+struct ResultStorage {
+    union {
+        uint8_t uninit_;
+        T       value_;
+        E       error_;
+    };
+    ResultState state_ = ResultState::Error;
+
+    constexpr explicit ResultStorage(ResultUninitTag, ResultState st) noexcept
+        : uninit_(0), state_(st) {}
+
+    template <typename... Args>
+    constexpr explicit ResultStorage(ResultValueTag, Args&&... args)
+        noexcept(std::is_nothrow_constructible_v<T, Args...>)
+        : value_(std::forward<Args>(args)...), state_(ResultState::Value) {}
+
+    template <typename... Args>
+    constexpr explicit ResultStorage(ResultErrorTag, Args&&... args)
+        noexcept(std::is_nothrow_constructible_v<E, Args...>)
+        : error_(std::forward<Args>(args)...), state_(ResultState::Error) {}
+
+    ResultStorage(const ResultStorage&)            = default;
+    ResultStorage(ResultStorage&&)                 = default;
+    ResultStorage& operator=(const ResultStorage&) = default;
+    ResultStorage& operator=(ResultStorage&&)      = default;
+    ~ResultStorage()                               = default;
+
+    constexpr void Destroy() noexcept {
+        state_ = ResultState::Empty;
+    }
+};
+
+template <typename T, typename E>
+struct ResultStorage<T, E, false> {
+    union {
+        uint8_t uninit_;
+        T       value_;
+        E       error_;
+    };
+    ResultState state_ = ResultState::Error;
+
+    constexpr explicit ResultStorage(ResultUninitTag, ResultState st) noexcept
+        : uninit_(0), state_(st) {}
+
+    template <typename... Args>
+    constexpr explicit ResultStorage(ResultValueTag, Args&&... args)
+        noexcept(std::is_nothrow_constructible_v<T, Args...>)
+        : value_(std::forward<Args>(args)...), state_(ResultState::Value) {}
+
+    template <typename... Args>
+    constexpr explicit ResultStorage(ResultErrorTag, Args&&... args)
+        noexcept(std::is_nothrow_constructible_v<E, Args...>)
+        : error_(std::forward<Args>(args)...), state_(ResultState::Error) {}
+
+    ResultStorage(const ResultStorage&)            = default;
+    ResultStorage(ResultStorage&&)                 = default;
+    ResultStorage& operator=(const ResultStorage&) = default;
+    ResultStorage& operator=(ResultStorage&&)      = default;
+
+    ~ResultStorage() noexcept(std::is_nothrow_destructible_v<T> && std::is_nothrow_destructible_v<E>) {
+        Destroy();
+    }
+
+    void Destroy() noexcept(std::is_nothrow_destructible_v<T> && std::is_nothrow_destructible_v<E>) {
+        const ResultState prev = state_;
+        state_ = ResultState::Empty;
+        if (prev == ResultState::Value) {
+            Detail::DestroyAt(Detail::AddressOf(value_));
+        } else if (prev == ResultState::Error) {
+            Detail::DestroyAt(Detail::AddressOf(error_));
+        }
+    }
+};
+
+template <typename T, typename E>
+inline constexpr int ResultCopyCtorModeV =
+    !(std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E>)
+        ? 0
+        : ((std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E>) ? 1 : 2);
+
+template <typename T, typename E, int Mode = ResultCopyCtorModeV<T, E>>
+struct ResultCopyBase : ResultStorage<T, E> {
+    using Base = ResultStorage<T, E>;
+    using Base::Base;
+
+    ResultCopyBase(const ResultCopyBase&)            = default;
+    ResultCopyBase(ResultCopyBase&&)                 = default;
+    ResultCopyBase& operator=(const ResultCopyBase&) = default;
+    ResultCopyBase& operator=(ResultCopyBase&&)      = default;
+};
+
+template <typename T, typename E>
+struct ResultCopyBase<T, E, 0> : ResultStorage<T, E> {
+    using Base = ResultStorage<T, E>;
+    using Base::Base;
+
+    ResultCopyBase(const ResultCopyBase&)            = delete;
+    ResultCopyBase(ResultCopyBase&&)                 = default;
+    ResultCopyBase& operator=(const ResultCopyBase&) = default;
+    ResultCopyBase& operator=(ResultCopyBase&&)      = default;
+};
+
+template <typename T, typename E>
+struct ResultCopyBase<T, E, 2> : ResultStorage<T, E> {
+    using Base = ResultStorage<T, E>;
+    using Base::Base;
+
+    ResultCopyBase(const ResultCopyBase& other)
+        noexcept(std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<E>)
+        : Base(ResultUninitTag{}, other.state_) {
+        if (this->state_ == ResultState::Value) {
+            Detail::ConstructAt(Detail::AddressOf(this->value_), other.value_);
+        } else if (this->state_ == ResultState::Error) {
+            Detail::ConstructAt(Detail::AddressOf(this->error_), other.error_);
+        }
+    }
+
+    ResultCopyBase(ResultCopyBase&&)                 = default;
+    ResultCopyBase& operator=(const ResultCopyBase&) = default;
+    ResultCopyBase& operator=(ResultCopyBase&&)      = default;
+};
+
+template <typename T, typename E>
+inline constexpr int ResultMoveCtorModeV =
+    !(std::is_move_constructible_v<T> && std::is_move_constructible_v<E>)
+        ? 0
+        : ((std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E>) ? 1 : 2);
+
+template <typename T, typename E, int Mode = ResultMoveCtorModeV<T, E>>
+struct ResultMoveBase : ResultCopyBase<T, E> {
+    using Base = ResultCopyBase<T, E>;
+    using Base::Base;
+
+    ResultMoveBase(const ResultMoveBase&)            = default;
+    ResultMoveBase(ResultMoveBase&&)                 = default;
+    ResultMoveBase& operator=(const ResultMoveBase&) = default;
+    ResultMoveBase& operator=(ResultMoveBase&&)      = default;
+};
+
+template <typename T, typename E>
+struct ResultMoveBase<T, E, 0> : ResultCopyBase<T, E> {
+    using Base = ResultCopyBase<T, E>;
+    using Base::Base;
+
+    ResultMoveBase(const ResultMoveBase&)            = default;
+    ResultMoveBase(ResultMoveBase&&)                 = delete;
+    ResultMoveBase& operator=(const ResultMoveBase&) = default;
+    ResultMoveBase& operator=(ResultMoveBase&&)      = default;
+};
+
+template <typename T, typename E>
+struct ResultMoveBase<T, E, 2> : ResultCopyBase<T, E> {
+    using Base = ResultCopyBase<T, E>;
+    using Base::Base;
+
+    ResultMoveBase(const ResultMoveBase&) = default;
+
+    ResultMoveBase(ResultMoveBase&& other)
+        noexcept(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_constructible_v<E>)
+        : Base(ResultUninitTag{}, other.state_) {
+        if (this->state_ == ResultState::Value) {
+            Detail::ConstructAt(Detail::AddressOf(this->value_), std::move(other.value_));
+        } else if (this->state_ == ResultState::Error) {
+            Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(other.error_));
+        }
+    }
+
+    ResultMoveBase& operator=(const ResultMoveBase&) = default;
+    ResultMoveBase& operator=(ResultMoveBase&&)      = default;
+};
+
+template <typename T, typename E>
+inline constexpr int ResultCopyAssignModeV =
+    !(std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E>)
+        ? 0
+        : ((std::is_trivially_copy_assignable_v<T> && std::is_trivially_copy_assignable_v<E> &&
+            std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E> &&
+            std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)
+               ? 1
+               : 2);
+
+template <typename T, typename E, int Mode = ResultCopyAssignModeV<T, E>>
+struct ResultCopyAssignBase : ResultMoveBase<T, E> {
+    using Base = ResultMoveBase<T, E>;
+    using Base::Base;
+
+    ResultCopyAssignBase(const ResultCopyAssignBase&)            = default;
+    ResultCopyAssignBase(ResultCopyAssignBase&&)                 = default;
+    ResultCopyAssignBase& operator=(const ResultCopyAssignBase&) = default;
+    ResultCopyAssignBase& operator=(ResultCopyAssignBase&&)      = default;
+};
+
+template <typename T, typename E>
+struct ResultCopyAssignBase<T, E, 0> : ResultMoveBase<T, E> {
+    using Base = ResultMoveBase<T, E>;
+    using Base::Base;
+
+    ResultCopyAssignBase(const ResultCopyAssignBase&)            = default;
+    ResultCopyAssignBase(ResultCopyAssignBase&&)                 = default;
+    ResultCopyAssignBase& operator=(const ResultCopyAssignBase&) = delete;
+    ResultCopyAssignBase& operator=(ResultCopyAssignBase&&)      = default;
+};
+
+template <typename T, typename E>
+struct ResultCopyAssignBase<T, E, 2> : ResultMoveBase<T, E> {
+    using Base = ResultMoveBase<T, E>;
+    using Base::Base;
+
+    ResultCopyAssignBase(const ResultCopyAssignBase&) = default;
+    ResultCopyAssignBase(ResultCopyAssignBase&&)      = default;
+
+    ResultCopyAssignBase& operator=(const ResultCopyAssignBase& other)
+        noexcept(std::is_nothrow_copy_constructible_v<T> &&
+                 std::is_nothrow_copy_constructible_v<E> &&
+                 (!std::is_copy_assignable_v<T> || std::is_nothrow_copy_assignable_v<T>) &&
+                 (!std::is_copy_assignable_v<E> || std::is_nothrow_copy_assignable_v<E>) &&
+                 std::is_nothrow_destructible_v<T> &&
+                 std::is_nothrow_destructible_v<E>) {
+        if (this == &other) return *this;
+        if (this->state_ == ResultState::Value && other.state_ == ResultState::Value) {
+            if constexpr (std::is_copy_assignable_v<T>) {
+                this->value_ = other.value_;
+            } else if constexpr (std::is_nothrow_move_constructible_v<T>) {
+                T tmp(other.value_);
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->value_), std::move(tmp));
+                this->state_ = ResultState::Value;
+            } else {
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->value_), other.value_);
+                this->state_ = ResultState::Value;
+            }
+        } else if (this->state_ == ResultState::Error && other.state_ == ResultState::Error) {
+            if constexpr (std::is_copy_assignable_v<E>) {
+                this->error_ = other.error_;
+            } else if constexpr (std::is_nothrow_move_constructible_v<E>) {
+                E tmp(other.error_);
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(tmp));
+                this->state_ = ResultState::Error;
+            } else {
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->error_), other.error_);
+                this->state_ = ResultState::Error;
+            }
+        } else if (other.state_ == ResultState::Value) {
+            if constexpr (std::is_nothrow_move_constructible_v<T>) {
+                T tmp(other.value_);
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->value_), std::move(tmp));
+                this->state_ = ResultState::Value;
+            } else {
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->value_), other.value_);
+                this->state_ = ResultState::Value;
+            }
+        } else if (other.state_ == ResultState::Error) {
+            if constexpr (std::is_nothrow_move_constructible_v<E>) {
+                E tmp(other.error_);
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(tmp));
+                this->state_ = ResultState::Error;
+            } else {
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->error_), other.error_);
+                this->state_ = ResultState::Error;
+            }
+        } else {
+            this->Destroy();
+        }
+        return *this;
+    }
+
+    ResultCopyAssignBase& operator=(ResultCopyAssignBase&&) = default;
+};
+
+template <typename T, typename E>
+inline constexpr int ResultMoveAssignModeV =
+    !(std::is_move_constructible_v<T> && std::is_move_constructible_v<E>)
+        ? 0
+        : ((std::is_trivially_move_assignable_v<T> && std::is_trivially_move_assignable_v<E> &&
+            std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E> &&
+            std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)
+               ? 1
+               : 2);
+
+template <typename T, typename E, int Mode = ResultMoveAssignModeV<T, E>>
+struct ResultMoveAssignBase : ResultCopyAssignBase<T, E> {
+    using Base = ResultCopyAssignBase<T, E>;
+    using Base::Base;
+
+    ResultMoveAssignBase(const ResultMoveAssignBase&)            = default;
+    ResultMoveAssignBase(ResultMoveAssignBase&&)                 = default;
+    ResultMoveAssignBase& operator=(const ResultMoveAssignBase&) = default;
+    ResultMoveAssignBase& operator=(ResultMoveAssignBase&&)      = default;
+};
+
+template <typename T, typename E>
+struct ResultMoveAssignBase<T, E, 0> : ResultCopyAssignBase<T, E> {
+    using Base = ResultCopyAssignBase<T, E>;
+    using Base::Base;
+
+    ResultMoveAssignBase(const ResultMoveAssignBase&)            = default;
+    ResultMoveAssignBase(ResultMoveAssignBase&&)                 = default;
+    ResultMoveAssignBase& operator=(const ResultMoveAssignBase&) = default;
+    ResultMoveAssignBase& operator=(ResultMoveAssignBase&&)      = delete;
+};
+
+template <typename T, typename E>
+struct ResultMoveAssignBase<T, E, 2> : ResultCopyAssignBase<T, E> {
+    using Base = ResultCopyAssignBase<T, E>;
+    using Base::Base;
+
+    ResultMoveAssignBase(const ResultMoveAssignBase&)            = default;
+    ResultMoveAssignBase(ResultMoveAssignBase&&)                 = default;
+    ResultMoveAssignBase& operator=(const ResultMoveAssignBase&) = default;
+
+    ResultMoveAssignBase& operator=(ResultMoveAssignBase&& other)
+        noexcept(std::is_nothrow_move_constructible_v<T> &&
+                 std::is_nothrow_move_constructible_v<E> &&
+                 (!std::is_move_assignable_v<T> || std::is_nothrow_move_assignable_v<T>) &&
+                 (!std::is_move_assignable_v<E> || std::is_nothrow_move_assignable_v<E>) &&
+                 std::is_nothrow_destructible_v<T> &&
+                 std::is_nothrow_destructible_v<E>) {
+        if (this == &other) return *this;
+        if (this->state_ == ResultState::Value && other.state_ == ResultState::Value) {
+            if constexpr (std::is_move_assignable_v<T>) {
+                this->value_ = std::move(other.value_);
+            } else {
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->value_), std::move(other.value_));
+                this->state_ = ResultState::Value;
+            }
+        } else if (this->state_ == ResultState::Error && other.state_ == ResultState::Error) {
+            if constexpr (std::is_move_assignable_v<E>) {
+                this->error_ = std::move(other.error_);
+            } else {
+                this->Destroy();
+                Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(other.error_));
+                this->state_ = ResultState::Error;
+            }
+        } else if (other.state_ == ResultState::Value) {
+            this->Destroy();
+            Detail::ConstructAt(Detail::AddressOf(this->value_), std::move(other.value_));
+            this->state_ = ResultState::Value;
+        } else if (other.state_ == ResultState::Error) {
+            this->Destroy();
+            Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(other.error_));
+            this->state_ = ResultState::Error;
+        } else {
+            this->Destroy();
+        }
+        return *this;
+    }
+};
+
+// Storage & special-member layers for Result<void, E>
+template <typename E, bool TrivialDtor = std::is_trivially_destructible_v<E>>
+struct VoidResultStorage {
+    union {
+        uint8_t dummy_;
+        E       error_;
+    };
+    bool ok_ = true;
+
+    constexpr VoidResultStorage() noexcept : dummy_(0), ok_(true) {}
+    constexpr explicit VoidResultStorage(ResultUninitTag, bool ok) noexcept : dummy_(0), ok_(ok) {}
+
+    template <typename... Args>
+    constexpr explicit VoidResultStorage(ResultErrorTag, Args&&... args)
+        noexcept(std::is_nothrow_constructible_v<E, Args...>)
+        : error_(std::forward<Args>(args)...), ok_(false) {}
+
+    VoidResultStorage(const VoidResultStorage&)            = default;
+    VoidResultStorage(VoidResultStorage&&)                 = default;
+    VoidResultStorage& operator=(const VoidResultStorage&) = default;
+    VoidResultStorage& operator=(VoidResultStorage&&)      = default;
+    ~VoidResultStorage()                                   = default;
+};
+
+template <typename E>
+struct VoidResultStorage<E, false> {
+    union {
+        uint8_t dummy_;
+        E       error_;
+    };
+    bool ok_ = true;
+
+    constexpr VoidResultStorage() noexcept : dummy_(0), ok_(true) {}
+    constexpr explicit VoidResultStorage(ResultUninitTag, bool ok) noexcept : dummy_(0), ok_(ok) {}
+
+    template <typename... Args>
+    constexpr explicit VoidResultStorage(ResultErrorTag, Args&&... args)
+        noexcept(std::is_nothrow_constructible_v<E, Args...>)
+        : error_(std::forward<Args>(args)...), ok_(false) {}
+
+    VoidResultStorage(const VoidResultStorage&)            = default;
+    VoidResultStorage(VoidResultStorage&&)                 = default;
+    VoidResultStorage& operator=(const VoidResultStorage&) = default;
+    VoidResultStorage& operator=(VoidResultStorage&&)      = default;
+
+    ~VoidResultStorage() noexcept(std::is_nothrow_destructible_v<E>) {
+        if (!ok_) {
+            Detail::DestroyAt(Detail::AddressOf(error_));
+        }
+    }
+};
+
+template <typename E, int Mode = ResultCopyCtorModeV<uint8_t, E>>
+struct VoidResultCopyBase : VoidResultStorage<E> {
+    using Base = VoidResultStorage<E>;
+    using Base::Base;
+
+    VoidResultCopyBase(const VoidResultCopyBase&)            = default;
+    VoidResultCopyBase(VoidResultCopyBase&&)                 = default;
+    VoidResultCopyBase& operator=(const VoidResultCopyBase&) = default;
+    VoidResultCopyBase& operator=(VoidResultCopyBase&&)      = default;
+};
+
+template <typename E>
+struct VoidResultCopyBase<E, 0> : VoidResultStorage<E> {
+    using Base = VoidResultStorage<E>;
+    using Base::Base;
+
+    VoidResultCopyBase(const VoidResultCopyBase&)            = delete;
+    VoidResultCopyBase(VoidResultCopyBase&&)                 = default;
+    VoidResultCopyBase& operator=(const VoidResultCopyBase&) = default;
+    VoidResultCopyBase& operator=(VoidResultCopyBase&&)      = default;
+};
+
+template <typename E>
+struct VoidResultCopyBase<E, 2> : VoidResultStorage<E> {
+    using Base = VoidResultStorage<E>;
+    using Base::Base;
+
+    VoidResultCopyBase(const VoidResultCopyBase& other) noexcept(std::is_nothrow_copy_constructible_v<E>)
+        : Base(ResultUninitTag{}, other.ok_) {
+        if (!this->ok_) {
+            Detail::ConstructAt(Detail::AddressOf(this->error_), other.error_);
+        }
+    }
+
+    VoidResultCopyBase(VoidResultCopyBase&&)                 = default;
+    VoidResultCopyBase& operator=(const VoidResultCopyBase&) = default;
+    VoidResultCopyBase& operator=(VoidResultCopyBase&&)      = default;
+};
+
+template <typename E, int Mode = ResultMoveCtorModeV<uint8_t, E>>
+struct VoidResultMoveBase : VoidResultCopyBase<E> {
+    using Base = VoidResultCopyBase<E>;
+    using Base::Base;
+
+    VoidResultMoveBase(const VoidResultMoveBase&)            = default;
+    VoidResultMoveBase(VoidResultMoveBase&&)                 = default;
+    VoidResultMoveBase& operator=(const VoidResultMoveBase&) = default;
+    VoidResultMoveBase& operator=(VoidResultMoveBase&&)      = default;
+};
+
+template <typename E>
+struct VoidResultMoveBase<E, 0> : VoidResultCopyBase<E> {
+    using Base = VoidResultCopyBase<E>;
+    using Base::Base;
+
+    VoidResultMoveBase(const VoidResultMoveBase&)            = default;
+    VoidResultMoveBase(VoidResultMoveBase&&)                 = delete;
+    VoidResultMoveBase& operator=(const VoidResultMoveBase&) = default;
+    VoidResultMoveBase& operator=(VoidResultMoveBase&&)      = default;
+};
+
+template <typename E>
+struct VoidResultMoveBase<E, 2> : VoidResultCopyBase<E> {
+    using Base = VoidResultCopyBase<E>;
+    using Base::Base;
+
+    VoidResultMoveBase(const VoidResultMoveBase&) = default;
+
+    VoidResultMoveBase(VoidResultMoveBase&& other) noexcept(std::is_nothrow_move_constructible_v<E>)
+        : Base(ResultUninitTag{}, other.ok_) {
+        if (!this->ok_) {
+            Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(other.error_));
+        }
+    }
+
+    VoidResultMoveBase& operator=(const VoidResultMoveBase&) = default;
+    VoidResultMoveBase& operator=(VoidResultMoveBase&&)      = default;
+};
+
+template <typename E, int Mode = ResultCopyAssignModeV<uint8_t, E>>
+struct VoidResultCopyAssignBase : VoidResultMoveBase<E> {
+    using Base = VoidResultMoveBase<E>;
+    using Base::Base;
+
+    VoidResultCopyAssignBase(const VoidResultCopyAssignBase&)            = default;
+    VoidResultCopyAssignBase(VoidResultCopyAssignBase&&)                 = default;
+    VoidResultCopyAssignBase& operator=(const VoidResultCopyAssignBase&) = default;
+    VoidResultCopyAssignBase& operator=(VoidResultCopyAssignBase&&)      = default;
+};
+
+template <typename E>
+struct VoidResultCopyAssignBase<E, 0> : VoidResultMoveBase<E> {
+    using Base = VoidResultMoveBase<E>;
+    using Base::Base;
+
+    VoidResultCopyAssignBase(const VoidResultCopyAssignBase&)            = default;
+    VoidResultCopyAssignBase(VoidResultCopyAssignBase&&)                 = default;
+    VoidResultCopyAssignBase& operator=(const VoidResultCopyAssignBase&) = delete;
+    VoidResultCopyAssignBase& operator=(VoidResultCopyAssignBase&&)      = default;
+};
+
+template <typename E>
+struct VoidResultCopyAssignBase<E, 2> : VoidResultMoveBase<E> {
+    using Base = VoidResultMoveBase<E>;
+    using Base::Base;
+
+    VoidResultCopyAssignBase(const VoidResultCopyAssignBase&) = default;
+    VoidResultCopyAssignBase(VoidResultCopyAssignBase&&)      = default;
+
+    VoidResultCopyAssignBase& operator=(const VoidResultCopyAssignBase& other)
+        noexcept(std::is_nothrow_copy_constructible_v<E> &&
+                 (!std::is_copy_assignable_v<E> || std::is_nothrow_copy_assignable_v<E>) &&
+                 std::is_nothrow_destructible_v<E>) {
+        if (this == &other) return *this;
+        if (this->ok_ && other.ok_) return *this;
+        if (!this->ok_ && !other.ok_) {
+            if constexpr (std::is_copy_assignable_v<E>) {
+                this->error_ = other.error_;
+            } else if constexpr (std::is_nothrow_move_constructible_v<E>) {
+                E tmp(other.error_);
+                Detail::DestroyAt(Detail::AddressOf(this->error_));
+                this->dummy_ = 0;
+                this->ok_    = true;
+                Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(tmp));
+                this->ok_    = false;
+            } else {
+                Detail::DestroyAt(Detail::AddressOf(this->error_));
+                this->dummy_ = 0;
+                this->ok_    = true;
+                Detail::ConstructAt(Detail::AddressOf(this->error_), other.error_);
+                this->ok_    = false;
+            }
+        } else if (other.ok_) {
+            Detail::DestroyAt(Detail::AddressOf(this->error_));
+            this->dummy_ = 0;
+            this->ok_    = true;
+        } else {
+            Detail::ConstructAt(Detail::AddressOf(this->error_), other.error_);
+            this->ok_ = false;
+        }
+        return *this;
+    }
+
+    VoidResultCopyAssignBase& operator=(VoidResultCopyAssignBase&&) = default;
+};
+
+template <typename E, int Mode = ResultMoveAssignModeV<uint8_t, E>>
+struct VoidResultMoveAssignBase : VoidResultCopyAssignBase<E> {
+    using Base = VoidResultCopyAssignBase<E>;
+    using Base::Base;
+
+    VoidResultMoveAssignBase(const VoidResultMoveAssignBase&)            = default;
+    VoidResultMoveAssignBase(VoidResultMoveAssignBase&&)                 = default;
+    VoidResultMoveAssignBase& operator=(const VoidResultMoveAssignBase&) = default;
+    VoidResultMoveAssignBase& operator=(VoidResultMoveAssignBase&&)      = default;
+};
+
+template <typename E>
+struct VoidResultMoveAssignBase<E, 0> : VoidResultCopyAssignBase<E> {
+    using Base = VoidResultCopyAssignBase<E>;
+    using Base::Base;
+
+    VoidResultMoveAssignBase(const VoidResultMoveAssignBase&)            = default;
+    VoidResultMoveAssignBase(VoidResultMoveAssignBase&&)                 = default;
+    VoidResultMoveAssignBase& operator=(const VoidResultMoveAssignBase&) = default;
+    VoidResultMoveAssignBase& operator=(VoidResultMoveAssignBase&&)      = delete;
+};
+
+template <typename E>
+struct VoidResultMoveAssignBase<E, 2> : VoidResultCopyAssignBase<E> {
+    using Base = VoidResultCopyAssignBase<E>;
+    using Base::Base;
+
+    VoidResultMoveAssignBase(const VoidResultMoveAssignBase&)            = default;
+    VoidResultMoveAssignBase(VoidResultMoveAssignBase&&)                 = default;
+    VoidResultMoveAssignBase& operator=(const VoidResultMoveAssignBase&) = default;
+
+    VoidResultMoveAssignBase& operator=(VoidResultMoveAssignBase&& other)
+        noexcept(std::is_nothrow_move_constructible_v<E> &&
+                 (!std::is_move_assignable_v<E> || std::is_nothrow_move_assignable_v<E>) &&
+                 std::is_nothrow_destructible_v<E>) {
+        if (this == &other) return *this;
+        if (this->ok_ && other.ok_) return *this;
+        if (!this->ok_ && !other.ok_) {
+            if constexpr (std::is_move_assignable_v<E>) {
+                this->error_ = std::move(other.error_);
+            } else {
+                Detail::DestroyAt(Detail::AddressOf(this->error_));
+                this->dummy_ = 0;
+                this->ok_    = true;
+                Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(other.error_));
+                this->ok_    = false;
+            }
+        } else if (other.ok_) {
+            Detail::DestroyAt(Detail::AddressOf(this->error_));
+            this->dummy_ = 0;
+            this->ok_    = true;
+        } else {
+            Detail::ConstructAt(Detail::AddressOf(this->error_), std::move(other.error_));
+            this->ok_ = false;
+        }
+        return *this;
+    }
+};
+
 } // namespace Detail
 
 // -----------------------------------------------------------------------------
 // Result<T, E>: Lightweight, move-aware, -fno-exceptions-safe result type
 // -----------------------------------------------------------------------------
 template <typename T, typename E>
-class Result {
+class Result : private Detail::ResultMoveAssignBase<T, E> {
     static_assert(!std::is_reference_v<T>, "Sx::Result<T, E> does not support reference value types");
     static_assert(!std::is_reference_v<E>, "Sx::Result<T, E> does not support reference error types");
+
+    using StorageBase = Detail::ResultMoveAssignBase<T, E>;
+    using State       = Detail::ResultState;
 
 public:
     using value_type = T;
@@ -192,190 +828,48 @@ public:
     // Default constructs an Ok result when T is default-constructible
     constexpr Result() noexcept(std::is_nothrow_default_constructible_v<T>)
         requires std::is_default_constructible_v<T>
-        : value_(), ok_(true) {}
+        : StorageBase(Detail::ResultValueTag{}) {}
 
     // Implicit conversion from value (disabled when T and E are the same type)
     constexpr Result(const T& value) noexcept(std::is_nothrow_copy_constructible_v<T>)
         requires (!std::is_same_v<std::remove_cvref_t<T>, std::remove_cvref_t<E>> &&
                   std::is_copy_constructible_v<T>)
-        : value_(value), ok_(true) {}
+        : StorageBase(Detail::ResultValueTag{}, value) {}
 
     constexpr Result(T&& value) noexcept(std::is_nothrow_move_constructible_v<T>)
         requires (!std::is_same_v<std::remove_cvref_t<T>, std::remove_cvref_t<E>> &&
                   std::is_move_constructible_v<T>)
-        : value_(std::move(value)), ok_(true) {}
+        : StorageBase(Detail::ResultValueTag{}, std::move(value)) {}
 
     // Implicit conversion from error (disabled when T and E are the same type)
     constexpr Result(const E& err) noexcept(std::is_nothrow_copy_constructible_v<E>)
         requires (!std::is_same_v<std::remove_cvref_t<T>, std::remove_cvref_t<E>> &&
                   std::is_copy_constructible_v<E>)
-        : error_(err), ok_(false) {}
+        : StorageBase(Detail::ResultErrorTag{}, err) {}
 
     constexpr Result(E&& err) noexcept(std::is_nothrow_move_constructible_v<E>)
         requires (!std::is_same_v<std::remove_cvref_t<T>, std::remove_cvref_t<E>> &&
                   std::is_move_constructible_v<E>)
-        : error_(std::move(err)), ok_(false) {}
+        : StorageBase(Detail::ResultErrorTag{}, std::move(err)) {}
 
     // Explicit tagged constructors (always unambiguous even when T == E)
     template <typename... Args>
         requires std::is_constructible_v<T, Args...>
     constexpr explicit Result(Detail::ResultValueTag, Args&&... args)
         noexcept(std::is_nothrow_constructible_v<T, Args...>)
-        : value_(std::forward<Args>(args)...), ok_(true) {}
+        : StorageBase(Detail::ResultValueTag{}, std::forward<Args>(args)...) {}
 
     template <typename... Args>
         requires std::is_constructible_v<E, Args...>
     constexpr explicit Result(Detail::ResultErrorTag, Args&&... args)
         noexcept(std::is_nothrow_constructible_v<E, Args...>)
-        : error_(std::forward<Args>(args)...), ok_(false) {}
+        : StorageBase(Detail::ResultErrorTag{}, std::forward<Args>(args)...) {}
 
-    // Copy constructor (trivially defaulted when both T and E are trivially copy-constructible)
-    constexpr Result(const Result&)
-        requires (std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E>)
-        = default;
-
-    Result(const Result& other)
-        noexcept(std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<E>)
-        requires (std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E> &&
-                  !(std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E>))
-        : ok_(other.ok_) {
-        if (ok_) {
-            Detail::ConstructAt(Detail::AddressOf(value_), other.value_);
-        } else {
-            Detail::ConstructAt(Detail::AddressOf(error_), other.error_);
-        }
-    }
-
-    Result(const Result&)
-        requires (!(std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E>))
-        = delete;
-
-    // Move constructor (trivially defaulted when both T and E are trivially move-constructible)
-    constexpr Result(Result&&)
-        requires (std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E>)
-        = default;
-
-    Result(Result&& other)
-        noexcept(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_constructible_v<E>)
-        requires (std::is_move_constructible_v<T> && std::is_move_constructible_v<E> &&
-                  !(std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E>))
-        : ok_(other.ok_) {
-        if (ok_) {
-            Detail::ConstructAt(Detail::AddressOf(value_), std::move(other.value_));
-        } else {
-            Detail::ConstructAt(Detail::AddressOf(error_), std::move(other.error_));
-        }
-    }
-
-    Result(Result&&)
-        requires (!(std::is_move_constructible_v<T> && std::is_move_constructible_v<E>))
-        = delete;
-
-    // Copy assignment
-    constexpr Result& operator=(const Result&)
-        requires (std::is_trivially_copy_assignable_v<T> && std::is_trivially_copy_assignable_v<E> &&
-                  std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E> &&
-                  std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)
-        = default;
-
-    Result& operator=(const Result& other)
-        noexcept(std::is_nothrow_copy_constructible_v<T> &&
-                 std::is_nothrow_copy_constructible_v<E> &&
-                 std::is_nothrow_destructible_v<T> &&
-                 std::is_nothrow_destructible_v<E>)
-        requires (std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E> &&
-                  !(std::is_trivially_copy_assignable_v<T> && std::is_trivially_copy_assignable_v<E> &&
-                    std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E> &&
-                    std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)) {
-        if (this == &other) return *this;
-        if (ok_ && other.ok_) {
-            if constexpr (std::is_copy_assignable_v<T>) {
-                value_ = other.value_;
-            } else {
-                Detail::DestroyAt(Detail::AddressOf(value_));
-                Detail::ConstructAt(Detail::AddressOf(value_), other.value_);
-            }
-        } else if (!ok_ && !other.ok_) {
-            if constexpr (std::is_copy_assignable_v<E>) {
-                error_ = other.error_;
-            } else {
-                Detail::DestroyAt(Detail::AddressOf(error_));
-                Detail::ConstructAt(Detail::AddressOf(error_), other.error_);
-            }
-        } else {
-            Destroy();
-            if (other.ok_) {
-                Detail::ConstructAt(Detail::AddressOf(value_), other.value_);
-                ok_ = true;
-            } else {
-                Detail::ConstructAt(Detail::AddressOf(error_), other.error_);
-                ok_ = false;
-            }
-        }
-        return *this;
-    }
-
-    Result& operator=(const Result&)
-        requires (!(std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E>))
-        = delete;
-
-    // Move assignment
-    constexpr Result& operator=(Result&&)
-        requires (std::is_trivially_move_assignable_v<T> && std::is_trivially_move_assignable_v<E> &&
-                  std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E> &&
-                  std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)
-        = default;
-
-    Result& operator=(Result&& other)
-        noexcept(std::is_nothrow_move_constructible_v<T> &&
-                 std::is_nothrow_move_constructible_v<E> &&
-                 std::is_nothrow_destructible_v<T> &&
-                 std::is_nothrow_destructible_v<E>)
-        requires (std::is_move_constructible_v<T> && std::is_move_constructible_v<E> &&
-                  !(std::is_trivially_move_assignable_v<T> && std::is_trivially_move_assignable_v<E> &&
-                    std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E> &&
-                    std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)) {
-        if (this == &other) return *this;
-        if (ok_ && other.ok_) {
-            if constexpr (std::is_move_assignable_v<T>) {
-                value_ = std::move(other.value_);
-            } else {
-                Detail::DestroyAt(Detail::AddressOf(value_));
-                Detail::ConstructAt(Detail::AddressOf(value_), std::move(other.value_));
-            }
-        } else if (!ok_ && !other.ok_) {
-            if constexpr (std::is_move_assignable_v<E>) {
-                error_ = std::move(other.error_);
-            } else {
-                Detail::DestroyAt(Detail::AddressOf(error_));
-                Detail::ConstructAt(Detail::AddressOf(error_), std::move(other.error_));
-            }
-        } else {
-            Destroy();
-            if (other.ok_) {
-                Detail::ConstructAt(Detail::AddressOf(value_), std::move(other.value_));
-                ok_ = true;
-            } else {
-                Detail::ConstructAt(Detail::AddressOf(error_), std::move(other.error_));
-                ok_ = false;
-            }
-        }
-        return *this;
-    }
-
-    Result& operator=(Result&&)
-        requires (!(std::is_move_constructible_v<T> && std::is_move_constructible_v<E>))
-        = delete;
-
-    // Trivial destructor when both T and E are trivially destructible
-    constexpr ~Result()
-        requires (std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>)
-        = default;
-
-    ~Result()
-        noexcept(std::is_nothrow_destructible_v<T> && std::is_nothrow_destructible_v<E>) {
-        Destroy();
-    }
+    Result(const Result&)            = default;
+    Result(Result&&)                 = default;
+    Result& operator=(const Result&) = default;
+    Result& operator=(Result&&)      = default;
+    ~Result()                        = default;
 
     // Factory helpers
     [[nodiscard]] static constexpr Result Success(const T& value)
@@ -415,42 +909,42 @@ public:
     }
 
     // State inspection
-    [[nodiscard]] constexpr bool Ok() const noexcept { return ok_; }
-    [[nodiscard]] constexpr bool HasError() const noexcept { return !ok_; }
-    [[nodiscard]] constexpr explicit operator bool() const noexcept { return ok_; }
+    [[nodiscard]] constexpr bool Ok() const noexcept { return this->state_ == State::Value; }
+    [[nodiscard]] constexpr bool HasError() const noexcept { return this->state_ != State::Value; }
+    [[nodiscard]] constexpr explicit operator bool() const noexcept { return this->state_ == State::Value; }
 
     // Unchecked value accessors (precondition: Ok() == true)
-    [[nodiscard]] constexpr T&        Value() & noexcept        { return value_; }
-    [[nodiscard]] constexpr const T&  Value() const& noexcept   { return value_; }
-    [[nodiscard]] constexpr T&&       Value() && noexcept       { return std::move(value_); }
-    [[nodiscard]] constexpr const T&& Value() const&& noexcept  { return std::move(value_); }
+    [[nodiscard]] constexpr T&        Value() & noexcept        { return this->value_; }
+    [[nodiscard]] constexpr const T&  Value() const& noexcept   { return this->value_; }
+    [[nodiscard]] constexpr T&&       Value() && noexcept       { return std::move(this->value_); }
+    [[nodiscard]] constexpr const T&& Value() const&& noexcept  { return std::move(this->value_); }
 
-    [[nodiscard]] constexpr T*       operator->() noexcept       { return Detail::AddressOf(value_); }
-    [[nodiscard]] constexpr const T* operator->() const noexcept { return Detail::AddressOf(value_); }
-    [[nodiscard]] constexpr T&       operator*() & noexcept      { return value_; }
-    [[nodiscard]] constexpr const T& operator*() const& noexcept { return value_; }
-    [[nodiscard]] constexpr T&&      operator*() && noexcept     { return std::move(value_); }
+    [[nodiscard]] constexpr T*       operator->() noexcept       { return Detail::AddressOf(this->value_); }
+    [[nodiscard]] constexpr const T* operator->() const noexcept { return Detail::AddressOf(this->value_); }
+    [[nodiscard]] constexpr T&       operator*() & noexcept      { return this->value_; }
+    [[nodiscard]] constexpr const T& operator*() const& noexcept { return this->value_; }
+    [[nodiscard]] constexpr T&&      operator*() && noexcept     { return std::move(this->value_); }
 
     // Safe fallback value accessor
     template <typename U>
         requires (std::is_copy_constructible_v<T> && std::is_convertible_v<U&&, T>)
     [[nodiscard]] constexpr T ValueOr(U&& defaultVal) const&
         noexcept(std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_convertible_v<U&&, T>) {
-        return ok_ ? value_ : static_cast<T>(std::forward<U>(defaultVal));
+        return (this->state_ == State::Value) ? this->value_ : static_cast<T>(std::forward<U>(defaultVal));
     }
 
     template <typename U>
         requires (std::is_move_constructible_v<T> && std::is_convertible_v<U&&, T>)
     [[nodiscard]] constexpr T ValueOr(U&& defaultVal) &&
         noexcept(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_convertible_v<U&&, T>) {
-        return ok_ ? std::move(value_) : static_cast<T>(std::forward<U>(defaultVal));
+        return (this->state_ == State::Value) ? std::move(this->value_) : static_cast<T>(std::forward<U>(defaultVal));
     }
 
     // Unchecked error accessors (precondition: Ok() == false)
-    [[nodiscard]] constexpr E&        Err() & noexcept        { return error_; }
-    [[nodiscard]] constexpr const E&  Err() const& noexcept   { return error_; }
-    [[nodiscard]] constexpr E&&       Err() && noexcept       { return std::move(error_); }
-    [[nodiscard]] constexpr const E&& Err() const&& noexcept  { return std::move(error_); }
+    [[nodiscard]] constexpr E&        Err() & noexcept        { return this->error_; }
+    [[nodiscard]] constexpr const E&  Err() const& noexcept   { return this->error_; }
+    [[nodiscard]] constexpr E&&       Err() && noexcept       { return std::move(this->error_); }
+    [[nodiscard]] constexpr const E&& Err() const&& noexcept  { return std::move(this->error_); }
 
     // Monadic Map: transforms T -> U (or void) if Ok(), preserves E otherwise
     template <typename Fn>
@@ -458,14 +952,14 @@ public:
     [[nodiscard]] constexpr auto Map(Fn&& fn) const&
         noexcept(std::is_nothrow_invocable_v<Fn, const T&> && std::is_nothrow_copy_constructible_v<E>) {
         using U = std::remove_cvref_t<std::invoke_result_t<Fn, const T&>>;
-        if (!ok_) {
-            return Result<U, E>::Failure(error_);
+        if (this->state_ != State::Value) {
+            return Result<U, E>::Failure(this->error_);
         }
         if constexpr (std::is_void_v<U>) {
-            std::forward<Fn>(fn)(value_);
+            std::forward<Fn>(fn)(this->value_);
             return Result<void, E>::Success();
         } else {
-            return Result<U, E>::Success(std::forward<Fn>(fn)(value_));
+            return Result<U, E>::Success(std::forward<Fn>(fn)(this->value_));
         }
     }
 
@@ -474,14 +968,14 @@ public:
     [[nodiscard]] constexpr auto Map(Fn&& fn) &
         noexcept(std::is_nothrow_invocable_v<Fn, T&> && std::is_nothrow_copy_constructible_v<E>) {
         using U = std::remove_cvref_t<std::invoke_result_t<Fn, T&>>;
-        if (!ok_) {
-            return Result<U, E>::Failure(error_);
+        if (this->state_ != State::Value) {
+            return Result<U, E>::Failure(this->error_);
         }
         if constexpr (std::is_void_v<U>) {
-            std::forward<Fn>(fn)(value_);
+            std::forward<Fn>(fn)(this->value_);
             return Result<void, E>::Success();
         } else {
-            return Result<U, E>::Success(std::forward<Fn>(fn)(value_));
+            return Result<U, E>::Success(std::forward<Fn>(fn)(this->value_));
         }
     }
 
@@ -490,14 +984,14 @@ public:
     [[nodiscard]] constexpr auto Map(Fn&& fn) &&
         noexcept(std::is_nothrow_invocable_v<Fn, T&&> && std::is_nothrow_move_constructible_v<E>) {
         using U = std::remove_cvref_t<std::invoke_result_t<Fn, T&&>>;
-        if (!ok_) {
-            return Result<U, E>::Failure(std::move(error_));
+        if (this->state_ != State::Value) {
+            return Result<U, E>::Failure(std::move(this->error_));
         }
         if constexpr (std::is_void_v<U>) {
-            std::forward<Fn>(fn)(std::move(value_));
+            std::forward<Fn>(fn)(std::move(this->value_));
             return Result<void, E>::Success();
         } else {
-            return Result<U, E>::Success(std::forward<Fn>(fn)(std::move(value_)));
+            return Result<U, E>::Success(std::forward<Fn>(fn)(std::move(this->value_)));
         }
     }
 
@@ -509,10 +1003,10 @@ public:
     [[nodiscard]] constexpr auto AndThen(Fn&& fn) const&
         noexcept(std::is_nothrow_invocable_v<Fn, const T&> && std::is_nothrow_copy_constructible_v<E>) {
         using Res = std::remove_cvref_t<std::invoke_result_t<Fn, const T&>>;
-        if (!ok_) {
-            return Res::Failure(error_);
+        if (this->state_ != State::Value) {
+            return Res::Failure(this->error_);
         }
-        return std::forward<Fn>(fn)(value_);
+        return std::forward<Fn>(fn)(this->value_);
     }
 
     template <typename Fn>
@@ -522,10 +1016,10 @@ public:
     [[nodiscard]] constexpr auto AndThen(Fn&& fn) &
         noexcept(std::is_nothrow_invocable_v<Fn, T&> && std::is_nothrow_copy_constructible_v<E>) {
         using Res = std::remove_cvref_t<std::invoke_result_t<Fn, T&>>;
-        if (!ok_) {
-            return Res::Failure(error_);
+        if (this->state_ != State::Value) {
+            return Res::Failure(this->error_);
         }
-        return std::forward<Fn>(fn)(value_);
+        return std::forward<Fn>(fn)(this->value_);
     }
 
     template <typename Fn>
@@ -535,166 +1029,47 @@ public:
     [[nodiscard]] constexpr auto AndThen(Fn&& fn) &&
         noexcept(std::is_nothrow_invocable_v<Fn, T&&> && std::is_nothrow_move_constructible_v<E>) {
         using Res = std::remove_cvref_t<std::invoke_result_t<Fn, T&&>>;
-        if (!ok_) {
-            return Res::Failure(std::move(error_));
+        if (this->state_ != State::Value) {
+            return Res::Failure(std::move(this->error_));
         }
-        return std::forward<Fn>(fn)(std::move(value_));
+        return std::forward<Fn>(fn)(std::move(this->value_));
     }
-
-private:
-    void Destroy() noexcept(std::is_nothrow_destructible_v<T> && std::is_nothrow_destructible_v<E>) {
-        if (ok_) {
-            Detail::DestroyAt(Detail::AddressOf(value_));
-        } else {
-            Detail::DestroyAt(Detail::AddressOf(error_));
-        }
-    }
-
-    union {
-        T value_;
-        E error_;
-    };
-    bool ok_ = false;
 };
 
 // -----------------------------------------------------------------------------
 // Result<void, E>: Specialization for void success results
 // -----------------------------------------------------------------------------
 template <typename E>
-class Result<void, E> {
+class Result<void, E> : private Detail::VoidResultMoveAssignBase<E> {
     static_assert(!std::is_reference_v<E>, "Sx::Result<void, E> does not support reference error types");
+
+    using StorageBase = Detail::VoidResultMoveAssignBase<E>;
 
 public:
     using value_type = void;
     using error_type = E;
 
-    constexpr Result() noexcept : dummy_(0), ok_(true) {}
+    constexpr Result() noexcept : StorageBase() {}
 
     constexpr Result(const E& err) noexcept(std::is_nothrow_copy_constructible_v<E>)
         requires std::is_copy_constructible_v<E>
-        : error_(err), ok_(false) {}
+        : StorageBase(Detail::ResultErrorTag{}, err) {}
 
     constexpr Result(E&& err) noexcept(std::is_nothrow_move_constructible_v<E>)
         requires std::is_move_constructible_v<E>
-        : error_(std::move(err)), ok_(false) {}
+        : StorageBase(Detail::ResultErrorTag{}, std::move(err)) {}
 
     template <typename... Args>
         requires std::is_constructible_v<E, Args...>
     constexpr explicit Result(Detail::ResultErrorTag, Args&&... args)
         noexcept(std::is_nothrow_constructible_v<E, Args...>)
-        : error_(std::forward<Args>(args)...), ok_(false) {}
+        : StorageBase(Detail::ResultErrorTag{}, std::forward<Args>(args)...) {}
 
-    constexpr Result(const Result&)
-        requires std::is_trivially_copy_constructible_v<E>
-        = default;
-
-    Result(const Result& other) noexcept(std::is_nothrow_copy_constructible_v<E>)
-        requires (std::is_copy_constructible_v<E> && !std::is_trivially_copy_constructible_v<E>)
-        : ok_(other.ok_) {
-        if (ok_) {
-            dummy_ = 0;
-        } else {
-            Detail::ConstructAt(Detail::AddressOf(error_), other.error_);
-        }
-    }
-
-    Result(const Result&) requires (!std::is_copy_constructible_v<E>) = delete;
-
-    constexpr Result(Result&&)
-        requires std::is_trivially_move_constructible_v<E>
-        = default;
-
-    Result(Result&& other) noexcept(std::is_nothrow_move_constructible_v<E>)
-        requires (std::is_move_constructible_v<E> && !std::is_trivially_move_constructible_v<E>)
-        : ok_(other.ok_) {
-        if (ok_) {
-            dummy_ = 0;
-        } else {
-            Detail::ConstructAt(Detail::AddressOf(error_), std::move(other.error_));
-        }
-    }
-
-    Result(Result&&) requires (!std::is_move_constructible_v<E>) = delete;
-
-    constexpr Result& operator=(const Result&)
-        requires (std::is_trivially_copy_assignable_v<E> &&
-                  std::is_trivially_copy_constructible_v<E> &&
-                  std::is_trivially_destructible_v<E>)
-        = default;
-
-    Result& operator=(const Result& other)
-        noexcept(std::is_nothrow_copy_constructible_v<E> && std::is_nothrow_destructible_v<E>)
-        requires (std::is_copy_constructible_v<E> &&
-                  !(std::is_trivially_copy_assignable_v<E> &&
-                    std::is_trivially_copy_constructible_v<E> &&
-                    std::is_trivially_destructible_v<E>)) {
-        if (this == &other) return *this;
-        if (ok_ && other.ok_) {
-            return *this;
-        }
-        if (!ok_ && !other.ok_) {
-            if constexpr (std::is_copy_assignable_v<E>) {
-                error_ = other.error_;
-            } else {
-                Detail::DestroyAt(Detail::AddressOf(error_));
-                Detail::ConstructAt(Detail::AddressOf(error_), other.error_);
-            }
-        } else if (other.ok_) {
-            Detail::DestroyAt(Detail::AddressOf(error_));
-            dummy_ = 0;
-            ok_ = true;
-        } else {
-            Detail::ConstructAt(Detail::AddressOf(error_), other.error_);
-            ok_ = false;
-        }
-        return *this;
-    }
-
-    Result& operator=(const Result&) requires (!std::is_copy_constructible_v<E>) = delete;
-
-    constexpr Result& operator=(Result&&)
-        requires (std::is_trivially_move_assignable_v<E> &&
-                  std::is_trivially_move_constructible_v<E> &&
-                  std::is_trivially_destructible_v<E>)
-        = default;
-
-    Result& operator=(Result&& other)
-        noexcept(std::is_nothrow_move_constructible_v<E> && std::is_nothrow_destructible_v<E>)
-        requires (std::is_move_constructible_v<E> &&
-                  !(std::is_trivially_move_assignable_v<E> &&
-                    std::is_trivially_move_constructible_v<E> &&
-                    std::is_trivially_destructible_v<E>)) {
-        if (this == &other) return *this;
-        if (ok_ && other.ok_) {
-            return *this;
-        }
-        if (!ok_ && !other.ok_) {
-            if constexpr (std::is_move_assignable_v<E>) {
-                error_ = std::move(other.error_);
-            } else {
-                Detail::DestroyAt(Detail::AddressOf(error_));
-                Detail::ConstructAt(Detail::AddressOf(error_), std::move(other.error_));
-            }
-        } else if (other.ok_) {
-            Detail::DestroyAt(Detail::AddressOf(error_));
-            dummy_ = 0;
-            ok_ = true;
-        } else {
-            Detail::ConstructAt(Detail::AddressOf(error_), std::move(other.error_));
-            ok_ = false;
-        }
-        return *this;
-    }
-
-    Result& operator=(Result&&) requires (!std::is_move_constructible_v<E>) = delete;
-
-    constexpr ~Result() requires std::is_trivially_destructible_v<E> = default;
-
-    ~Result() noexcept(std::is_nothrow_destructible_v<E>) {
-        if (!ok_) {
-            Detail::DestroyAt(Detail::AddressOf(error_));
-        }
-    }
+    Result(const Result&)            = default;
+    Result(Result&&)                 = default;
+    Result& operator=(const Result&) = default;
+    Result& operator=(Result&&)      = default;
+    ~Result()                        = default;
 
     // Factory helpers
     [[nodiscard]] static constexpr Result Success() noexcept { return Result(); }
@@ -717,17 +1092,17 @@ public:
     }
 
     // State inspection
-    [[nodiscard]] constexpr bool Ok() const noexcept { return ok_; }
-    [[nodiscard]] constexpr bool HasError() const noexcept { return !ok_; }
-    [[nodiscard]] constexpr explicit operator bool() const noexcept { return ok_; }
+    [[nodiscard]] constexpr bool Ok() const noexcept { return this->ok_; }
+    [[nodiscard]] constexpr bool HasError() const noexcept { return !this->ok_; }
+    [[nodiscard]] constexpr explicit operator bool() const noexcept { return this->ok_; }
 
     constexpr void Value() const noexcept {}
 
     // Error accessors (precondition: Ok() == false)
-    [[nodiscard]] constexpr E&        Err() & noexcept        { return error_; }
-    [[nodiscard]] constexpr const E&  Err() const& noexcept   { return error_; }
-    [[nodiscard]] constexpr E&&       Err() && noexcept       { return std::move(error_); }
-    [[nodiscard]] constexpr const E&& Err() const&& noexcept  { return std::move(error_); }
+    [[nodiscard]] constexpr E&        Err() & noexcept        { return this->error_; }
+    [[nodiscard]] constexpr const E&  Err() const& noexcept   { return this->error_; }
+    [[nodiscard]] constexpr E&&       Err() && noexcept       { return std::move(this->error_); }
+    [[nodiscard]] constexpr const E&& Err() const&& noexcept  { return std::move(this->error_); }
 
     // Monadic Map: invokes fn() -> U if Ok(), propagates E otherwise
     template <typename Fn>
@@ -735,8 +1110,8 @@ public:
     [[nodiscard]] constexpr auto Map(Fn&& fn) const&
         noexcept(std::is_nothrow_invocable_v<Fn> && std::is_nothrow_copy_constructible_v<E>) {
         using U = std::remove_cvref_t<std::invoke_result_t<Fn>>;
-        if (!ok_) {
-            return Result<U, E>::Failure(error_);
+        if (!this->ok_) {
+            return Result<U, E>::Failure(this->error_);
         }
         if constexpr (std::is_void_v<U>) {
             std::forward<Fn>(fn)();
@@ -751,8 +1126,8 @@ public:
     [[nodiscard]] constexpr auto Map(Fn&& fn) &&
         noexcept(std::is_nothrow_invocable_v<Fn> && std::is_nothrow_move_constructible_v<E>) {
         using U = std::remove_cvref_t<std::invoke_result_t<Fn>>;
-        if (!ok_) {
-            return Result<U, E>::Failure(std::move(error_));
+        if (!this->ok_) {
+            return Result<U, E>::Failure(std::move(this->error_));
         }
         if constexpr (std::is_void_v<U>) {
             std::forward<Fn>(fn)();
@@ -770,8 +1145,8 @@ public:
     [[nodiscard]] constexpr auto AndThen(Fn&& fn) const&
         noexcept(std::is_nothrow_invocable_v<Fn> && std::is_nothrow_copy_constructible_v<E>) {
         using Res = std::remove_cvref_t<std::invoke_result_t<Fn>>;
-        if (!ok_) {
-            return Res::Failure(error_);
+        if (!this->ok_) {
+            return Res::Failure(this->error_);
         }
         return std::forward<Fn>(fn)();
     }
@@ -783,18 +1158,15 @@ public:
     [[nodiscard]] constexpr auto AndThen(Fn&& fn) &&
         noexcept(std::is_nothrow_invocable_v<Fn> && std::is_nothrow_move_constructible_v<E>) {
         using Res = std::remove_cvref_t<std::invoke_result_t<Fn>>;
-        if (!ok_) {
-            return Res::Failure(std::move(error_));
+        if (!this->ok_) {
+            return Res::Failure(std::move(this->error_));
         }
         return std::forward<Fn>(fn)();
     }
-
-private:
-    union {
-        uint8_t dummy_;
-        E       error_;
-    };
-    bool ok_ = true;
 };
+
+#if defined(_MSC_VER)
+    #pragma warning(pop)
+#endif
 
 } // namespace Sx

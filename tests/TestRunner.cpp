@@ -11,6 +11,9 @@
 // =============================================================================
 
 #include "../include.h"
+#include "../binary.h"
+#include "../diagnostics.h"
+#include "../devbridge.h"
 
 #if defined(_WIN32)
     #ifndef WIN32_LEAN_AND_MEAN
@@ -20,9 +23,11 @@
         #define NOMINMAX
     #endif
     #include <windows.h>
+    #include <process.h>
 #else
     #include <dlfcn.h>
     #include <sys/mman.h>
+    #include <unistd.h>
 #endif
 
 #include <atomic>
@@ -129,6 +134,14 @@ void SleepMs(uint32_t ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
+uint64_t CurrentProcessId() noexcept {
+#if defined(_WIN32)
+    return static_cast<uint64_t>(::_getpid());
+#else
+    return static_cast<uint64_t>(::getpid());
+#endif
+}
+
 // Pointer-width-agnostic expected mock offsets (must match MockGameAssembly.cpp)
 constexpr size_t kPtrSize = sizeof(void*);
 constexpr size_t kObjHdr  = 2u * kPtrSize;
@@ -151,6 +164,7 @@ constexpr size_t kExpectedPlayerAllyOff     = kExpectedPlayerOwnerGoOff + kPtrSi
 // -----------------------------------------------------------------------------
 // Real native function for live inline ScopedHook test (padded for trampolines)
 // -----------------------------------------------------------------------------
+#if SX_ENABLE_HOOKS
 SX_NOINLINE int TargetAdd(int a, int b) {
     volatile int x = a;
     volatile int y = b;
@@ -166,6 +180,7 @@ int DetourAdd(int a, int b) {
     g_detourCalls.fetch_add(1, std::memory_order_relaxed);
     return g_addHook.Original(a, b) * 10;
 }
+#endif
 
 // VTableHook detour for Game.Player::TakeDamage
 using TakeDamageFn = int32_t (*)(Il2CppObject*, int32_t, const MethodInfo*);
@@ -204,6 +219,33 @@ class BossPlayerMirror : public Sx::Mirror<BossPlayerMirror, PlayerMirror> {
     SX_MIRROR_CLASS("Assembly-CSharp.dll", "Game.BossPlayer")
     SX_MIRROR_FIELD(int32_t, Phase, "phase")
 };
+
+class Phase2bProbeMirror : public Sx::Mirror<Phase2bProbeMirror> {
+    SX_MIRROR_CLASS("Assembly-CSharp.dll", "Game.Phase2bProbe")
+    SX_MIRROR_STATIC_FIELD(Sx::String, StaticLabel, "staticLabel")
+    SX_MIRROR_STATIC_FIELD(Sx::Object, StaticTarget, "staticTarget")
+    SX_MIRROR_STATIC_FIELD(int32_t, StaticCounter, "staticCounter")
+    SX_MIRROR_METHOD(int32_t, MutateByRef, (int32_t& num, Sx::String& text, Sx::Object& objOut), "MutateByRef")
+    SX_MIRROR_METHOD(int32_t, MutateByRefRuntimeOnly, (int32_t& num, Sx::String& text, Sx::Object& objOut), "MutateByRefRuntimeOnly")
+    SX_MIRROR_METHOD(int32_t, ComputeScore, (int32_t x), "ComputeScore")
+    SX_MIRROR_STATIC_METHOD(void*, EchoIntPtr, (void* rawPtr, int32_t byteOffset), "EchoIntPtr")
+    SX_MIRROR_STATIC_METHOD(int32_t, MutateStringByRefStatic, (std::string& text, std::string_view suffix, bool shouldThrow), "MutateStringByRefStatic")
+    SX_MIRROR_STATIC_METHOD(int32_t, MutateStringByRefRuntimeOnlyStatic, (std::string& text, std::string_view suffix, bool shouldThrow), "MutateStringByRefRuntimeOnlyStatic")
+    SX_MIRROR_STATIC_METHOD(Sx::System::Color32, MakeColor32, (uint8_t r, uint8_t g, uint8_t b, uint8_t a), "MakeColor32")
+    SX_MIRROR_METHOD(Sx::System::Color32, TintColor32, (uint8_t deltaR, uint8_t deltaG), "TintColor32")
+    SX_MIRROR_STATIC_METHOD(Sx::System::Vector2, MakeVector2, (float x, float y), "MakeVector2")
+    SX_MIRROR_METHOD(Sx::System::Vector2, OffsetVector2, (float dx, float dy), "OffsetVector2")
+    SX_MIRROR_STATIC_METHOD(Sx::System::TimeSpan, MakeTimeSpan, (int64_t ticks), "MakeTimeSpan")
+};
+
+using ComputeScoreFn = int32_t (*)(Il2CppObject*, int32_t, const MethodInfo*);
+ComputeScoreFn   g_origComputeScore = nullptr;
+std::atomic<int> g_computeScoreDetourHits{0};
+
+int32_t DetourComputeScore(Il2CppObject* self, int32_t x, const MethodInfo* method) {
+    g_computeScoreDetourHits.fetch_add(1, std::memory_order_relaxed);
+    return g_origComputeScore(self, x, method) + 1000;
+}
 
 static_assert(sizeof(PlayerMirror) == sizeof(void*));
 static_assert(std::is_trivially_copyable_v<PlayerMirror>);
@@ -250,6 +292,13 @@ void HubSubP10(Sx::Hook::HookContext<int(int, int)>& ctx, int, int) {
 void HubSubP20(Sx::Hook::HookContext<int(int, int)>& ctx, int, int) {
     auto* c = ctx.UserDataAs<HubChainCtx*>();
     if (c) c->order.push_back(20);
+}
+
+void HubSubSetRetNoSkip(Sx::Hook::HookContext<int(int, int)>& ctx, int, int) {
+    auto* hits = ctx.UserDataAs<std::atomic<int>*>();
+    if (hits) hits->fetch_add(1, std::memory_order_relaxed);
+    // Deliberately call SetReturnValue WITHOUT calling SkipOriginal()!
+    ctx.SetReturnValue(555);
 }
 
 struct SmartVTableCtx {
@@ -429,6 +478,12 @@ void SafeCallIncrementLeaf(void* ctx) {
     *val += 17;
 }
 
+void SafeCallCheckGuardLeaf(void* ctx) {
+    if (ctx) {
+        *static_cast<bool*>(ctx) = Sx::Platform::SafeMem::IsInSafeGuard();
+    }
+}
+
 void SafeCallFaultLeaf(void* ctx) {
     volatile uintptr_t rawAddr = static_cast<uintptr_t>(0x1000u);
     auto* badPtr = reinterpret_cast<const volatile int32_t*>(rawAddr);
@@ -461,6 +516,150 @@ std::string ReadWholeFile(const std::filesystem::path& p) {
     std::ostringstream ss;
     ss << ifs.rdbuf();
     return ss.str();
+}
+
+void RunRound2Regressions(Sx::Class probeCls, Sx::Object player) {
+    // (a) Collection proxy-to-proxy copy, assignment & PinnedListView::ElementProxy equality
+    auto arr = Sx::Array<Sx::String>::New(2);
+    SX_CHECK(arr.Valid() && arr.Length() == 2u);
+    arr[0] = "ArrFirst";
+    arr[1] = "ArrSecond";
+    arr[0] = arr[1];
+    auto pCopy = arr[0];
+    SX_CHECK(static_cast<bool>(pCopy) && pCopy == arr[1] && arr[0] == "ArrSecond");
+
+    Sx::List<Sx::String> list = {"ListFirst", "ListSecond"};
+    SX_CHECK(list.Valid() && list.Count() == 2);
+    list[0] = list[1];
+    auto lCopy = list[0];
+    SX_CHECK(static_cast<bool>(lCopy) && lCopy == list[1] && list[0] == "ListSecond");
+
+    auto pinned = list.Pin();
+    SX_CHECK(pinned.Valid());
+    pinned[1] = "PinnedShared";
+    pinned[0] = pinned[1];
+    auto pinCopy = pinned[0];
+    SX_CHECK(static_cast<bool>(pinned[0]) && (pinned[0] == pinned[1]) && pinCopy == "PinnedShared");
+
+    Sx::Dictionary<Sx::String, Sx::String> dict = {{"k0", "Val0"}, {"k1", "Val1"}};
+    SX_CHECK(dict.Valid() && dict.Count() == 2);
+    dict["k0"] = dict["k1"];
+    auto dCopy = dict["k0"];
+    SX_CHECK(dCopy == dict["k1"] && dict["k0"] == "Val1");
+
+    // (b) ByRef std::string& mutation & writeback + non-clobber on failed/throwing calls
+    Sx::BoundClass bProbeR2("Assembly-CSharp.dll", "Game", "Phase2bProbe");
+    Sx::BoundMethod<int32_t(std::string&, std::string_view, bool)> bMutStr(
+        bProbeR2, "MutateStringByRefStatic");
+    Sx::BoundMethod<int32_t(std::string&, std::string_view, bool)> bMissingMutStr(
+        bProbeR2, "NonExistentByRefMethod");
+    Sx::Method mMutStr = probeCls.Method("MutateStringByRefStatic", 3);
+    Sx::Method mReadIn = probeCls.Method("ReadInStringByRefStatic", 1);
+    SX_CHECK(bMutStr.Valid() && mMutStr.Valid() && mReadIn.Valid());
+
+    std::string sDirect = "seed";
+    SX_CHECK(bMutStr.CallDirectStatic(sDirect, "_direct", false) == 11);
+    SX_CHECK(sDirect == "seed_direct");
+
+    std::string sTry = "seed";
+    const auto rTry = bMutStr.TryInvokeStatic(sTry, "_try", false);
+    SX_CHECK(rTry.Ok() && rTry.Value() == 8 && sTry == "seed_try");
+
+    std::string sRt = "seed";
+    SX_CHECK(mMutStr.RuntimeInvoke<int32_t>(Sx::Object{}, sRt, std::string_view("_rt"), false) == 7);
+    SX_CHECK(sRt == "seed_rt");
+
+    std::string sMir = "seed";
+    SX_CHECK(Phase2bProbeMirror::MutateStringByRefStatic(sMir, "_mir", false) == 8);
+    SX_CHECK(sMir == "seed_mir");
+
+    std::string sMirRt = "seed";
+    SX_CHECK(Phase2bProbeMirror::MutateStringByRefRuntimeOnlyStatic(sMirRt, "_mir_rt", false) == 11);
+    SX_CHECK(sMirRt == "seed_mir_rt");
+
+    // `in string` (read-only ByRef string) with non-mutable string_view / const char*
+    SX_CHECK(mReadIn.RuntimeInvoke<int32_t>(Sx::Object{}, std::string_view("hello_in")) == 108);
+    SX_CHECK(mReadIn.RuntimeInvoke<int32_t>(Sx::Object{}, "abc_in") == 106);
+    Sx::BoundMethod<int32_t(std::string_view)> bReadIn(bProbeR2, "ReadInStringByRefStatic");
+    const auto rBoundIn = bReadIn.TryInvokeStatic("bound_in");
+    SX_CHECK(rBoundIn.Ok() && rBoundIn.Value() == 108);
+
+    // Failed or throwing calls MUST NOT clobber caller ByRef lvalues!
+    std::string keepBound = "keep_bound";
+    const auto rThrowBound = bMutStr.TryInvokeStatic(keepBound, "_boom", true);
+    SX_CHECK(!rThrowBound.Ok() && keepBound == "keep_bound");
+
+    std::string keepUnresolved = "keep_unresolved";
+    const auto rFailBound = bMissingMutStr.TryInvokeStatic(keepUnresolved, "_nope", false);
+    SX_CHECK(!rFailBound.Ok() && keepUnresolved == "keep_unresolved");
+
+    std::string keepMethod = "keep_method";
+    const auto rThrowMethod =
+        mMutStr.TryRuntimeInvoke<int32_t>(Sx::Object{}, keepMethod, std::string_view("_boom"), true);
+    SX_CHECK(!rThrowMethod.Ok() && rThrowMethod.HasException() && keepMethod == "keep_method");
+
+    std::string keepMirror = "keep_mirror";
+    SX_CHECK(Phase2bProbeMirror::MutateStringByRefRuntimeOnlyStatic(keepMirror, "_boom", true) == 0);
+    SX_CHECK(keepMirror == "keep_mirror");
+
+    int32_t            keepNum = 42;
+    Sx::String         keepStr("keep_handle");
+    Sx::Object         keepObj = player;
+    Phase2bProbeMirror nullMir{};
+    SX_CHECK(nullMir.MutateByRef(keepNum, keepStr, keepObj) == 0);
+    SX_CHECK(keepNum == 42 && keepStr == "keep_handle" && keepObj == player);
+
+    // (c) Direct calls returning 4B/8B non-aggregate structs (Color32, Vector2, TimeSpan)
+    Sx::Object         probeInstR2 = probeCls.Instantiate(false);
+    Phase2bProbeMirror probeMirR2  = Phase2bProbeMirror::Cast(probeInstR2);
+    SX_CHECK(probeInstR2.Valid() && probeMirR2.Valid());
+
+    Sx::Method mMakeC32 = probeCls.Method("MakeColor32", 4);
+    Sx::Method mTintC32 = probeCls.Method("TintColor32", 2);
+    Sx::Method mMakeV2  = probeCls.Method("MakeVector2", 2);
+    Sx::Method mOffV2   = probeCls.Method("OffsetVector2", 2);
+    Sx::Method mMakeTs  = probeCls.Method("MakeTimeSpan", 1);
+    SX_CHECK(mMakeC32.Valid() && mTintC32.Valid() && mMakeV2.Valid() && mOffV2.Valid() && mMakeTs.Valid());
+
+    SX_CHECK(Sx::Debug::VerifyDirectCallAbi<Sx::System::Color32(uint8_t, uint8_t, uint8_t, uint8_t)>(
+                 mMakeC32, Sx::Debug::CallMode::Static).Ok());
+    SX_CHECK(Sx::Debug::VerifyDirectCallAbi<Sx::System::Vector2(float, float)>(
+                 mMakeV2, Sx::Debug::CallMode::Static).Ok());
+    SX_CHECK(Sx::Debug::VerifyDirectCallAbi<Sx::System::TimeSpan(int64_t)>(
+                 mMakeTs, Sx::Debug::CallMode::Static).Ok());
+
+    Sx::BoundMethod<Sx::System::Color32(uint8_t, uint8_t, uint8_t, uint8_t)> bMakeC32(bProbeR2, "MakeColor32");
+    Sx::BoundMethod<Sx::System::Color32(uint8_t, uint8_t)>                   bTintC32(bProbeR2, "TintColor32");
+    Sx::BoundMethod<Sx::System::Vector2(float, float)>                       bMakeV2(bProbeR2, "MakeVector2");
+    Sx::BoundMethod<Sx::System::Vector2(float, float)>                       bOffV2(bProbeR2, "OffsetVector2");
+    Sx::BoundMethod<Sx::System::TimeSpan(int64_t)>                           bMakeTs(bProbeR2, "MakeTimeSpan");
+
+    const Sx::System::Color32 expectC32{12u, 34u, 56u, 200u};
+    SX_CHECK(bMakeC32.CallDirectStatic(uint8_t{12}, uint8_t{34}, uint8_t{56}, uint8_t{200}) == expectC32);
+    SX_CHECK(mMakeC32.Invoke<Sx::System::Color32>(uint8_t{12}, uint8_t{34}, uint8_t{56}, uint8_t{200}) == expectC32);
+    SX_CHECK(Phase2bProbeMirror::MakeColor32(uint8_t{12}, uint8_t{34}, uint8_t{56}, uint8_t{200}) == expectC32);
+
+    const Sx::System::Color32 expectTint{15u, 27u, 30u, 240u};
+    SX_CHECK(bTintC32.CallDirect(probeInstR2, uint8_t{5}, uint8_t{7}) == expectTint);
+    SX_CHECK(probeMirR2.TintColor32(uint8_t{5}, uint8_t{7}) == expectTint);
+
+    const Sx::System::Vector2 c1 = bMakeV2.CallDirectStatic(3.25f, 4.5f);
+    const Sx::System::Vector2 c2 = mMakeV2.Invoke<Sx::System::Vector2>(3.25f, 4.5f);
+    const Sx::System::Vector2 c3 = Phase2bProbeMirror::MakeVector2(3.25f, 4.5f);
+    SX_CHECK_NEAR(c1.x, 6.5f, 1e-5f);
+    SX_CHECK_NEAR(c1.y, 4.0f, 1e-5f);
+    SX_CHECK(c1 == c2 && c2 == c3);
+
+    const Sx::System::Vector2 o1 = bOffV2.CallDirect(probeInstR2, 10.0f, 20.0f);
+    const Sx::System::Vector2 o2 = probeMirR2.OffsetVector2(10.0f, 20.0f);
+    SX_CHECK_NEAR(o1.x, 11.5f, 1e-5f);
+    SX_CHECK_NEAR(o1.y, 17.5f, 1e-5f);
+    SX_CHECK(o1 == o2);
+
+    const Sx::System::TimeSpan expectTs(123456789000LL + 5000LL);
+    SX_CHECK(bMakeTs.CallDirectStatic(123456789000LL) == expectTs);
+    SX_CHECK(mMakeTs.Invoke<Sx::System::TimeSpan>(int64_t{123456789000LL}) == expectTs);
+    SX_CHECK(Phase2bProbeMirror::MakeTimeSpan(123456789000LL) == expectTs);
 }
 
 } // namespace
@@ -532,7 +731,9 @@ int main() {
         SX_CHECK(joined1 == joined2);
         SX_CHECK(joined1.find("alpha") != std::string::npos && joined1.find("beta") != std::string::npos);
 
-        const std::string testRoot = Sx::Platform::Paths::Join(cache, "sxil2cpp_v2_paths_unit_test");
+        const std::string testRoot = Sx::Platform::Paths::Join(
+            cache,
+            "sxil2cpp_v2_paths_unit_test_" + requestedProfile + "_" + std::to_string(CurrentProcessId()));
         const std::string nested   = Sx::Platform::Paths::Join(testRoot, "sub/leaf");
         SX_CHECK(Sx::Platform::Paths::EnsureDir(nested));
         SX_CHECK(std::filesystem::is_directory(nested));
@@ -739,6 +940,9 @@ int main() {
     auto uses64BitGcHandle  = reinterpret_cast<bool (*)()>(LookupSharedSym(mockLib, "mock_uses_64bit_gchandle"));
     auto getWrongCtorCount  = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_wrong_ctor_count"));
     auto setNullableMono    = reinterpret_cast<void (*)(bool)>(LookupSharedSym(mockLib, "mock_set_nullable_mono_layout"));
+    auto getStaticValNullCnt = reinterpret_cast<int (*)()>(LookupSharedSym(mockLib, "mock_get_static_value_null_set_count"));
+    auto getMockColliderObj  = reinterpret_cast<Il2CppObject* (*)()>(LookupSharedSym(mockLib, "mock_get_collider_obj"));
+    auto setRaycastDirectPtr = reinterpret_cast<void (*)(bool)>(LookupSharedSym(mockLib, "mock_set_raycasthit_direct_ptr"));
 
     SX_CHECK(getProfileName != nullptr && hasObfExports != nullptr);
     SX_CHECK(getSubCount != nullptr && getUnsubCount != nullptr);
@@ -751,6 +955,7 @@ int main() {
     SX_CHECK(getContigExactObj != nullptr && getContigFreeGhost != nullptr);
     SX_CHECK(getTrapPtrs != nullptr && attachValidMonitor != nullptr && uses64BitGcHandle != nullptr);
     SX_CHECK(getWrongCtorCount != nullptr && setNullableMono != nullptr);
+    SX_CHECK(getStaticValNullCnt != nullptr && getMockColliderObj != nullptr && setRaycastDirectPtr != nullptr);
     SX_CHECK(std::string(getProfileName()) == requestedProfile);
     SX_CHECK(hasObfExports() == isObfuscatedProfile);
 
@@ -1745,7 +1950,8 @@ int main() {
         }
 
         const auto tempDir = std::filesystem::temp_directory_path() /
-                             ("sxil2cpp_v2_test_dumps_" + requestedProfile);
+                             ("sxil2cpp_v2_test_dumps_" + requestedProfile + "_" +
+                              std::to_string(CurrentProcessId()));
         std::filesystem::create_directories(tempDir);
         const auto normalFile   = tempDir / "normal_dump.cs";
         const auto advancedFile = tempDir / "advanced_dump.cs";
@@ -1953,6 +2159,7 @@ int main() {
             const uint32_t tok = Sx::Log::AddSink(&TestLogSink, &dbgLog);
 
             Sx::Object nullObj{};
+            (void)nullObj;
             SX_CHECK_NON_NULL(player, "valid-player");
             for (int i = 0; i < 3; ++i) {
                 SX_CHECK_NON_NULL(nullObj, "null-test-obj");
@@ -2430,7 +2637,7 @@ int main() {
     // 15d. Stateful ManagedCallback (lambda capture + tombstone safety) & EventSubscription
     {
         int32_t capturedSum = 0;
-        const int32_t multiplier = 3;
+        int32_t multiplier = 3;
         bool functorDestroyed = false;
 
         struct DestroyTracker {
@@ -3090,6 +3297,538 @@ int main() {
             Sx::Watch::WatchManager::ClearAll();
         }
 #endif
+    }
+
+    // -------------------------------------------------------------------------
+    // 17f. Phase 2b Regression Suite (Static Ref ABI, ByRef/IntPtr, Delegate invoke_impl,
+    //      Dictionary CoreFX tombstones/neg-hash, Nullable Box/Unbox, ElementProxy,
+    //      VTableHook Override Safety, SetReturnValue, Overlapping Patch, BytePattern,
+    //      SafeMem::IsInSafeGuard, UnityObject::IsAliveSafe, RaycastHit/Scene Value-This)
+    // -------------------------------------------------------------------------
+    std::cout << "[17f] Phase 2b Regression Suite...\n";
+    {
+        Sx::Class probeCls     = gameImg.Class("Game.Phase2bProbe");
+        Sx::Class probeInhCls  = gameImg.Class("Game.Phase2bDerivedInherited");
+        Sx::Class probeOvrCls  = gameImg.Class("Game.Phase2bDerivedOverride");
+        SX_CHECK(probeCls.Valid() && probeInhCls.Valid() && probeOvrCls.Valid());
+
+        // (1) Static reference/string field SetStatic + GetStatic (Field, BoundField, Mirror)
+        //     and safe rejection of SetStatic(nullptr) on value-type static fields
+        {
+            Sx::Field fLabel   = probeCls.Field("staticLabel");
+            Sx::Field fTarget  = probeCls.Field("staticTarget");
+            Sx::Field fCounter = probeCls.Field("staticCounter");
+            Sx::Field fMagic   = probeCls.Field("constMagic");
+            SX_CHECK(fLabel.Valid() && fLabel.IsStatic());
+            SX_CHECK(fTarget.Valid() && fTarget.IsStatic());
+            SX_CHECK(fCounter.Valid() && fCounter.IsStatic());
+            SX_CHECK(fMagic.Valid() && fMagic.IsStatic() && fMagic.IsLiteral());
+
+            // Field::SetStatic + GetStatic on String & Object reference fields
+            fLabel.SetStatic("Phase2b_FieldStr");
+            SX_CHECK(fLabel.GetStatic<Sx::String>() == "Phase2b_FieldStr");
+            SX_CHECK(fLabel.GetStatic<std::string>() == "Phase2b_FieldStr");
+            fLabel.SetStatic(nullptr);
+            SX_CHECK(!fLabel.GetStatic<Sx::String>().Valid());
+
+            fTarget.SetStatic(player);
+            SX_CHECK(fTarget.GetStatic<Sx::Object>() == player);
+            fTarget.SetStatic(nullptr);
+            SX_CHECK(!fTarget.GetStatic<Sx::Object>().Valid());
+
+            // BoundField::SetStatic + GetStatic on String & Object reference fields
+            Sx::BoundClass             bProbe("Assembly-CSharp.dll", "Game", "Phase2bProbe");
+            Sx::BoundField<Sx::String> bStaticLabel(bProbe, "staticLabel");
+            Sx::BoundField<Sx::Object> bStaticTarget(bProbe, "staticTarget");
+            Sx::BoundField<int32_t>    bStaticCounter(bProbe, "staticCounter");
+            SX_CHECK(bStaticLabel.SetStatic(Sx::String("Phase2b_BoundStr")));
+            SX_CHECK(bStaticLabel.GetStatic() == "Phase2b_BoundStr");
+            SX_CHECK(bStaticLabel.SetStatic(Sx::String{}));
+            SX_CHECK(!bStaticLabel.GetStatic().Valid());
+
+            SX_CHECK(bStaticTarget.SetStatic(player));
+            SX_CHECK(bStaticTarget.GetStatic() == player);
+            SX_CHECK(bStaticTarget.SetStatic(Sx::Object{}));
+            SX_CHECK(!bStaticTarget.GetStatic().Valid());
+
+            // Mirror static reference fields
+            SX_CHECK(Phase2bProbeMirror::Set_StaticLabel(Sx::String("Phase2b_MirrorStr")));
+            SX_CHECK(Phase2bProbeMirror::StaticLabel() == "Phase2b_MirrorStr");
+            SX_CHECK(Phase2bProbeMirror::Set_StaticTarget(player));
+            SX_CHECK(Phase2bProbeMirror::StaticTarget() == player);
+            SX_CHECK(Phase2bProbeMirror::Set_StaticLabel(Sx::String{}));
+            SX_CHECK(!Phase2bProbeMirror::StaticLabel().Valid());
+            SX_CHECK(Phase2bProbeMirror::Set_StaticTarget(Sx::Object{}));
+            SX_CHECK(!Phase2bProbeMirror::StaticTarget().Valid());
+
+            // Safe rejection of SetStatic(nullptr) on value-type static field & writes to Literal field
+            fCounter.SetStatic<int32_t>(789);
+            SX_CHECK(fCounter.GetStatic<int32_t>() == 789);
+            const int nullAttemptsBefore = getStaticValNullCnt();
+            fCounter.SetStatic(nullptr);
+            SX_CHECK(getStaticValNullCnt() == nullAttemptsBefore); // Rejected BEFORE calling il2cpp_field_static_set_value!
+            SX_CHECK(fCounter.GetStatic<int32_t>() == 789);
+            SX_CHECK(bStaticCounter.GetStatic() == 789);
+            SX_CHECK(Phase2bProbeMirror::StaticCounter() == 789);
+
+            // Mismatched BoundField<Sx::Object> bound to value-type staticCounter must fail SetStatic safely
+            Sx::BoundField<Sx::Object> bWrongRefOnVal(bProbe, "staticCounter");
+            SX_CHECK(!bWrongRefOnVal.SetStatic(Sx::Object{}));
+            SX_CHECK(getStaticValNullCnt() == nullAttemptsBefore);
+            SX_CHECK(fCounter.GetStatic<int32_t>() == 789);
+
+            fMagic.SetStatic<int32_t>(999);
+            SX_CHECK(fMagic.GetStatic<int32_t>() == 777);
+        }
+
+        // (2) ByRef (int& and Sx::String& / Sx::Object&) direct & runtime calls
+        //     (BoundMethod, Method, Mirror) + void* (System.IntPtr) Invoke
+        {
+            Sx::Object         probeInst = probeCls.Instantiate(false);
+            Phase2bProbeMirror probeMir  = Phase2bProbeMirror::Cast(probeInst);
+            SX_CHECK(probeInst.Valid() && probeMir.Valid());
+
+            Sx::BoundClass bProbe("Assembly-CSharp.dll", "Game", "Phase2bProbe");
+            Sx::BoundMethod<int32_t(int32_t&, Sx::String&, Sx::Object&)> bMutate(bProbe, "MutateByRef");
+            Sx::BoundMethod<void*(void*, int32_t)>                       bEchoPtr(bProbe, "EchoIntPtr");
+            SX_CHECK(bMutate.Valid() && bEchoPtr.Valid());
+
+            Sx::BindingSet byRefSet;
+            byRefSet.Add(bProbe, "Phase2bProbe")
+                    .Add(bMutate, "Phase2bProbe.MutateByRef", Sx::ExpectedStatic::Instance)
+                    .Add(bEchoPtr, "Phase2bProbe.EchoIntPtr", Sx::ExpectedStatic::Static);
+            const Sx::BindingHealthReport byRefRep = byRefSet.ResolveAll();
+            SX_CHECK(byRefRep.AllOk());
+
+            // BoundMethod::CallDirect with ByRef
+            {
+                int32_t    num    = 10;
+                Sx::String txt    = "direct";
+                Sx::Object outObj = {};
+                SX_CHECK(bMutate.CallDirect(probeInst, num, txt, outObj) == 60);
+                SX_CHECK(num == 60 && txt == "direct_ref" && outObj == probeInst);
+            }
+            // BoundMethod::Invoke / TryInvoke (il2cpp_runtime_invoke) with ByRef
+            {
+                int32_t    num    = 25;
+                Sx::String txt    = "runtime";
+                Sx::Object outObj = {};
+                auto       r      = bMutate.TryInvoke(probeInst, num, txt, outObj);
+                SX_CHECK(r.Ok() && r.Value() == 75);
+                SX_CHECK(num == 75 && txt == "runtime_ref" && outObj == probeInst);
+            }
+            // Sx::Method::TryRuntimeInvoke & Invoke with ByRef
+            {
+                Sx::Method mMut = probeCls.Method("MutateByRef", 3);
+                SX_CHECK(mMut.Valid());
+                int32_t    num    = 5;
+                Sx::String txt    = "method";
+                Sx::Object outObj = {};
+                auto       mr     = mMut.TryRuntimeInvoke<int32_t>(probeInst, num, txt, outObj);
+                SX_CHECK(mr.Ok() && mr.Value() == 55);
+                SX_CHECK(num == 55 && txt == "method_ref" && outObj == probeInst);
+            }
+            // Sx::Mirror direct & runtime-only ByRef
+            {
+                int32_t    num    = 100;
+                Sx::String txt    = "mirror";
+                Sx::Object outObj = {};
+                SX_CHECK(probeMir.MutateByRef(num, txt, outObj) == 150);
+                SX_CHECK(num == 150 && txt == "mirror_ref" && outObj == probeInst);
+
+                int32_t    num2    = 200;
+                Sx::String txt2    = "mirror_rt";
+                Sx::Object outObj2 = {};
+                SX_CHECK(probeMir.MutateByRefRuntimeOnly(num2, txt2, outObj2) == 250);
+                SX_CHECK(num2 == 250 && txt2 == "mirror_rt_ref" && outObj2 == probeInst);
+            }
+            // void* (System.IntPtr) direct & runtime Invoke across Method, BoundMethod & Mirror
+            {
+                alignas(16) uint8_t localBytes[32]{};
+                void* const basePtr     = &localBytes[0];
+                void* const expectedPtr = &localBytes[12];
+
+                Sx::Method mEcho = probeCls.Method("EchoIntPtr", 2);
+                SX_CHECK(mEcho.Valid() && mEcho.IsStatic());
+                SX_CHECK(mEcho.Invoke<void*>(basePtr, int32_t{12}) == expectedPtr);
+                SX_CHECK(mEcho.RuntimeInvoke<void*>(Sx::Object{}, basePtr, int32_t{12}) == expectedPtr);
+                SX_CHECK(bEchoPtr.CallDirectStatic(basePtr, 12) == expectedPtr);
+                SX_CHECK(bEchoPtr.InvokeStatic(basePtr, 12) == expectedPtr);
+                SX_CHECK(Phase2bProbeMirror::EchoIntPtr(basePtr, 12) == expectedPtr);
+            }
+        }
+
+        // (3) ManagedCallback::CreateClosure invoked via BOTH method_ptr AND
+        //     C# Delegate::Invoke (invoke_impl passing method_code)
+        {
+            SX_CHECK(Sx::Layout().delegate.methodCode != Sx::RuntimeLayout::kInvalidOffset);
+
+            int32_t     acc  = 100;
+            std::string last = "";
+            auto cb = Sx::ManagedCallback::CreateClosure<int32_t, int32_t, Sx::String>(
+                Sx::Class::WellKnown::Delegate(),
+                [&acc, &last](int32_t delta, Sx::String tag) -> int32_t {
+                    acc += delta;
+                    last = tag.ToUtf8();
+                    return acc;
+                },
+                "Phase2bDualTrampolineClosure");
+            SX_CHECK(cb.Valid());
+
+            const Sx::Delegate del = cb.GetDelegate();
+            SX_CHECK(del.Valid() && del.MethodPtr() != nullptr && del.InvokeImpl() != nullptr);
+            SX_CHECK(del.GetMethod().Valid());
+
+            void* methodCode = nullptr;
+            std::memcpy(&methodCode,
+                        reinterpret_cast<const uint8_t*>(del.Raw()) + Sx::Layout().delegate.methodCode,
+                        sizeof(methodCode));
+            SX_CHECK(methodCode == del.Raw());
+
+            // (a) Direct method_ptr ABI
+            Sx::String tag1 = Sx::String::NewTemp("via_method_ptr");
+            int32_t    r1   = 0;
+            if (Sx::Layout().staticMethodHasDummyThis) {
+                auto fn = reinterpret_cast<int32_t (*)(void*, int32_t, Il2CppString*, const MethodInfo*)>(del.MethodPtr());
+                r1 = fn(nullptr, 25, tag1.Raw(), del.GetMethod().Raw());
+            } else {
+                auto fn = reinterpret_cast<int32_t (*)(int32_t, Il2CppString*, const MethodInfo*)>(del.MethodPtr());
+                r1 = fn(25, tag1.Raw(), del.GetMethod().Raw());
+            }
+            SX_CHECK(r1 == 125 && acc == 125 && last == "via_method_ptr");
+
+            // (b) C# Delegate::Invoke ABI: invoke_impl(this->method_code, args..., this->method)
+            Sx::String tag2 = Sx::String::NewTemp("via_invoke_impl");
+            auto invokeImplFn =
+                reinterpret_cast<int32_t (*)(void*, int32_t, Il2CppString*, const MethodInfo*)>(del.InvokeImpl());
+            const int32_t r2 = invokeImplFn(methodCode, 35, tag2.Raw(), del.GetMethod().Raw());
+            SX_CHECK(r2 == 160 && acc == 160 && last == "via_invoke_impl");
+
+            // Tombstone safety across BOTH method_ptr and invoke_impl after Reset()
+            cb.Reset();
+            int32_t r3 = 0;
+            if (Sx::Layout().staticMethodHasDummyThis) {
+                auto fn = reinterpret_cast<int32_t (*)(void*, int32_t, Il2CppString*, const MethodInfo*)>(del.MethodPtr());
+                r3 = fn(nullptr, 10, tag1.Raw(), del.GetMethod().Raw());
+            } else {
+                auto fn = reinterpret_cast<int32_t (*)(int32_t, Il2CppString*, const MethodInfo*)>(del.MethodPtr());
+                r3 = fn(10, tag1.Raw(), del.GetMethod().Raw());
+            }
+            const int32_t r4 = invokeImplFn(methodCode, 10, tag2.Raw(), del.GetMethod().Raw());
+            SX_CHECK(r3 == 0 && r4 == 0 && acc == 160);
+        }
+
+        // (4) Dictionary<K,V>::ForEach with CoreFX next < -1 tombstones & negative hashes (entryFreeUsesNext)
+        {
+            SX_CHECK(Sx::Layout().dictionary.entryFreeUsesNext == !isMonoProfile);
+
+            Sx::Dictionary<int32_t, int32_t> dict = {{10, 100}, {20, 200}, {30, 300}};
+            SX_CHECK(dict.Valid() && dict.Count() == 3);
+            SX_CHECK(dict.Remove(20) && dict.Count() == 2);
+
+            if (!isMonoProfile) {
+                // CoreFX: manually craft a positive-hash tombstone (next = -3 < -1, hashCode = +123)
+                // AND a negative-hash live entry (next = -1, hashCode = 0x80005678 < 0)!
+                Il2CppArray* rawEntries = nullptr;
+                std::memcpy(&rawEntries,
+                            reinterpret_cast<const uint8_t*>(dict.Raw()) + Sx::Layout().dictionary.entries,
+                            sizeof(rawEntries));
+                SX_CHECK(rawEntries != nullptr);
+                Sx::Array<Sx::Dictionary<int32_t, int32_t>::Entry> entriesArr(rawEntries);
+                SX_CHECK(entriesArr.Length() >= 3u);
+                auto* rawSlots = entriesArr.Data();
+                SX_CHECK(rawSlots != nullptr);
+
+                // Slot 1 (removed key 20): positive hashCode, next = -3 -> MUST be skipped on CoreFX!
+                rawSlots[1].hashCode = 12345;
+                rawSlots[1].next     = -3;
+                // Slot 2 (live key 30): negative hashCode (high bit set), next = -1 -> MUST be visited on CoreFX!
+                rawSlots[2].hashCode = static_cast<int32_t>(0x80005678u);
+                rawSlots[2].next     = -1;
+            }
+
+            std::vector<std::pair<int32_t, int32_t>> seen;
+            dict.ForEach([&](int32_t k, int32_t v) {
+                seen.emplace_back(k, v);
+            });
+            SX_CHECK(seen.size() == 2u);
+            if (seen.size() == 2u) {
+                SX_CHECK(seen[0].first == 10 && seen[0].second == 100);
+                SX_CHECK(seen[1].first == 30 && seen[1].second == 300);
+            }
+        }
+
+        // (5) Nullable<T> dynamic CoreFX {bool, T} vs Mono {T, bool} layout + Object::Box / Unbox<Nullable<T>>
+        {
+            const Sx::Class nullableIntCls = Sx::System::ToIl2CppClass<Sx::System::Nullable<int32_t>>();
+            SX_CHECK(nullableIntCls.Valid() && nullableIntCls.IsValueType());
+
+            Sx::System::Nullable<int32_t> nSome(4321);
+            SX_CHECK(nSome.HasValue() && nSome.Value() == 4321);
+            const auto* rawBytes = static_cast<const uint8_t*>(nSome.RawStorage());
+            int32_t storedInt = 0;
+            if (!isMonoProfile) {
+                SX_CHECK(rawBytes[0] == 1u);
+                std::memcpy(&storedInt, rawBytes + 4u, sizeof(storedInt));
+            } else {
+                SX_CHECK(rawBytes[4] == 1u);
+                std::memcpy(&storedInt, rawBytes + 0u, sizeof(storedInt));
+            }
+            SX_CHECK(storedInt == 4321);
+
+            // ECMA-335 Box/Unbox: non-null Nullable<int32_t> boxes as System.Int32; null boxes as nullptr
+            const Sx::Object boxedSome = Sx::Object::Box(nullableIntCls, nSome);
+            SX_CHECK(boxedSome.Valid());
+            SX_CHECK(boxedSome.GetClass() == Sx::Image::Corlib().Class("System.Int32"));
+            SX_CHECK(boxedSome.Unbox<int32_t>() == 4321);
+            const auto unboxedSome = boxedSome.Unbox<Sx::System::Nullable<int32_t>>();
+            SX_CHECK(unboxedSome.HasValue() && unboxedSome.Value() == 4321);
+
+            const Sx::System::Nullable<int32_t> nEmpty{};
+            const Sx::Object boxedNull = Sx::Object::Box(nullableIntCls, nEmpty);
+            SX_CHECK(!boxedNull.Valid());
+            const auto unboxedNull = boxedNull.Unbox<Sx::System::Nullable<int32_t>>();
+            SX_CHECK(!unboxedNull.HasValue());
+
+            // Runtime-invoke returning Nullable<int32_t> (both non-null and null, Method + BoundMethod)
+            const Sx::Method mAddNull = probeCls.Method("AddNullableInt", 2);
+            SX_CHECK(mAddNull.Valid());
+            const auto rSome = mAddNull.TryRuntimeInvoke<Sx::System::Nullable<int32_t>>(Sx::Object{}, nSome, 79);
+            SX_CHECK(rSome.Ok() && rSome.Value().HasValue() && rSome.Value().Value() == 4400);
+            const auto rNone = mAddNull.TryRuntimeInvoke<Sx::System::Nullable<int32_t>>(Sx::Object{}, nEmpty, 79);
+            SX_CHECK(rNone.Ok() && !rNone.Value().HasValue());
+
+            Sx::BoundClass bProbeNull("Assembly-CSharp.dll", "Game", "Phase2bProbe");
+            Sx::BoundMethod<Sx::System::Nullable<int32_t>(Sx::System::Nullable<int32_t>, int32_t)> bAddNull(
+                bProbeNull, "AddNullableInt");
+            const auto brSome = bAddNull.TryInvokeStatic(nSome, 79);
+            SX_CHECK(brSome.Ok() && brSome.Value().HasValue() && brSome.Value().Value() == 4400);
+            const auto brNone = bAddNull.TryInvokeStatic(nEmpty, 79);
+            SX_CHECK(brNone.Ok() && !brNone.Value().HasValue());
+        }
+
+        // (6) Array<T>::operator[] and List<T>::operator[] ElementProxy assignment (+ GC write barrier & _version)
+        {
+            resetWbCount();
+            auto refArr = Sx::Array<Sx::String>::New(3);
+            SX_CHECK(refArr.Valid() && refArr.Length() == 3u);
+            const int wb0 = getWbCount();
+            refArr[0] = Sx::String("ProxyA");
+            SX_CHECK(getWbCount() == wb0 + 1 && refArr[0] == "ProxyA");
+            refArr[1] = "ProxyB";
+            SX_CHECK(getWbCount() == wb0 + 2 && refArr[1] == "ProxyB");
+            refArr[2] = refArr[0];
+            SX_CHECK(getWbCount() == wb0 + 3 && refArr[2] == "ProxyA");
+
+            Sx::List<Sx::String> refList = {"L0", "L1", "L2"};
+            SX_CHECK(refList.Valid() && refList.Count() == 3);
+            auto readListVer = [&](const Sx::List<Sx::String>& lst) -> int32_t {
+                int32_t ver = 0;
+                std::memcpy(&ver, reinterpret_cast<const uint8_t*>(lst.Raw()) + Sx::Layout().list.version, sizeof(ver));
+                return ver;
+            };
+            const int32_t verBefore = readListVer(refList);
+            const int     wbList0   = getWbCount();
+            refList[1] = Sx::String("L1_Modified");
+            SX_CHECK(getWbCount() == wbList0 + 1);
+            SX_CHECK(readListVer(refList) == verBefore + 1);
+            SX_CHECK(refList[1] == "L1_Modified");
+
+            refList[2] = refList[1];
+            SX_CHECK(getWbCount() == wbList0 + 2);
+            SX_CHECK(readListVer(refList) == verBefore + 2);
+            SX_CHECK(refList[2] == "L1_Modified");
+
+            auto pinnedRef = refList.Pin();
+            SX_CHECK(pinnedRef.Valid());
+            const int wbPin0 = getWbCount();
+            pinnedRef[0] = Sx::String("L0_Pinned");
+            SX_CHECK(getWbCount() == wbPin0 + 1 && refList[0] == "L0_Pinned");
+        }
+
+        // (7) VTableHook propagateSubclasses preserving distinct overriding subclass implementations
+        //     while hooking inherited non-overridden slots
+        {
+            Sx::Object baseObj = probeCls.Instantiate(false);
+            Sx::Object inhObj  = probeInhCls.Instantiate(false);
+            Sx::Object ovrObj  = probeOvrCls.Instantiate(false);
+            Sx::Method mScore  = probeCls.Method("ComputeScore", 1);
+            SX_CHECK(baseObj.Valid() && inhObj.Valid() && ovrObj.Valid() && mScore.Valid());
+
+            Sx::BoundClass               bProbe("Assembly-CSharp.dll", "Game", "Phase2bProbe");
+            Sx::BoundMethod<int32_t(int32_t)> bScore(bProbe, "ComputeScore");
+            SX_CHECK(bScore.CallVirtual(baseObj, 5) == 15);
+            SX_CHECK(bScore.CallVirtual(inhObj, 5) == 15);
+            SX_CHECK(bScore.CallVirtual(ovrObj, 5) == 500);
+
+            g_computeScoreDetourHits.store(0, std::memory_order_relaxed);
+            {
+                Sx::Hook::VTableHook vhook;
+                SX_CHECK(vhook.Install(probeCls.Raw(),
+                                       mScore.Raw(),
+                                       reinterpret_cast<void*>(&DetourComputeScore),
+                                       /*propagateSubclasses=*/true));
+                g_origComputeScore = vhook.Original<ComputeScoreFn>();
+                SX_CHECK(g_origComputeScore != nullptr);
+                // Phase2bProbe + Phase2bDerivedInherited patched; Phase2bDerivedOverride MUST NOT be hijacked!
+                SX_CHECK(vhook.PatchedVTableSlotCount() == 2u);
+
+                SX_CHECK(mScore.RuntimeInvoke<int32_t>(baseObj, 5) == 1015);
+                SX_CHECK(mScore.RuntimeInvoke<int32_t>(inhObj, 5) == 1015);
+                SX_CHECK(mScore.RuntimeInvoke<int32_t>(ovrObj, 5) == 500);
+                SX_CHECK(bScore.CallVirtual(ovrObj, 5) == 500);
+                SX_CHECK(g_computeScoreDetourHits.load() == 2);
+            }
+            SX_CHECK(mScore.RuntimeInvoke<int32_t>(baseObj, 5) == 15);
+            SX_CHECK(mScore.RuntimeInvoke<int32_t>(inhObj, 5) == 15);
+            SX_CHECK(mScore.RuntimeInvoke<int32_t>(ovrObj, 5) == 500);
+        }
+
+        // (8) HookContext::SetReturnValue overriding return value WITHOUT SkipOriginal()
+#if SX_ENABLE_HOOKS
+        {
+            g_targetMulOrigCalls.store(0, std::memory_order_relaxed);
+            std::atomic<int> subHits{0};
+            auto hSetRet = Sx::Hook::HookHub::Attach<int(int, int)>(
+                reinterpret_cast<void*>(&TargetMul), 0, &HubSubSetRetNoSkip, &subHits);
+            SX_CHECK(hSetRet.IsActive());
+            // Original TargetMul(3, 4) MUST run for side effects (g_targetMulOrigCalls == 1),
+            // while caller receives SetReturnValue(555)!
+            SX_CHECK(TargetMul(3, 4) == 555);
+            SX_CHECK(subHits.load() == 1);
+            SX_CHECK(g_targetMulOrigCalls.load() == 1);
+            hSetRet.Reset();
+            SX_CHECK(TargetMul(3, 4) == 14);
+        }
+#endif
+
+        // (9) Memory::Patch non-LIFO overlapping patch enable/disable restoration
+        {
+            alignas(16) uint8_t buf[8] = {0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x17u};
+            const uint8_t origExpect[8] = {0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x17u};
+            const uint8_t bytesA[4]     = {0xA0u, 0xA1u, 0xA2u, 0xA3u}; // [0..3]
+            const uint8_t bytesB[4]     = {0xB2u, 0xB3u, 0xB4u, 0xB5u}; // [2..5] (overlaps [2..3]!)
+
+            Sx::Memory::Patch patchA = Sx::Memory::Patch::Create(buf + 0, bytesA);
+            SX_CHECK(patchA.IsActive());
+            Sx::Memory::Patch patchB = Sx::Memory::Patch::Create(buf + 2, bytesB);
+            SX_CHECK(patchB.IsActive());
+
+            const uint8_t bothAB[8] = {0xA0u, 0xA1u, 0xB2u, 0xB3u, 0xB4u, 0xB5u, 0x16u, 0x17u};
+            SX_CHECK(std::memcmp(buf, bothAB, 8u) == 0);
+
+            // Non-LIFO disable: disable older patchA FIRST while newer patchB remains active!
+            SX_CHECK(patchA.Disable() == Sx::Memory::PatchStatus::Ok);
+            const uint8_t onlyB[8] = {0x10u, 0x11u, 0xB2u, 0xB3u, 0xB4u, 0xB5u, 0x16u, 0x17u};
+            SX_CHECK(std::memcmp(buf, onlyB, 8u) == 0);
+
+            // Now disable patchB: overlap [2..3] MUST restore to canonical {0x12, 0x13}, NOT {0xA2, 0xA3}!
+            SX_CHECK(patchB.Disable() == Sx::Memory::PatchStatus::Ok);
+            SX_CHECK(std::memcmp(buf, origExpect, 8u) == 0);
+
+            // Re-enable B first, then A on top, then disable A -> B stays intact -> disable B -> canonical!
+            SX_CHECK(patchB.Enable() == Sx::Memory::PatchStatus::Ok);
+            SX_CHECK(patchA.Enable() == Sx::Memory::PatchStatus::Ok);
+            const uint8_t bothBA[8] = {0xA0u, 0xA1u, 0xA2u, 0xA3u, 0xB4u, 0xB5u, 0x16u, 0x17u};
+            SX_CHECK(std::memcmp(buf, bothBA, 8u) == 0);
+            SX_CHECK(patchA.Disable() == Sx::Memory::PatchStatus::Ok);
+            SX_CHECK(std::memcmp(buf, onlyB, 8u) == 0);
+            SX_CHECK(patchB.Disable() == Sx::Memory::PatchStatus::Ok);
+            SX_CHECK(std::memcmp(buf, origExpect, 8u) == 0);
+        }
+
+        // (10) Direct-constructed BytePattern scan, SafeMem::IsInSafeGuard(),
+        //      UnityObject::IsAliveSafe(), and RaycastHit/RaycastHit2D value-type `this` ABI
+        {
+            // SafeMem::IsInSafeGuard()
+            SX_CHECK(!Sx::Platform::SafeMem::IsInSafeGuard());
+            bool sawGuardInside = false;
+            SX_CHECK(Sx::Platform::SafeMem::SafeCall(&SafeCallCheckGuardLeaf, &sawGuardInside));
+            SX_CHECK(sawGuardInside);
+            SX_CHECK(!Sx::Platform::SafeMem::IsInSafeGuard());
+            SX_CHECK(!Sx::Platform::SafeMem::SafeCall(&SafeCallFaultLeaf, nullptr));
+            SX_CHECK(!Sx::Platform::SafeMem::IsInSafeGuard());
+
+            // UnityObject::IsAliveSafe() on null, unaligned, unmapped 0x1008, alive, and destroyed objects
+            SX_CHECK(!Sx::Unity::UnityObject{}.IsAliveSafe());
+            const Sx::Unity::UnityObject badUnaligned(reinterpret_cast<Il2CppObject*>(static_cast<uintptr_t>(0x1003u)));
+            const Sx::Unity::UnityObject badLowAddr(reinterpret_cast<Il2CppObject*>(static_cast<uintptr_t>(0x1008u)));
+            SX_CHECK(!badUnaligned.IsAliveSafe() && badUnaligned.CachedPtr() == nullptr);
+            SX_CHECK(!badLowAddr.IsAliveSafe() && badLowAddr.CachedPtr() == nullptr);
+
+            Sx::Unity::GameObject liveGo(gameObjCls.Instantiate(false));
+            void* validNative = reinterpret_cast<void*>(static_cast<uintptr_t>(0x50001000u));
+            std::memcpy(reinterpret_cast<uint8_t*>(liveGo.Raw()) + Sx::Layout().unityObject.cachedPtr,
+                        &validNative, sizeof(validNative));
+            SX_CHECK(liveGo.IsAliveSafe() && liveGo.AsUnityObject().IsAliveSafe());
+            SX_CHECK(liveGo.AsUnityObject().CachedPtr() == validNative);
+            void* zeroNative = nullptr;
+            std::memcpy(reinterpret_cast<uint8_t*>(liveGo.Raw()) + Sx::Layout().unityObject.cachedPtr,
+                        &zeroNative, sizeof(zeroNative));
+            SX_CHECK(!liveGo.IsAliveSafe() && !liveGo.AsUnityObject().IsAliveSafe());
+            SX_CHECK(liveGo.AsUnityObject().CachedPtr() == nullptr);
+
+            // RaycastHit (3D) & RaycastHit2D (2D) value-type `this` ABI (both unboxed directPtr AND boxed runtime_invoke)
+            for (bool useDirectPtr : {true, false}) {
+                setRaycastDirectPtr(useDirectPtr);
+
+                Sx::Unity::RaycastHit hit3d{};
+                SX_CHECK(Sx::Unity::Physics::Raycast({60.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, hit3d));
+                SX_CHECK_NEAR(hit3d.point.x, 50.0f, 1e-4f);
+                SX_CHECK_NEAR(hit3d.distance, 12.5f, 1e-4f);
+                SX_CHECK(hit3d.collider.IsAlive() && hit3d.collider.IsAliveSafe());
+                SX_CHECK(hit3d.collider.Raw() == getMockColliderObj());
+                SX_CHECK(hit3d.collider.AsUnityObject().Name() == "MockHitCollider");
+
+                Sx::Unity::RaycastHit2D hit2d{};
+                SX_CHECK(Sx::Unity::Physics2D::Raycast({60.0f, 0.0f}, {1.0f, 0.0f}, hit2d));
+                SX_CHECK_NEAR(hit2d.point.x, 50.0f, 1e-4f);
+                SX_CHECK_NEAR(hit2d.fraction, 0.5f, 1e-4f);
+                SX_CHECK(hit2d.collider.IsAlive() && hit2d.collider.IsAliveSafe());
+                SX_CHECK(hit2d.collider.Raw() == getMockColliderObj());
+            }
+            setRaycastDirectPtr(true);
+
+            // Direct-constructed BytePattern validation & SIMD scan (without ParseIdaPattern!)
+            Sx::Binary::BytePattern directPat{};
+            directPat.bytes = {0x48u, 0x89u, 0x00u, 0x24u, 0x57u};
+            directPat.mask  = {0xFFu, 0xFFu, 0x00u, 0xFFu, 0xFFu};
+            SX_CHECK(directPat.Valid());
+
+            Sx::Binary::BytePattern badAnchorPat = directPat;
+            badAnchorPat.hasAnchor   = true;
+            badAnchorPat.anchorIndex = 2u; // mask[2] == 0 -> invalid anchor!
+            SX_CHECK(!badAnchorPat.Valid());
+            badAnchorPat.anchorIndex = 99u; // OOB anchor -> invalid!
+            SX_CHECK(!badAnchorPat.Valid());
+
+#if SX_ENABLE_BINARY_ANALYSIS
+            std::vector<uint8_t> scanBuf(128u, 0xCCu);
+            const uint8_t seq1[5] = {0x48u, 0x89u, 0x5Cu, 0x24u, 0x57u};
+            const uint8_t seq2[5] = {0x48u, 0x89u, 0x74u, 0x24u, 0x57u};
+            std::memcpy(scanBuf.data() + 37u, seq1, 5u);
+            std::memcpy(scanBuf.data() + 91u, seq2, 5u);
+
+            SX_CHECK(Sx::Binary::ScanFirst(scanBuf.data(), scanBuf.size(), directPat) == 37u);
+            const auto matches = Sx::Binary::Scan(scanBuf.data(), scanBuf.size(), directPat);
+            SX_CHECK(matches.size() == 2u && matches[0] == 37u && matches[1] == 91u);
+            SX_CHECK(Sx::Binary::ScanFirst(scanBuf.data(), scanBuf.size(), badAnchorPat) == Sx::Binary::kPatternNotFound);
+
+            Sx::Binary::BytePattern allWildcard{};
+            allWildcard.bytes = {0x00u, 0x00u};
+            allWildcard.mask  = {0x00u, 0x00u};
+            SX_CHECK(allWildcard.Valid());
+            SX_CHECK(Sx::Binary::ScanFirst(scanBuf.data(), 8u, allWildcard) == 0u);
+
+            const auto imgView = Sx::Binary::ImageView::FromModule(Sx::Module());
+            SX_CHECK(imgView.Valid());
+#endif
+        }
+
+        // (11) Round 2 Regressions: Proxy copy/assignment & PinnedListView equality,
+        //      ByRef std::string& writeback & non-clobber on failure/exception,
+        //      and Windows x64/x86 4B/8B non-aggregate struct direct returns (Color32, Vector2, TimeSpan)
+        RunRound2Regressions(probeCls, player);
     }
 
     // -------------------------------------------------------------------------

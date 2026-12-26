@@ -47,6 +47,7 @@ All 8 primary types are aliased directly into `namespace Sx` by `include.h` (`Sx
 
 > [!NOTE]
 > **Memory, GC & ABI Guarantees**
+> - **Automatic `TypeMapTraits` (including `Nullable<T>`)**: Specializes `TypeMapTraits<T>` for all 8 types plus `Sx::System::Nullable<T>` (and `Detail::NullableTraits<Nullable<T>>` for ECMA-335 boxing/unboxing).
 > - **Value Struct ABI (`static_assert` verified, trivially copyable)**:
 >   - `TimeSpan`: **8 bytes** (`int64_t ticks`, 100 ns resolution).
 >   - `DateTime`: **8 bytes** (`uint64_t dateData`: low 62 bits = 100 ns ticks since `0001-01-01`, top 2 bits = `DateTimeKind`).

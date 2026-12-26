@@ -5,7 +5,7 @@
 #include "core/arch/x86/registers-x86.h"
 #include "core/assembler/assembler.h"
 
-#include "MemoryAllocator/CodeBuffer/code_buffer_x86.h"
+#include "MemoryAllocator/CodeMemBuffer.h"
 
 #define IsInt8(imm) (-128 <= imm && imm <= 127)
 
@@ -182,7 +182,7 @@ public:
   Address(Register base, Register r);
 
   Address(Register index, ScaleFactor scale, int32_t disp) {
-    ASSERT(index.code() != rsp.code()); // Illegal addressing mode.
+    ASSERT(index.code() != esp.code()); // Illegal addressing mode.
     SetModRM(0, esp);
     SetSIB(scale, index, ebp);
     SetDisp32(disp);
@@ -192,7 +192,7 @@ public:
   Address(Register index, ScaleFactor scale, Register r);
 
   Address(Register base, Register index, ScaleFactor scale, int32_t disp) {
-    ASSERT(index.code() != rsp.code()); // Illegal addressing mode.
+    ASSERT(index.code() != esp.code()); // Illegal addressing mode.
     int rbp_ = ebp.code();
     if ((disp == 0) && ((base.code() & 7) != rbp_)) {
       SetModRM(0, esp);
@@ -227,31 +227,28 @@ private:
 
 class Assembler : public AssemblerBase {
 public:
-  Assembler(void *address) : AssemblerBase(address) {
-    buffer_ = new CodeBuffer();
+  Assembler(addr_t fixed_addr) : AssemblerBase(fixed_addr) {
   }
-  ~Assembler() {
-    if (buffer_)
-      delete buffer_;
-    buffer_ = NULL;
+  Assembler(void *address) : AssemblerBase((addr_t)address) {
   }
+  ~Assembler() = default;
 
 public:
   void Emit1(byte_t val) {
-    buffer_->Emit<int8_t>(val);
+    code_buffer()->Emit<int8_t>(val);
   }
 
   void Emit(int32_t value) {
-    buffer_->Emit<int32_t>(value);
+    code_buffer()->Emit<int32_t>(value);
   }
 
   // ---
 
   void EmitImmediate(Immediate imm, int imm_size) {
     if (imm_size == 8) {
-      buffer_->Emit<int8_t>((uint8_t)imm.value());
+      code_buffer()->Emit<int8_t>((uint8_t)imm.value());
     } else if (imm_size == 32) {
-      buffer_->Emit<int32_t>((uint32_t)imm.value());
+      code_buffer()->Emit<int32_t>((uint32_t)imm.value());
     } else {
       UNREACHABLE();
     }
@@ -264,7 +261,7 @@ public:
 
   void Emit_OpEn_Register_MemOperand(Register dst, Address &operand) {
     EmitModRM_Update_Register(operand.modrm(), dst);
-    buffer_->EmitBuffer(&operand.encoding_[1], operand.length_ - 1);
+    code_buffer()->EmitBuffer(&operand.encoding_[1], operand.length_ - 1);
   }
 
   void Emit_OpEn_Register_RegOperand(Register dst, Register src) {
@@ -273,7 +270,7 @@ public:
 
   void Emit_OpEn_MemOperand_Immediate(uint8_t extra_opcode, Address &operand, Immediate imm) {
     EmitModRM_Update_ExtraOpcode(operand.modrm(), extra_opcode);
-    buffer_->EmitBuffer(&operand.encoding_[1], operand.length_ - 1);
+    code_buffer()->EmitBuffer(&operand.encoding_[1], operand.length_ - 1);
     EmitImmediate(imm, imm.size());
   }
 
@@ -284,7 +281,7 @@ public:
 
   void Emit_OpEn_MemOperand(uint8_t extra_opcode, Address &operand) {
     EmitModRM_Update_ExtraOpcode(operand.modrm(), extra_opcode);
-    buffer_->EmitBuffer(&operand.encoding_[1], operand.length_ - 1);
+    code_buffer()->EmitBuffer(&operand.encoding_[1], operand.length_ - 1);
   }
 
   void Emit_OpEn_RegOperand(uint8_t extra_opcode, Register reg) {
@@ -426,6 +423,10 @@ public:
 
 class TurboAssembler : public Assembler {
 public:
+  TurboAssembler() : Assembler((addr_t)0) {
+  }
+  TurboAssembler(addr_t fixed_addr) : Assembler(fixed_addr) {
+  }
   TurboAssembler(void *address) : Assembler(address) {
   }
 
@@ -439,9 +440,9 @@ public:
     MovRipToRegister(VOLATILE_REGISTER);
     call(Address(VOLATILE_REGISTER, INT32_MAX));
     {
-      auto label = RelocDataLabel::withData(function.address());
-      label->link_to(kDisp32_off_7, ip_offset());
-      AppendRelocLabel(label);
+      auto label = RelocDataLabel::withData((uint32_t)(uintptr_t)function.address);
+      label->link_to(kDisp32_off_7, pc_offset());
+      data_labels.push_back(label);
     }
     nop();
   }

@@ -22,8 +22,8 @@ std::string   text    = payload.ToString();
 
 ```cpp
 Sx::Array<Sx::String> names = Sx::Array<Sx::String>::New(3);
-names.Set(0, "Alpha");                                   // Bounds-checked + GC write barrier
-names.Set(1, "Beta");
+names[0] = "Alpha";                                      // ElementProxy runs GC write barrier automatically
+names.Set(1, "Beta");                                    // Explicit bounds-checked write + GC write barrier
 
 Sx::String first = names.At(0);                          // Bounds-checked read (returns {} if OOB)
 Sx::Array<Sx::String> backup = names.Clone();            // Allocates a matching copy
@@ -63,15 +63,15 @@ uploadMethod.Invoke<void>(netClient, root);              // Auto-unwraps GcRoot 
 | `Array<T>::New(count)` / `New(span)` / `{ ... }` | Allocates a new GC-collectible C# `T[]` array. |
 | `Raw()` / `Valid()` / `AsObject()` | Gets `Il2CppArray*`, checks non-null, or views as `Sx::Object`. |
 | `Length()` / `Empty()` | Returns element count using runtime-probed array layout offsets. |
-| `Data()` / `AsSpan()` / `begin()` / `end()` | Direct pointer, `std::span<T>`, and null-safe range-for iteration. |
-| `At(index)` / `operator[](index)` | `At()` is bounds-checked; `operator[]` gives an unchecked `T&`. |
+| `Data()` / `AsSpan()` / `begin()` / `end()` | Direct pointer, `std::span` (`const T` for managed ref elements), and null-safe range-for iteration. |
+| `At(index)` / `operator[](index)` | `At()` is bounds-checked; `operator[]` returns a GC-barrier `ElementProxy` for managed refs and `T&` for value types. |
 | `Set(index, value)` | Bounds-checked write that automatically runs `GcWriteField` for managed handles and pointers. |
 | `ToVector()` / `Clone()` / `ElementClass()` | Copies into `std::vector<T>`, clones the managed array, or returns the element `Sx::Class`. |
 | `ByteArray::FromBytes` / `FromString` / `FromUtf8` / `ToString` | Byte-array helpers available when `T == uint8_t` (`Sx::ByteArray`). |
 
 ## Good to Know
 
-- Always use `.Set(i, val)` instead of `arr[i] = val` when storing managed references (`Sx::String`, `Sx::Object`, `Il2CppObject*`) so Unity's GC write barrier runs.
+- For managed references (`Sx::String`, `Sx::Object`, `Il2CppObject*`), both `arr[i] = val` (via `ElementProxy`) and `arr.Set(i, val)` run Unity's `GcWriteField` write barrier automatically, while `AsSpan()` / `begin()` expose `const T` so raw spans cannot bypass the barrier.
 - `Sx::Array<T>` is a non-owning handle — store `arr.Raw()` in `Sx::GcRoot<Il2CppArray>` (or `Sx::GcPinned<Il2CppArray>` while holding raw `Data()` pointers across heavy work) if it must survive across frames.
 - `Length()` and `Data()` use `Sx::Layout()` automatically, so they work across Unity 2018 through Unity 6+.
 

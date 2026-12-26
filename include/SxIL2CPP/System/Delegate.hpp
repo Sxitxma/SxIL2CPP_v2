@@ -61,6 +61,8 @@ template <typename FnPtr>
 template <typename T>
 struct ClosureAbiType {
     using Clean = std::remove_cvref_t<T>;
+    static_assert(std::is_void_v<Clean> || Sx::ManagedHandle<Clean> || std::is_trivially_copyable_v<Clean>,
+                  "ManagedCallback closure types must be void, Sx::ManagedHandle, or trivially copyable C ABI types.");
     static constexpr auto Deduce() noexcept {
         if constexpr (std::is_void_v<Clean>) {
             return static_cast<void*>(nullptr);
@@ -168,6 +170,7 @@ ClosureAbiTypeT<Ret> InvokeClosureFromMethod(const MethodInfo* method,
         }
     }
 
+#if SX_HAS_EXCEPTIONS
     try {
         if constexpr (std::is_void_v<Ret>) {
             (void)(*fn)(UnmarshalClosureArg<Args>(rawArgs)...);
@@ -182,6 +185,14 @@ ClosureAbiTypeT<Ret> InvokeClosureFromMethod(const MethodInfo* method,
             return;
         }
     }
+#else
+    if constexpr (std::is_void_v<Ret>) {
+        (void)(*fn)(UnmarshalClosureArg<Args>(rawArgs)...);
+        return;
+    } else {
+        return MarshalClosureReturn<Ret>((*fn)(UnmarshalClosureArg<Args>(rawArgs)...));
+    }
+#endif
 }
 
 // Unity >= 2021.2 static delegate trampoline: (Args..., const MethodInfo*)
@@ -351,15 +362,22 @@ public:
             }
         }
 
-        void* trampoline = Sx::Layout().staticMethodHasDummyThis
-            ? Detail::CallbackFnToVoid(&Detail::ClosureTrampolineDummyThis<DecayedFn, Ret, Args...>)
+        void* invokeImplTrampoline =
+            Detail::CallbackFnToVoid(&Detail::ClosureTrampolineDummyThis<DecayedFn, Ret, Args...>);
+        void* methodPtrTrampoline = Sx::Layout().staticMethodHasDummyThis
+            ? invokeImplTrampoline
             : Detail::CallbackFnToVoid(&Detail::ClosureTrampolineModern<DecayedFn, Ret, Args...>);
 
         auto* statePtr = new DecayedFn(std::forward<Functor>(fn));
         auto destroyFn = +[](void* p) noexcept {
             delete static_cast<DecayedFn*>(p);
         };
-        return CreateWithClosure(delegateClass, trampoline, statePtr, destroyFn, name);
+        return CreateWithClosure(delegateClass,
+                                 methodPtrTrampoline,
+                                 invokeImplTrampoline,
+                                 statePtr,
+                                 destroyFn,
+                                 name);
     }
 
     // System.Action / System.Action<Args...> — stateful or stateless C++20 callable
@@ -479,7 +497,8 @@ public:
 
 private:
     [[nodiscard]] static ManagedCallback CreateWithClosure(Sx::Class delegateClass,
-                                                           void* trampoline,
+                                                           void* methodPtrTrampoline,
+                                                           void* invokeImplTrampoline,
                                                            void* closureState,
                                                            void (*destroyFn)(void*) noexcept,
                                                            std::string_view name);

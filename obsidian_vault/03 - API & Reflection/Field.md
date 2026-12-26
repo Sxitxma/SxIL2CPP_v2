@@ -73,6 +73,8 @@ Its most important safety guarantee: **every reference-type write through `Field
 | `[[nodiscard]] bool IsStatic() const noexcept` | `(Flags() & FieldAttr::Static) != 0`. (Note: `const` literal fields in C# also have the `Static` bit set!) |
 | `[[nodiscard]] bool IsLiteral() const noexcept` | `true` for C# `const` / enum constant fields (`il2cpp_field_is_literal` or `FieldAttr::Literal`). |
 | `[[nodiscard]] bool IsConst() const noexcept` | Inline alias for `IsLiteral()`. |
+| `[[nodiscard]] bool IsThreadStatic() const noexcept` | `true` for `[ThreadStatic]` fields (`il2cpp_field_is_thread_static` or thread-static offset sentinel). |
+| `[[nodiscard]] bool HasFieldRva() const noexcept` | `true` when `(Flags() & FieldAttr::HasFieldRVA) != 0` (PE/ELF RVA-backed static array initializer data). |
 | `[[nodiscard]] bool IsReadonly() const noexcept` | `(Flags() & FieldAttr::InitOnly) != 0` (C# `readonly`). |
 | `[[nodiscard]] bool IsPrivate() const noexcept` | `(Flags() & FieldAttr::AccessMask) == FieldAttr::Private`. |
 | `[[nodiscard]] bool IsPublic() const noexcept` | `(Flags() & FieldAttr::AccessMask) == FieldAttr::Public`. |
@@ -95,8 +97,8 @@ All instance accessors accept any `Obj` supported by `Detail::UnwrapObject` ([Ma
 
 | Signature | Behavior & Safety |
 | --- | --- |
-| `template <typename T> [[nodiscard]] T GetStatic() const noexcept(!std::is_same_v<std::remove_cvref_t<T>, std::string>)` | Calls `il2cpp_field_static_get_value(raw_, &out)`. Handles `ManagedHandle`, `std::string` (UTF-16 -> UTF-8), and value types (including `const`/enum literals!). Returns `T{}` if invalid. |
-| `template <typename T> void SetStatic(const T& value) const noexcept` | Calls `il2cpp_field_static_set_value(raw_, &in)`. Automatically unwraps `ManagedHandle`, `GcRoot`/`GcPinned`, `nullptr_t`, and allocates `Il2CppString*` for C/C++ strings. |
+| `template <typename T> [[nodiscard]] T GetStatic() const noexcept(!std::is_same_v<std::remove_cvref_t<T>, std::string>)` | Size-validated static read (`FieldStaticGetRefRaw` / `FieldStaticGetValueRaw`). Handles `ManagedHandle`, `std::string` (UTF-16 -> UTF-8), VM pointers, and value types (including `const`/enum literals!). Returns `T{}` if invalid. |
+| `template <typename T> void SetStatic(const T& value) const noexcept` | Passes `Il2CppObject*` directly to `il2cpp_field_static_set_value` for reference fields (`FieldStaticSetRefRaw`) and `&value` for value fields (`FieldStaticSetValueRaw`), safely rejecting non-static, `Literal`, `HasFieldRVA`, or reference/value mismatches. |
 
 ---
 

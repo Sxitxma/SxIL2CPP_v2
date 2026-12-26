@@ -21,7 +21,7 @@ Build, package, load, and debug a `SxIL2CPP_v2` C++20 `.so` mod for **Android ph
 | **`arm64-v8a`** | 64-bit ARM | Most modern phones & 64-bit Play Store games; BlueStacks/MuMu ARM translation | **Primary target.** Full static Dobby, `SmartRouter`, `Dumper`, `DevBridge`. |
 | **`armeabi-v7a`** | 32-bit ARM | Older phones, 32-bit APKs, 32-bit emulator instances | Full Dobby support. Thumb bit (`addr \| 1`) handled automatically by `Sx::Hook` & `StripThumbBit`. |
 | **`x86_64`** | 64-bit x86 | Emulators/Chromebooks running **native `x86_64` APKs only** | Only use if the APK actually ships `lib/x86_64/libil2cpp.so`! |
-| **`x86`** *(rare)* | 32-bit x86 | Very old 32-bit x86 emulator APKs | Supported (`SX_ARCH_X86`). |
+| **`x86`** *(rare)* | 32-bit x86 | Older 32-bit x86 emulator APKs | Full source-built `dobby_static` & `SxIL2CPP_v2` support (`SX_ARCH_X86`). |
 
 ---
 
@@ -90,7 +90,7 @@ cmake --version && ndk-build --version && adb devices
 
 ## 4. Method A: Android Studio (Gradle + CMake — Recommended)
 
-CMake compiles vendored static Dobby automatically for every ABI in `abiFilters` — no extra scripts needed.
+CMake compiles vendored static `dobby_static` (`third_party/dobby/`) directly from source across **all 4 Android ABIs** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) — no prebuild scripts or binary `.a` blobs needed. CMake enables `-fexceptions` by default on Android, and the entire `SxIL2CPP_v2` library also compiles cleanly if your project passes `-fno-exceptions` (`-fno-exceptions -fno-rtti`).
 
 Drop `SxIL2CPP_v2/` inside `app/src/main/cpp/` next to `CMakeLists.txt` and `entry.cpp`.
 
@@ -106,7 +106,7 @@ android {
     defaultConfig {
         minSdk 24; targetSdk 34
         ndk {
-            // Keep all 3 or narrow to your target APK's ABI (e.g. 'arm64-v8a')
+            // Keep all needed ABIs (all 4: 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86' build from source)
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
         }
         externalNativeBuild {
@@ -200,7 +200,7 @@ APP_CPPFLAGS := -std=c++20 -fexceptions -frtti
 APP_OPTIM    := release
 ```
 
-Run `ndk-build -j8` from `MyNdkMod/` → outputs land in `libs/<abi>/libmymod.so`.
+Run `ndk-build -j8` from `MyNdkMod/` → outputs land in `libs/<abi>/libmymod.so`. `build/Android.mk` automatically exports `-std=c++20` and every `-DSX_ENABLE_*` flag via `LOCAL_EXPORT_CPPFLAGS` (plus `-llog -ldl` via `LOCAL_EXPORT_LDLIBS`), so your downstream module always sees the exact same feature toggles as `SxIL2CPP_v2`.
 
 ---
 

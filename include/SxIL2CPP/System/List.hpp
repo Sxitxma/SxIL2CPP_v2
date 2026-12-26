@@ -12,6 +12,7 @@
 #include "../Core/Types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -36,12 +37,35 @@ namespace Sx::System {
 namespace Detail {
 
 struct CachedListMethods {
+    static constexpr size_t kSlotCount = 6u;
+
     const MethodInfo* add         = nullptr;
     const MethodInfo* clear       = nullptr;
     const MethodInfo* removeAt    = nullptr;
     const MethodInfo* contains    = nullptr;
     const MethodInfo* ctorCap     = nullptr;
     const MethodInfo* ctorDefault = nullptr;
+
+    void StoreRelaxed(std::array<std::atomic<const MethodInfo*>, kSlotCount>& dst) const noexcept {
+        dst[0].store(add, std::memory_order_relaxed);
+        dst[1].store(clear, std::memory_order_relaxed);
+        dst[2].store(removeAt, std::memory_order_relaxed);
+        dst[3].store(contains, std::memory_order_relaxed);
+        dst[4].store(ctorCap, std::memory_order_relaxed);
+        dst[5].store(ctorDefault, std::memory_order_relaxed);
+    }
+
+    static CachedListMethods LoadRelaxed(
+        const std::array<std::atomic<const MethodInfo*>, kSlotCount>& src) noexcept {
+        CachedListMethods m{};
+        m.add         = src[0].load(std::memory_order_relaxed);
+        m.clear       = src[1].load(std::memory_order_relaxed);
+        m.removeAt    = src[2].load(std::memory_order_relaxed);
+        m.contains    = src[3].load(std::memory_order_relaxed);
+        m.ctorCap     = src[4].load(std::memory_order_relaxed);
+        m.ctorDefault = src[5].load(std::memory_order_relaxed);
+        return m;
+    }
 };
 
 // Lock-free per-Il2CppClass* method cache for List<T>, cleared on Sx::Shutdown().
@@ -73,9 +97,10 @@ public:
     void Clear() noexcept {
         Lock();
         epoch_.fetch_add(1u, std::memory_order_acq_rel);
+        const CachedListMethods empty{};
         for (size_t i = 0u; i < kCapacity; ++i) {
             slots_[i].key.store(nullptr, std::memory_order_relaxed);
-            slots_[i].methods = {};
+            empty.StoreRelaxed(slots_[i].methods);
         }
         count_ = 0u;
         epoch_.fetch_add(1u, std::memory_order_release);
@@ -84,8 +109,8 @@ public:
 
 private:
     struct Slot {
-        std::atomic<Il2CppClass*> key{nullptr};
-        CachedListMethods         methods{};
+        std::atomic<Il2CppClass*>                                                 key{nullptr};
+        std::array<std::atomic<const MethodInfo*>, CachedListMethods::kSlotCount> methods{};
     };
 
     static size_t HashPtr(const void* ptr) noexcept {
@@ -134,7 +159,7 @@ private:
             const Slot& slot = slots_[idx];
             Il2CppClass* k   = slot.key.load(std::memory_order_acquire);
             if (k == klass) {
-                const CachedListMethods copy = slot.methods;
+                const CachedListMethods copy = CachedListMethods::LoadRelaxed(slot.methods);
                 const uint32_t e2 = epoch_.load(std::memory_order_acquire);
                 if (e1 == e2) {
                     out = copy;
@@ -157,22 +182,37 @@ private:
             shutdownHookRegistered_ = true;
             needHook                = true;
         }
+        const size_t homeIdx = HashPtr(klass) & kMask;
+        bool inserted        = false;
         if (count_ < (kCapacity * 3u) / 4u) {
-            size_t idx = HashPtr(klass) & kMask;
+            size_t idx = homeIdx;
             for (size_t probe = 0u; probe < kMaxProbes; ++probe) {
                 Slot& slot     = slots_[idx];
                 Il2CppClass* k = slot.key.load(std::memory_order_relaxed);
                 if (k == klass) {
+                    inserted = true;
                     break;
                 }
                 if (k == nullptr) {
-                    slot.methods = methods;
+                    methods.StoreRelaxed(slot.methods);
                     slot.key.store(klass, std::memory_order_release);
                     ++count_;
+                    inserted = true;
                     break;
                 }
                 idx = (idx + 1u) & kMask;
             }
+        }
+        if (!inserted) {
+            const size_t victimIdx = (homeIdx + (evictCursor_++ & (kMaxProbes - 1u))) & kMask;
+            Slot& victim           = slots_[victimIdx];
+            const bool wasEmpty    = (victim.key.load(std::memory_order_relaxed) == nullptr);
+            epoch_.fetch_add(1u, std::memory_order_acq_rel);
+            victim.key.store(nullptr, std::memory_order_relaxed);
+            methods.StoreRelaxed(victim.methods);
+            victim.key.store(klass, std::memory_order_release);
+            if (wasEmpty) ++count_;
+            epoch_.fetch_add(1u, std::memory_order_release);
         }
         Unlock();
 
@@ -199,6 +239,7 @@ private:
     std::atomic<uint32_t> epoch_{0u};
     std::atomic_flag      lock_{};
     size_t                count_                  = 0u;
+    size_t                evictCursor_            = 0u;
     bool                  shutdownHookRegistered_ = false;
 };
 
@@ -212,7 +253,59 @@ private:
 template <typename T>
 class PinnedListView {
 public:
-    using value_type = T;
+    using value_type   = T;
+    using SpanElementT = std::conditional_t<Detail::IsManagedRefSlotV<T>, const T, T>;
+
+    class ElementProxy {
+    public:
+        constexpr ElementProxy(const PinnedListView<T>* view, size_t index) noexcept
+            : view_(view), index_(index) {}
+
+        constexpr ElementProxy(const ElementProxy&) noexcept = default;
+        constexpr ElementProxy(ElementProxy&&) noexcept      = default;
+
+        const ElementProxy& operator=(const T& value) const noexcept {
+            if (view_) view_->Set(index_, value);
+            return *this;
+        }
+
+        const ElementProxy& operator=(const ElementProxy& other) const noexcept {
+            if (view_) view_->Set(index_, other.Get());
+            return *this;
+        }
+
+        template <typename U>
+            requires (!std::is_same_v<std::remove_cvref_t<U>, T>) &&
+                     (!std::is_same_v<std::remove_cvref_t<U>, ElementProxy>) &&
+                     std::is_convertible_v<U, T>
+        const ElementProxy& operator=(U&& value) const {
+            if (view_) view_->Set(index_, static_cast<T>(std::forward<U>(value)));
+            return *this;
+        }
+
+        [[nodiscard]] T Get() const noexcept { return view_ ? view_->At(index_) : T{}; }
+        [[nodiscard]] operator T() const noexcept { return Get(); }
+        [[nodiscard]] explicit operator bool() const noexcept {
+            return Detail::ToRawManagedPtr(Get()) != nullptr;
+        }
+
+        [[nodiscard]] bool operator==(const T& rhs) const noexcept { return Get() == rhs; }
+        [[nodiscard]] bool operator==(const ElementProxy& rhs) const noexcept { return Get() == rhs.Get(); }
+
+        template <typename U>
+            requires (!std::is_same_v<std::remove_cvref_t<U>, T>) &&
+                     (!std::is_same_v<std::remove_cvref_t<U>, ElementProxy>) &&
+                     requires(const T& lhs, const U& u) {
+                         requires std::is_convertible_v<decltype(lhs == u), bool>;
+                     }
+        [[nodiscard]] bool operator==(const U& rhs) const noexcept {
+            return static_cast<bool>(Get() == rhs);
+        }
+
+    private:
+        const PinnedListView<T>* view_  = nullptr;
+        size_t                   index_ = 0;
+    };
 
     constexpr PinnedListView() noexcept = default;
 
@@ -237,18 +330,24 @@ public:
         return *this;
     }
 
-    [[nodiscard]] T* begin() const noexcept { return span_.data(); }
-    [[nodiscard]] T* end() const noexcept { return span_.data() + span_.size(); }
-    [[nodiscard]] T* Data() const noexcept { return span_.data(); }
-    [[nodiscard]] std::span<T> Span() const noexcept { return span_; }
+    [[nodiscard]] SpanElementT* begin() const noexcept { return span_.data(); }
+    [[nodiscard]] SpanElementT* end() const noexcept { return span_.data() + span_.size(); }
+    [[nodiscard]] SpanElementT* Data() const noexcept { return span_.data(); }
+    [[nodiscard]] std::span<SpanElementT> Span() const noexcept {
+        return std::span<SpanElementT>(span_.data(), span_.size());
+    }
     [[nodiscard]] size_t Size() const noexcept { return span_.size(); }
     [[nodiscard]] size_t size() const noexcept { return span_.size(); }
     [[nodiscard]] bool Empty() const noexcept { return span_.empty(); }
     [[nodiscard]] bool Valid() const noexcept { return root_.Valid(); }
     [[nodiscard]] explicit operator bool() const noexcept { return Valid(); }
 
-    [[nodiscard]] T& operator[](size_t index) const noexcept {
-        return span_[index];
+    [[nodiscard]] decltype(auto) operator[](size_t index) const noexcept {
+        if constexpr (Detail::IsManagedRefSlotV<T>) {
+            return ElementProxy(this, index);
+        } else {
+            return (span_[index]);
+        }
     }
 
     [[nodiscard]] T At(size_t index) const noexcept {
@@ -256,6 +355,17 @@ public:
         T out{};
         std::memcpy(&out, span_.data() + index, sizeof(T));
         return out;
+    }
+
+    void Set(size_t index, const T& value) const noexcept {
+        if (index >= span_.size() || !root_.Valid()) return;
+        if constexpr (Detail::IsManagedRefSlotV<T>) {
+            GcWriteField(root_.Get(),
+                         reinterpret_cast<void**>(span_.data() + index),
+                         Detail::ToRawManagedPtr(value));
+        } else {
+            std::memcpy(span_.data() + index, &value, sizeof(T));
+        }
     }
 
     void Release() noexcept {
@@ -274,8 +384,60 @@ private:
 template <typename T>
 class List : public Sx::ManagedHandleTag {
 public:
-    using value_type = T;
-    using PinnedView = PinnedListView<T>;
+    using value_type   = T;
+    using PinnedView   = PinnedListView<T>;
+    using SpanElementT = std::conditional_t<Detail::IsManagedRefSlotV<T>, const T, T>;
+
+    class ElementProxy {
+    public:
+        constexpr ElementProxy(List<T> list, int32_t index) noexcept
+            : list_(list), index_(index) {}
+
+        constexpr ElementProxy(const ElementProxy&) noexcept = default;
+        constexpr ElementProxy(ElementProxy&&) noexcept      = default;
+
+        const ElementProxy& operator=(const T& value) const noexcept {
+            list_.Set(index_, value);
+            return *this;
+        }
+
+        const ElementProxy& operator=(const ElementProxy& other) const noexcept {
+            list_.Set(index_, other.Get());
+            return *this;
+        }
+
+        template <typename U>
+            requires (!std::is_same_v<std::remove_cvref_t<U>, T>) &&
+                     (!std::is_same_v<std::remove_cvref_t<U>, ElementProxy>) &&
+                     std::is_convertible_v<U, T>
+        const ElementProxy& operator=(U&& value) const {
+            list_.Set(index_, static_cast<T>(std::forward<U>(value)));
+            return *this;
+        }
+
+        [[nodiscard]] T Get() const noexcept { return list_.At(index_); }
+        [[nodiscard]] operator T() const noexcept { return Get(); }
+        [[nodiscard]] explicit operator bool() const noexcept {
+            return Detail::ToRawManagedPtr(Get()) != nullptr;
+        }
+
+        [[nodiscard]] bool operator==(const T& rhs) const noexcept { return Get() == rhs; }
+        [[nodiscard]] bool operator==(const ElementProxy& rhs) const noexcept { return Get() == rhs.Get(); }
+
+        template <typename U>
+            requires (!std::is_same_v<std::remove_cvref_t<U>, T>) &&
+                     (!std::is_same_v<std::remove_cvref_t<U>, ElementProxy>) &&
+                     requires(const T& lhs, const U& u) {
+                         requires std::is_convertible_v<decltype(lhs == u), bool>;
+                     }
+        [[nodiscard]] bool operator==(const U& rhs) const noexcept {
+            return static_cast<bool>(Get() == rhs);
+        }
+
+    private:
+        List<T> list_{};
+        int32_t index_ = 0;
+    };
 
     struct EndSentinel {};
 
@@ -283,15 +445,16 @@ public:
     public:
         using difference_type   = std::ptrdiff_t;
         using value_type        = T;
-        using pointer           = T*;
-        using reference         = T&;
+        using pointer           = SpanElementT*;
+        using reference         = SpanElementT&;
         using iterator_category = std::forward_iterator_tag;
 
         constexpr Iterator() noexcept = default;
-        constexpr Iterator(T* cur, T* end) noexcept : cur_(cur), end_(end) {}
+        constexpr Iterator(SpanElementT* cur, SpanElementT* end, Il2CppArray* holdArray = nullptr) noexcept
+            : cur_(cur), end_(end), holdArray_(holdArray) {}
 
-        [[nodiscard]] constexpr T& operator*() const noexcept { return *cur_; }
-        [[nodiscard]] constexpr T* operator->() const noexcept { return cur_; }
+        [[nodiscard]] constexpr SpanElementT& operator*() const noexcept { return *cur_; }
+        [[nodiscard]] constexpr SpanElementT* operator->() const noexcept { return cur_; }
 
         constexpr Iterator& operator++() noexcept {
             ++cur_;
@@ -310,9 +473,14 @@ public:
             return cur_ == end_;
         }
 
+        [[nodiscard]] constexpr Il2CppArray* BackingArrayRaw() const noexcept { return holdArray_; }
+
     private:
-        T* cur_ = nullptr;
-        T* end_ = nullptr;
+        SpanElementT* cur_       = nullptr;
+        SpanElementT* end_       = nullptr;
+        // Retains the base Il2CppArray* object pointer on the stack for the duration of
+        // range-for iteration (BoehmGC runs with GC_all_interior_pointers = 0).
+        Il2CppArray*  holdArray_ = nullptr;
     };
 
     constexpr List() noexcept = default;
@@ -357,15 +525,15 @@ public:
     [[nodiscard]] bool Empty() const noexcept { return Count() == 0; }
 
     // Single-snapshot consistent view over the live backing slice (never torn).
-    [[nodiscard]] std::span<T> AsSpan() const noexcept {
+    [[nodiscard]] std::span<SpanElementT> AsSpan() const noexcept {
         if (!raw_) return {};
         const Array<T> items = Items();
-        T* d = items.Data();
+        SpanElementT* d      = items.Data();
         if (!d) return {};
         const int32_t count = Count();
         if (count <= 0) return {};
         const size_t n = (std::min)(static_cast<size_t>(count), items.Length());
-        return n > 0 ? std::span<T>(d, n) : std::span<T>{};
+        return n > 0 ? std::span<SpanElementT>(d, n) : std::span<SpanElementT>{};
     }
 
     // RAII GC-pinned view over the backing array (safe across heavy work & GC cycles).
@@ -393,16 +561,20 @@ public:
     // Bounds-checked element read
     [[nodiscard]] T At(int32_t index) const noexcept {
         if (index < 0) return T{};
-        const std::span<T> s = AsSpan();
+        const auto s = AsSpan();
         if (static_cast<size_t>(index) >= s.size()) return T{};
         T out{};
         std::memcpy(&out, s.data() + static_cast<size_t>(index), sizeof(T));
         return out;
     }
 
-    // Unchecked element reference (caller ensures valid index < Count())
-    [[nodiscard]] T& operator[](int32_t index) const noexcept {
-        return Items()[static_cast<size_t>(index)];
+    // Element subscript (returns GC-write-barrier + _version-bumping proxy for managed refs, T& for values)
+    [[nodiscard]] decltype(auto) operator[](int32_t index) const noexcept {
+        if constexpr (Detail::IsManagedRefSlotV<T>) {
+            return ElementProxy(*this, index);
+        } else {
+            return (Items()[static_cast<size_t>(index)]);
+        }
     }
 
     // Bounds-checked element write (GC write barrier + _version bump)
@@ -429,15 +601,15 @@ public:
     template <typename U>
         requires std::is_same_v<T, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<T>(std::forward<U>(u)); }
     void Add(U&& value) const {
-        Add(ManagedArg<Sx::Object>(std::forward<U>(value)).Get());
+        Add(ManagedArg<T>(std::forward<U>(value)).Get());
     }
 
     template <typename U>
         requires std::is_same_v<T, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<T>(std::forward<U>(u)); }
     void push_back(U&& value) const {
         Add(std::forward<U>(value));
     }
@@ -470,10 +642,16 @@ public:
     }
 
     // Non-torn range-for iterators: begin() captures a single consistent span
-    // snapshot and end() returns a lightweight sentinel (immune to _items resize).
+    // snapshot + retains the backing Il2CppArray* base pointer on the stack.
     [[nodiscard]] Iterator begin() const noexcept {
-        const std::span<T> s = AsSpan();
-        return Iterator(s.data(), s.data() + s.size());
+        if (!raw_) return {};
+        const Array<T> items = Items();
+        SpanElementT* d      = items.Data();
+        if (!d) return {};
+        const int32_t count = Count();
+        if (count <= 0) return {};
+        const size_t n = (std::min)(static_cast<size_t>(count), items.Length());
+        return n > 0 ? Iterator(d, d + n, items.Raw()) : Iterator{};
     }
 
     [[nodiscard]] constexpr EndSentinel end() const noexcept {
@@ -481,9 +659,15 @@ public:
     }
 
     [[nodiscard]] std::vector<T> ToVector() const {
-        const std::span<T> s = AsSpan();
+        const auto s = AsSpan();
         if (s.empty()) return {};
-        return std::vector<T>(s.begin(), s.end());
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            std::vector<T> out(s.size());
+            std::memcpy(out.data(), s.data(), s.size() * sizeof(T));
+            return out;
+        } else {
+            return std::vector<T>(s.begin(), s.end());
+        }
     }
 
     // Factory: invokes cached .ctor(Int32) / .ctor() directly via Class
@@ -494,33 +678,36 @@ public:
         const Sx::Class listCls = ToIl2CppClass<List<T>>();
         if (!listCls.Valid()) return {};
 
+        const Detail::CachedListMethods cached = Detail::ListMethodCache::Instance().Get(listCls);
+
         Il2CppObject* obj = ex.il2cpp_object_new(listCls.Raw());
         if (!obj) return {};
 
-        const Detail::CachedListMethods cached = Detail::ListMethodCache::Instance().Get(listCls);
+        const Sx::GcRoot<Il2CppObject> objRoot(obj);
+        Il2CppObject* liveObj = objRoot.Valid() ? objRoot.Get() : obj;
 
         if (capacity > 0 && cached.ctorCap) {
-            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(obj, capacity);
-            return List<T>(obj);
+            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(liveObj, capacity);
+            return List<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
         }
 
         if (cached.ctorDefault) {
-            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(obj);
+            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(liveObj);
         } else if (ex.il2cpp_runtime_object_init) {
-            ex.il2cpp_runtime_object_init(obj);
+            ex.il2cpp_runtime_object_init(liveObj);
         }
-        return List<T>(obj);
+        return List<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
     }
 
 private:
     void BumpVersion() const noexcept {
         const size_t off = Layout().list.version;
         if (off == RuntimeLayout::kInvalidOffset) return;
-        int32_t ver = 0;
+        uint32_t ver = 0u;
         uint8_t* ptr = reinterpret_cast<uint8_t*>(raw_) + off;
-        std::memcpy(&ver, ptr, sizeof(int32_t));
+        std::memcpy(&ver, ptr, sizeof(uint32_t));
         ++ver;
-        std::memcpy(ptr, &ver, sizeof(int32_t));
+        std::memcpy(ptr, &ver, sizeof(uint32_t));
     }
 
     Il2CppObject* raw_ = nullptr;

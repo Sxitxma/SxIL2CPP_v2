@@ -15,6 +15,8 @@
 #include "../Core/RuntimeLayout.hpp"
 #include "../Core/Types.hpp"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +25,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace Sx {
 
@@ -150,9 +153,10 @@ public:
     void Clear() noexcept {
         Lock();
         epoch_.fetch_add(1u, std::memory_order_acq_rel);
+        const CachedMethodsT empty{};
         for (size_t i = 0u; i < kCapacity; ++i) {
             slots_[i].key.store(nullptr, std::memory_order_relaxed);
-            slots_[i].methods = {};
+            empty.StoreRelaxed(slots_[i].methods, slots_[i].offsets);
         }
         count_ = 0u;
         epoch_.fetch_add(1u, std::memory_order_release);
@@ -161,8 +165,9 @@ public:
 
 private:
     struct Slot {
-        std::atomic<Il2CppClass*> key{nullptr};
-        CachedMethodsT            methods{};
+        std::atomic<Il2CppClass*>                                                         key{nullptr};
+        std::array<std::atomic<const MethodInfo*>, CachedMethodsT::kMethodSlotCount>      methods{};
+        std::array<std::atomic<size_t>, CachedMethodsT::kOffsetSlotCount>                 offsets{};
     };
 
     static size_t HashPtr(const void* ptr) noexcept {
@@ -192,7 +197,7 @@ private:
             const Slot& slot = slots_[idx];
             Il2CppClass* k   = slot.key.load(std::memory_order_acquire);
             if (k == klass) {
-                const CachedMethodsT copy = slot.methods;
+                const CachedMethodsT copy = CachedMethodsT::LoadRelaxed(slot.methods, slot.offsets);
                 const uint32_t e2         = epoch_.load(std::memory_order_acquire);
                 if (e1 == e2) {
                     out = copy;
@@ -215,22 +220,37 @@ private:
             shutdownHookRegistered_ = true;
             needHook                = true;
         }
+        const size_t homeIdx = HashPtr(klass) & kMask;
+        bool inserted        = false;
         if (count_ < (kCapacity * 3u) / 4u) {
-            size_t idx = HashPtr(klass) & kMask;
+            size_t idx = homeIdx;
             for (size_t probe = 0u; probe < kMaxProbes; ++probe) {
                 Slot& slot     = slots_[idx];
                 Il2CppClass* k = slot.key.load(std::memory_order_relaxed);
                 if (k == klass) {
+                    inserted = true;
                     break;
                 }
                 if (k == nullptr) {
-                    slot.methods = methods;
+                    methods.StoreRelaxed(slot.methods, slot.offsets);
                     slot.key.store(klass, std::memory_order_release);
                     ++count_;
+                    inserted = true;
                     break;
                 }
                 idx = (idx + 1u) & kMask;
             }
+        }
+        if (!inserted) {
+            const size_t victimIdx = (homeIdx + (evictCursor_++ & (kMaxProbes - 1u))) & kMask;
+            Slot& victim           = slots_[victimIdx];
+            const bool wasEmpty    = (victim.key.load(std::memory_order_relaxed) == nullptr);
+            epoch_.fetch_add(1u, std::memory_order_acq_rel);
+            victim.key.store(nullptr, std::memory_order_relaxed);
+            methods.StoreRelaxed(victim.methods, victim.offsets);
+            victim.key.store(klass, std::memory_order_release);
+            if (wasEmpty) ++count_;
+            epoch_.fetch_add(1u, std::memory_order_release);
         }
         Unlock();
 
@@ -257,6 +277,7 @@ private:
     std::atomic<uint32_t> epoch_{0u};
     std::atomic_flag      lock_{};
     size_t                count_                  = 0u;
+    size_t                evictCursor_            = 0u;
     bool                  shutdownHookRegistered_ = false;
 };
 
@@ -327,30 +348,68 @@ template <typename T>
 }
 
 struct CachedHashSetMethods {
-    const MethodInfo* getCount      = nullptr;
-    const MethodInfo* contains      = nullptr;
-    const MethodInfo* add           = nullptr;
-    const MethodInfo* remove        = nullptr;
-    const MethodInfo* clear         = nullptr;
-    const MethodInfo* copyTo1       = nullptr;
-    const MethodInfo* getEnumerator = nullptr;
-    const MethodInfo* ctorCap       = nullptr;
-    const MethodInfo* ctorDefault   = nullptr;
-    size_t            countOffset   = RuntimeLayout::kInvalidOffset;
+    static constexpr size_t kMethodSlotCount = 9u;
+    static constexpr size_t kOffsetSlotCount = 2u;
+
+    const MethodInfo* getCount        = nullptr;
+    const MethodInfo* contains        = nullptr;
+    const MethodInfo* add             = nullptr;
+    const MethodInfo* remove          = nullptr;
+    const MethodInfo* clear           = nullptr;
+    const MethodInfo* copyTo1         = nullptr;
+    const MethodInfo* getEnumerator   = nullptr;
+    const MethodInfo* ctorCap         = nullptr;
+    const MethodInfo* ctorDefault     = nullptr;
+    size_t            countOffset     = RuntimeLayout::kInvalidOffset;
+    size_t            freeCountOffset = RuntimeLayout::kInvalidOffset;
+
+    void StoreRelaxed(std::array<std::atomic<const MethodInfo*>, kMethodSlotCount>& mDst,
+                      std::array<std::atomic<size_t>, kOffsetSlotCount>& oDst) const noexcept {
+        mDst[0].store(getCount, std::memory_order_relaxed);
+        mDst[1].store(contains, std::memory_order_relaxed);
+        mDst[2].store(add, std::memory_order_relaxed);
+        mDst[3].store(remove, std::memory_order_relaxed);
+        mDst[4].store(clear, std::memory_order_relaxed);
+        mDst[5].store(copyTo1, std::memory_order_relaxed);
+        mDst[6].store(getEnumerator, std::memory_order_relaxed);
+        mDst[7].store(ctorCap, std::memory_order_relaxed);
+        mDst[8].store(ctorDefault, std::memory_order_relaxed);
+        oDst[0].store(countOffset, std::memory_order_relaxed);
+        oDst[1].store(freeCountOffset, std::memory_order_relaxed);
+    }
+
+    static CachedHashSetMethods LoadRelaxed(
+        const std::array<std::atomic<const MethodInfo*>, kMethodSlotCount>& mSrc,
+        const std::array<std::atomic<size_t>, kOffsetSlotCount>& oSrc) noexcept {
+        CachedHashSetMethods m{};
+        m.getCount        = mSrc[0].load(std::memory_order_relaxed);
+        m.contains        = mSrc[1].load(std::memory_order_relaxed);
+        m.add             = mSrc[2].load(std::memory_order_relaxed);
+        m.remove          = mSrc[3].load(std::memory_order_relaxed);
+        m.clear           = mSrc[4].load(std::memory_order_relaxed);
+        m.copyTo1         = mSrc[5].load(std::memory_order_relaxed);
+        m.getEnumerator   = mSrc[6].load(std::memory_order_relaxed);
+        m.ctorCap         = mSrc[7].load(std::memory_order_relaxed);
+        m.ctorDefault     = mSrc[8].load(std::memory_order_relaxed);
+        m.countOffset     = oSrc[0].load(std::memory_order_relaxed);
+        m.freeCountOffset = oSrc[1].load(std::memory_order_relaxed);
+        return m;
+    }
 };
 
 struct HashSetMethodResolver {
     static CachedHashSetMethods Resolve(Sx::Class cls) {
         CachedHashSetMethods m{};
-        m.getCount      = cls.Method("get_Count", 0).Raw();
-        m.contains      = cls.Method("Contains", 1).Raw();
-        m.add           = cls.Method("Add", 1).Raw();
-        m.remove        = cls.Method("Remove", 1).Raw();
-        m.clear         = cls.Method("Clear", 0).Raw();
-        m.getEnumerator = cls.Method("GetEnumerator", 0).Raw();
-        m.ctorDefault   = cls.Method(".ctor", 0).Raw();
-        m.ctorCap       = FindCapacityCtor(cls);
-        m.countOffset   = FindInt32FieldOffset(cls, "_count", "m_count");
+        m.getCount        = cls.Method("get_Count", 0).Raw();
+        m.contains        = cls.Method("Contains", 1).Raw();
+        m.add             = cls.Method("Add", 1).Raw();
+        m.remove          = cls.Method("Remove", 1).Raw();
+        m.clear           = cls.Method("Clear", 0).Raw();
+        m.getEnumerator   = cls.Method("GetEnumerator", 0).Raw();
+        m.ctorDefault     = cls.Method(".ctor", 0).Raw();
+        m.ctorCap         = FindCapacityCtor(cls);
+        m.countOffset     = FindInt32FieldOffset(cls, "_count", "m_count");
+        m.freeCountOffset = FindInt32FieldOffset(cls, "_freeCount", "m_freeCount");
 
         for (const MethodInfo* rawMethod : cls.MethodsSpan()) {
             const Sx::Method method(rawMethod);
@@ -370,6 +429,9 @@ struct HashSetMethodResolver {
 using HashSetMethodCache = PerClassMethodCache<CachedHashSetMethods, HashSetMethodResolver>;
 
 struct CachedQueueMethods {
+    static constexpr size_t kMethodSlotCount = 10u;
+    static constexpr size_t kOffsetSlotCount = 1u;
+
     const MethodInfo* getCount    = nullptr;
     const MethodInfo* enqueue     = nullptr;
     const MethodInfo* dequeue     = nullptr;
@@ -381,6 +443,39 @@ struct CachedQueueMethods {
     const MethodInfo* ctorCap     = nullptr;
     const MethodInfo* ctorDefault = nullptr;
     size_t            sizeOffset  = RuntimeLayout::kInvalidOffset;
+
+    void StoreRelaxed(std::array<std::atomic<const MethodInfo*>, kMethodSlotCount>& mDst,
+                      std::array<std::atomic<size_t>, kOffsetSlotCount>& oDst) const noexcept {
+        mDst[0].store(getCount, std::memory_order_relaxed);
+        mDst[1].store(enqueue, std::memory_order_relaxed);
+        mDst[2].store(dequeue, std::memory_order_relaxed);
+        mDst[3].store(tryDequeue, std::memory_order_relaxed);
+        mDst[4].store(peek, std::memory_order_relaxed);
+        mDst[5].store(tryPeek, std::memory_order_relaxed);
+        mDst[6].store(contains, std::memory_order_relaxed);
+        mDst[7].store(clear, std::memory_order_relaxed);
+        mDst[8].store(ctorCap, std::memory_order_relaxed);
+        mDst[9].store(ctorDefault, std::memory_order_relaxed);
+        oDst[0].store(sizeOffset, std::memory_order_relaxed);
+    }
+
+    static CachedQueueMethods LoadRelaxed(
+        const std::array<std::atomic<const MethodInfo*>, kMethodSlotCount>& mSrc,
+        const std::array<std::atomic<size_t>, kOffsetSlotCount>& oSrc) noexcept {
+        CachedQueueMethods m{};
+        m.getCount    = mSrc[0].load(std::memory_order_relaxed);
+        m.enqueue     = mSrc[1].load(std::memory_order_relaxed);
+        m.dequeue     = mSrc[2].load(std::memory_order_relaxed);
+        m.tryDequeue  = mSrc[3].load(std::memory_order_relaxed);
+        m.peek        = mSrc[4].load(std::memory_order_relaxed);
+        m.tryPeek     = mSrc[5].load(std::memory_order_relaxed);
+        m.contains    = mSrc[6].load(std::memory_order_relaxed);
+        m.clear       = mSrc[7].load(std::memory_order_relaxed);
+        m.ctorCap     = mSrc[8].load(std::memory_order_relaxed);
+        m.ctorDefault = mSrc[9].load(std::memory_order_relaxed);
+        m.sizeOffset  = oSrc[0].load(std::memory_order_relaxed);
+        return m;
+    }
 };
 
 struct QueueMethodResolver {
@@ -404,6 +499,9 @@ struct QueueMethodResolver {
 using QueueMethodCache = PerClassMethodCache<CachedQueueMethods, QueueMethodResolver>;
 
 struct CachedStackMethods {
+    static constexpr size_t kMethodSlotCount = 10u;
+    static constexpr size_t kOffsetSlotCount = 1u;
+
     const MethodInfo* getCount    = nullptr;
     const MethodInfo* push        = nullptr;
     const MethodInfo* pop         = nullptr;
@@ -415,6 +513,39 @@ struct CachedStackMethods {
     const MethodInfo* ctorCap     = nullptr;
     const MethodInfo* ctorDefault = nullptr;
     size_t            sizeOffset  = RuntimeLayout::kInvalidOffset;
+
+    void StoreRelaxed(std::array<std::atomic<const MethodInfo*>, kMethodSlotCount>& mDst,
+                      std::array<std::atomic<size_t>, kOffsetSlotCount>& oDst) const noexcept {
+        mDst[0].store(getCount, std::memory_order_relaxed);
+        mDst[1].store(push, std::memory_order_relaxed);
+        mDst[2].store(pop, std::memory_order_relaxed);
+        mDst[3].store(tryPop, std::memory_order_relaxed);
+        mDst[4].store(peek, std::memory_order_relaxed);
+        mDst[5].store(tryPeek, std::memory_order_relaxed);
+        mDst[6].store(contains, std::memory_order_relaxed);
+        mDst[7].store(clear, std::memory_order_relaxed);
+        mDst[8].store(ctorCap, std::memory_order_relaxed);
+        mDst[9].store(ctorDefault, std::memory_order_relaxed);
+        oDst[0].store(sizeOffset, std::memory_order_relaxed);
+    }
+
+    static CachedStackMethods LoadRelaxed(
+        const std::array<std::atomic<const MethodInfo*>, kMethodSlotCount>& mSrc,
+        const std::array<std::atomic<size_t>, kOffsetSlotCount>& oSrc) noexcept {
+        CachedStackMethods m{};
+        m.getCount    = mSrc[0].load(std::memory_order_relaxed);
+        m.push        = mSrc[1].load(std::memory_order_relaxed);
+        m.pop         = mSrc[2].load(std::memory_order_relaxed);
+        m.tryPop      = mSrc[3].load(std::memory_order_relaxed);
+        m.peek        = mSrc[4].load(std::memory_order_relaxed);
+        m.tryPeek     = mSrc[5].load(std::memory_order_relaxed);
+        m.contains    = mSrc[6].load(std::memory_order_relaxed);
+        m.clear       = mSrc[7].load(std::memory_order_relaxed);
+        m.ctorCap     = mSrc[8].load(std::memory_order_relaxed);
+        m.ctorDefault = mSrc[9].load(std::memory_order_relaxed);
+        m.sizeOffset  = oSrc[0].load(std::memory_order_relaxed);
+        return m;
+    }
 };
 
 struct StackMethodResolver {
@@ -457,12 +588,25 @@ public:
     HashSet(std::initializer_list<ManagedArg<T>> values) {
         int32_t cap = 0;
         if (!Detail::CheckedManagedCapacity(values.size(), cap)) return;
+        std::vector<Sx::GcRoot<Il2CppObject>> itemRoots;
+        if constexpr (Detail::IsManagedRefSlotV<T>) {
+            if (values.size() > 1u) {
+                itemRoots.reserve(values.size());
+                for (const auto& item : values) {
+                    if (void* p = Detail::ToRawManagedPtr(item.Get())) {
+                        itemRoots.emplace_back(static_cast<Il2CppObject*>(p));
+                    }
+                }
+            }
+        }
         HashSet<T> created = HashSet<T>::New(cap);
         if (!created.Valid()) return;
+        const Sx::GcRoot<Il2CppObject> createdRoot(created.Raw());
+        const HashSet<T> liveSet(createdRoot.Valid() ? createdRoot.Get() : created.Raw());
         for (const auto& item : values) {
-            (void)created.Add(item.Get());
+            (void)liveSet.Add(item.Get());
         }
-        raw_ = created.Raw();
+        raw_ = createdRoot.Valid() ? createdRoot.Get() : liveSet.Raw();
     }
 
     [[nodiscard]] constexpr Il2CppObject* Raw() const noexcept { return raw_; }
@@ -484,6 +628,14 @@ public:
         if (cached.countOffset != RuntimeLayout::kInvalidOffset) {
             int32_t c = 0;
             std::memcpy(&c, reinterpret_cast<const uint8_t*>(raw_) + cached.countOffset, sizeof(int32_t));
+            if (c <= 0) return 0;
+            if (cached.freeCountOffset != RuntimeLayout::kInvalidOffset) {
+                int32_t fc = 0;
+                std::memcpy(&fc, reinterpret_cast<const uint8_t*>(raw_) + cached.freeCountOffset, sizeof(int32_t));
+                if (fc > 0) {
+                    c = c > fc ? (c - fc) : 0;
+                }
+            }
             return c > 0 ? c : 0;
         }
         return 0;
@@ -503,9 +655,9 @@ public:
     template <typename U>
         requires std::is_same_v<T, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<T>(std::forward<U>(u)); }
     [[nodiscard]] bool Contains(U&& value) const {
-        return Contains(ManagedArg<Sx::Object>(std::forward<U>(value)).Get());
+        return Contains(ManagedArg<T>(std::forward<U>(value)).Get());
     }
 
     bool Add(const T& value) const {
@@ -520,9 +672,9 @@ public:
     template <typename U>
         requires std::is_same_v<T, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<T>(std::forward<U>(u)); }
     bool Add(U&& value) const {
-        return Add(ManagedArg<Sx::Object>(std::forward<U>(value)).Get());
+        return Add(ManagedArg<T>(std::forward<U>(value)).Get());
     }
 
     bool Remove(const T& value) const {
@@ -537,9 +689,9 @@ public:
     template <typename U>
         requires std::is_same_v<T, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<T>(std::forward<U>(u)); }
     bool Remove(U&& value) const {
-        return Remove(ManagedArg<Sx::Object>(std::forward<U>(value)).Get());
+        return Remove(ManagedArg<T>(std::forward<U>(value)).Get());
     }
 
     void Clear() const {
@@ -567,11 +719,16 @@ public:
         if (cached.copyTo1) {
             Array<T> buf = Array<T>::New(static_cast<size_t>(count));
             if (buf.Valid()) {
-                const auto copyRes = Sx::Method(cached.copyTo1).TryRuntimeInvoke<void>(raw_, buf.Raw());
+                const Sx::GcRoot<Il2CppArray> bufRoot(buf.Raw());
+                const Array<T> liveBuf(bufRoot.Valid() ? bufRoot.Get() : buf.Raw());
+                const auto copyRes = Sx::Method(cached.copyTo1).TryRuntimeInvoke<void>(raw_, liveBuf.Raw());
                 if (copyRes.Ok()) {
-                    const size_t limit = buf.Length();
+                    const int32_t postCount = Count();
+                    const size_t limit = (std::min)(
+                        liveBuf.Length(),
+                        static_cast<size_t>(postCount > 0 ? postCount : 0));
                     for (size_t i = 0u; i < limit; ++i) {
-                        T elem = buf.At(i);
+                        T elem = liveBuf.At(i);
                         if constexpr (std::is_convertible_v<decltype(callback(elem)), bool>) {
                             if (!callback(elem)) {
                                 break;
@@ -599,20 +756,15 @@ public:
         const Sx::Class enumCls = Sx::Object(liveBox).GetClass();
         if (!enumCls.Valid()) return;
 
-        void* enumInst = liveBox;
-        if (enumCls.IsValueType()) {
-            if (!ex.il2cpp_object_unbox) return;
-            enumInst = ex.il2cpp_object_unbox(liveBox);
-            if (!enumInst) return;
-        }
-
+        // il2cpp_runtime_invoke ALWAYS expects the boxed Il2CppObject* for value-type
+        // instance methods (its invoker unboxes liveBox + kObjectHeaderSize in place).
         const Sx::Method moveNext   = enumCls.Method("MoveNext", 0);
         const Sx::Method getCurrent = enumCls.Method("get_Current", 0);
         const Sx::Method dispose    = enumCls.Method("Dispose", 0);
         if (!moveNext.Valid() || !getCurrent.Valid()) return;
 
-        while (moveNext.RuntimeInvoke<bool>(enumInst)) {
-            T elem = getCurrent.RuntimeInvoke<T>(enumInst);
+        while (moveNext.RuntimeInvoke<bool>(liveBox)) {
+            T elem = getCurrent.RuntimeInvoke<T>(liveBox);
             if constexpr (std::is_convertible_v<decltype(callback(elem)), bool>) {
                 if (!callback(elem)) {
                     break;
@@ -623,7 +775,7 @@ public:
         }
 
         if (dispose.Valid()) {
-            dispose.RuntimeInvoke<void>(enumInst);
+            dispose.RuntimeInvoke<void>(liveBox);
         }
     }
 
@@ -635,22 +787,25 @@ public:
         const Sx::Class setCls = ToIl2CppClass<HashSet<T>>();
         if (!setCls.Valid()) return {};
 
+        const auto cached = Detail::HashSetMethodCache::Instance().Get(setCls);
+
         Il2CppObject* obj = ex.il2cpp_object_new(setCls.Raw());
         if (!obj) return {};
 
-        const auto cached = Detail::HashSetMethodCache::Instance().Get(setCls);
+        const Sx::GcRoot<Il2CppObject> objRoot(obj);
+        Il2CppObject* liveObj = objRoot.Valid() ? objRoot.Get() : obj;
 
         if (capacity > 0 && cached.ctorCap) {
-            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(obj, capacity);
-            return HashSet<T>(obj);
+            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(liveObj, capacity);
+            return HashSet<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
         }
 
         if (cached.ctorDefault) {
-            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(obj);
+            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(liveObj);
         } else if (ex.il2cpp_runtime_object_init) {
-            ex.il2cpp_runtime_object_init(obj);
+            ex.il2cpp_runtime_object_init(liveObj);
         }
-        return HashSet<T>(obj);
+        return HashSet<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
     }
 
 private:
@@ -675,12 +830,25 @@ public:
     Queue(std::initializer_list<ManagedArg<T>> values) {
         int32_t cap = 0;
         if (!Detail::CheckedManagedCapacity(values.size(), cap)) return;
+        std::vector<Sx::GcRoot<Il2CppObject>> itemRoots;
+        if constexpr (Detail::IsManagedRefSlotV<T>) {
+            if (values.size() > 1u) {
+                itemRoots.reserve(values.size());
+                for (const auto& item : values) {
+                    if (void* p = Detail::ToRawManagedPtr(item.Get())) {
+                        itemRoots.emplace_back(static_cast<Il2CppObject*>(p));
+                    }
+                }
+            }
+        }
         Queue<T> created = Queue<T>::New(cap);
         if (!created.Valid()) return;
+        const Sx::GcRoot<Il2CppObject> createdRoot(created.Raw());
+        const Queue<T> liveQueue(createdRoot.Valid() ? createdRoot.Get() : created.Raw());
         for (const auto& item : values) {
-            created.Enqueue(item.Get());
+            liveQueue.Enqueue(item.Get());
         }
-        raw_ = created.Raw();
+        raw_ = createdRoot.Valid() ? createdRoot.Get() : liveQueue.Raw();
     }
 
     [[nodiscard]] constexpr Il2CppObject* Raw() const noexcept { return raw_; }
@@ -695,13 +863,13 @@ public:
         const Sx::Class cls = AsObject().GetClass();
         if (!cls.Valid()) return 0;
         const auto cached = Detail::QueueMethodCache::Instance().Get(cls);
-        if (cached.getCount) {
-            const int32_t c = Sx::Method(cached.getCount).RuntimeInvoke<int32_t>(raw_);
-            return c > 0 ? c : 0;
-        }
         if (cached.sizeOffset != RuntimeLayout::kInvalidOffset) {
             int32_t c = 0;
             std::memcpy(&c, reinterpret_cast<const uint8_t*>(raw_) + cached.sizeOffset, sizeof(int32_t));
+            return c > 0 ? c : 0;
+        }
+        if (cached.getCount) {
+            const int32_t c = Sx::Method(cached.getCount).RuntimeInvoke<int32_t>(raw_);
             return c > 0 ? c : 0;
         }
         return 0;
@@ -721,9 +889,9 @@ public:
     template <typename U>
         requires std::is_same_v<T, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<T>(std::forward<U>(u)); }
     void Enqueue(U&& value) const {
-        Enqueue(ManagedArg<Sx::Object>(std::forward<U>(value)).Get());
+        Enqueue(ManagedArg<T>(std::forward<U>(value)).Get());
     }
 
     [[nodiscard]] T Dequeue() const {
@@ -799,22 +967,25 @@ public:
         const Sx::Class queueCls = ToIl2CppClass<Queue<T>>();
         if (!queueCls.Valid()) return {};
 
+        const auto cached = Detail::QueueMethodCache::Instance().Get(queueCls);
+
         Il2CppObject* obj = ex.il2cpp_object_new(queueCls.Raw());
         if (!obj) return {};
 
-        const auto cached = Detail::QueueMethodCache::Instance().Get(queueCls);
+        const Sx::GcRoot<Il2CppObject> objRoot(obj);
+        Il2CppObject* liveObj = objRoot.Valid() ? objRoot.Get() : obj;
 
         if (capacity > 0 && cached.ctorCap) {
-            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(obj, capacity);
-            return Queue<T>(obj);
+            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(liveObj, capacity);
+            return Queue<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
         }
 
         if (cached.ctorDefault) {
-            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(obj);
+            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(liveObj);
         } else if (ex.il2cpp_runtime_object_init) {
-            ex.il2cpp_runtime_object_init(obj);
+            ex.il2cpp_runtime_object_init(liveObj);
         }
-        return Queue<T>(obj);
+        return Queue<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
     }
 
 private:
@@ -839,12 +1010,25 @@ public:
     Stack(std::initializer_list<ManagedArg<T>> values) {
         int32_t cap = 0;
         if (!Detail::CheckedManagedCapacity(values.size(), cap)) return;
+        std::vector<Sx::GcRoot<Il2CppObject>> itemRoots;
+        if constexpr (Detail::IsManagedRefSlotV<T>) {
+            if (values.size() > 1u) {
+                itemRoots.reserve(values.size());
+                for (const auto& item : values) {
+                    if (void* p = Detail::ToRawManagedPtr(item.Get())) {
+                        itemRoots.emplace_back(static_cast<Il2CppObject*>(p));
+                    }
+                }
+            }
+        }
         Stack<T> created = Stack<T>::New(cap);
         if (!created.Valid()) return;
+        const Sx::GcRoot<Il2CppObject> createdRoot(created.Raw());
+        const Stack<T> liveStack(createdRoot.Valid() ? createdRoot.Get() : created.Raw());
         for (const auto& item : values) {
-            created.Push(item.Get());
+            liveStack.Push(item.Get());
         }
-        raw_ = created.Raw();
+        raw_ = createdRoot.Valid() ? createdRoot.Get() : liveStack.Raw();
     }
 
     [[nodiscard]] constexpr Il2CppObject* Raw() const noexcept { return raw_; }
@@ -859,13 +1043,13 @@ public:
         const Sx::Class cls = AsObject().GetClass();
         if (!cls.Valid()) return 0;
         const auto cached = Detail::StackMethodCache::Instance().Get(cls);
-        if (cached.getCount) {
-            const int32_t c = Sx::Method(cached.getCount).RuntimeInvoke<int32_t>(raw_);
-            return c > 0 ? c : 0;
-        }
         if (cached.sizeOffset != RuntimeLayout::kInvalidOffset) {
             int32_t c = 0;
             std::memcpy(&c, reinterpret_cast<const uint8_t*>(raw_) + cached.sizeOffset, sizeof(int32_t));
+            return c > 0 ? c : 0;
+        }
+        if (cached.getCount) {
+            const int32_t c = Sx::Method(cached.getCount).RuntimeInvoke<int32_t>(raw_);
             return c > 0 ? c : 0;
         }
         return 0;
@@ -885,9 +1069,9 @@ public:
     template <typename U>
         requires std::is_same_v<T, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<T>(std::forward<U>(u)); }
     void Push(U&& value) const {
-        Push(ManagedArg<Sx::Object>(std::forward<U>(value)).Get());
+        Push(ManagedArg<T>(std::forward<U>(value)).Get());
     }
 
     [[nodiscard]] T Pop() const {
@@ -963,22 +1147,25 @@ public:
         const Sx::Class stackCls = ToIl2CppClass<Stack<T>>();
         if (!stackCls.Valid()) return {};
 
+        const auto cached = Detail::StackMethodCache::Instance().Get(stackCls);
+
         Il2CppObject* obj = ex.il2cpp_object_new(stackCls.Raw());
         if (!obj) return {};
 
-        const auto cached = Detail::StackMethodCache::Instance().Get(stackCls);
+        const Sx::GcRoot<Il2CppObject> objRoot(obj);
+        Il2CppObject* liveObj = objRoot.Valid() ? objRoot.Get() : obj;
 
         if (capacity > 0 && cached.ctorCap) {
-            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(obj, capacity);
-            return Stack<T>(obj);
+            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(liveObj, capacity);
+            return Stack<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
         }
 
         if (cached.ctorDefault) {
-            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(obj);
+            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(liveObj);
         } else if (ex.il2cpp_runtime_object_init) {
-            ex.il2cpp_runtime_object_init(obj);
+            ex.il2cpp_runtime_object_init(liveObj);
         }
-        return Stack<T>(obj);
+        return Stack<T>(objRoot.Valid() ? objRoot.Get() : liveObj);
     }
 
 private:

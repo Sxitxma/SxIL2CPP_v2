@@ -7,6 +7,13 @@
 #include <limits>
 
 #if SX_PLATFORM_WINDOWS
+    #if !defined(_MSC_VER)
+        #ifndef __USE_MINGW_SETJMP_NON_SEH
+            #define __USE_MINGW_SETJMP_NON_SEH 1
+        #endif
+        #include <mutex>
+        #include <setjmp.h>
+    #endif
     #ifndef WIN32_LEAN_AND_MEAN
         #define WIN32_LEAN_AND_MEAN
     #endif
@@ -16,22 +23,15 @@
     #include <Windows.h>
 #elif SX_PLATFORM_IOS
     #include <mach/mach.h>
-    #if defined(__has_include)
-        #if __has_include(<mach/mach_vm.h>)
-            #include <mach/mach_vm.h>
-            #define SX_HAS_MACH_VM_H 1
-        #else
-            #define SX_HAS_MACH_VM_H 0
-        #endif
-    #else
-        #define SX_HAS_MACH_VM_H 0
-    #endif
     #include <mutex>
     #include <setjmp.h>
     #include <signal.h>
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
     #include <cerrno>
+    #include <cstdlib>
+    #include <fcntl.h>
     #include <mutex>
+    #include <pthread.h>
     #include <setjmp.h>
     #include <signal.h>
     #include <sys/syscall.h>
@@ -73,6 +73,16 @@ bool ValidateRange(const void* addr, size_t size) noexcept {
     return true;
 }
 
+#if (SX_PLATFORM_WINDOWS && !defined(_MSC_VER)) || SX_PLATFORM_POSIX
+SX_NOINLINE void CopyBytesVolatile(const void* src, void* dst, size_t size) noexcept {
+    const volatile uint8_t* s = static_cast<const volatile uint8_t*>(src);
+    auto*                   d = static_cast<uint8_t*>(dst);
+    for (size_t i = 0u; i < size; ++i) {
+        d[i] = s[i];
+    }
+}
+#endif
+
 #if SX_PLATFORM_WINDOWS
 
 DWORD FilterReadException(DWORD code) noexcept {
@@ -96,23 +106,155 @@ DWORD FilterCallException(DWORD code) noexcept {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+#if defined(_MSC_VER)
+
+__declspec(thread) int g_sehGuardDepth = 0;
+
 SX_NOINLINE bool SehTryReadBytes(const void* addr, void* out, size_t size) noexcept {
+    ++g_sehGuardDepth;
     __try {
         std::memcpy(out, addr, size);
+        --g_sehGuardDepth;
         return true;
     } __except (FilterReadException(GetExceptionCode())) {
+        --g_sehGuardDepth;
         return false;
     }
 }
 
 SX_NOINLINE bool SehSafeCall(void (*fn)(void*), void* ctx) noexcept {
+    ++g_sehGuardDepth;
     __try {
         fn(ctx);
+        --g_sehGuardDepth;
         return true;
     } __except (FilterCallException(GetExceptionCode())) {
+        --g_sehGuardDepth;
         return false;
     }
 }
+
+#else // MinGW-w64 GCC / non-MSVC Windows: VEH + non-SEH setjmp/longjmp TLS fault guard
+
+constexpr int kMaxVehGuardDepth = 8;
+
+enum class VehGuardMode : uint8_t {
+    Read = 0,
+    Call = 1,
+};
+
+struct VehGuardFrame {
+    jmp_buf      jmpBuf;
+    volatile int active;
+    VehGuardMode mode;
+};
+
+struct VehThreadState {
+    VehGuardFrame frames[kMaxVehGuardDepth];
+    volatile int  depth;
+};
+
+__thread VehThreadState g_vehTls{};
+std::mutex              g_vehMutex;
+std::atomic<bool>       g_vehInstalled{false};
+PVOID                   g_vehHandle = nullptr;
+
+LONG CALLBACK MinGwVehHandler(PEXCEPTION_POINTERS ep) noexcept {
+    if (!ep || !ep->ExceptionRecord) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const int depth = g_vehTls.depth;
+    if (depth <= 0 || depth > kMaxVehGuardDepth) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    VehGuardFrame& frame = g_vehTls.frames[depth - 1];
+    if (frame.active == 0) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const DWORD code   = ep->ExceptionRecord->ExceptionCode;
+    const DWORD action = (frame.mode == VehGuardMode::Call)
+                             ? FilterCallException(code)
+                             : FilterReadException(code);
+    if (action != EXCEPTION_EXECUTE_HANDLER) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    frame.active = 0;
+    longjmp(frame.jmpBuf, 1);
+}
+
+void EnsureVehInstalled() noexcept {
+    if (g_vehInstalled.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::lock_guard lock(g_vehMutex);
+    if (g_vehInstalled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    g_vehHandle = ::AddVectoredExceptionHandler(1u, &MinGwVehHandler);
+    if (g_vehHandle != nullptr) {
+        g_vehInstalled.store(true, std::memory_order_release);
+    }
+}
+
+SX_NOINLINE bool SehTryReadBytes(const void* addr, void* out, size_t size) noexcept {
+    EnsureVehInstalled();
+    if (!g_vehInstalled.load(std::memory_order_relaxed)) {
+        return ReadNoFault(addr, out, size);
+    }
+    if (g_vehTls.depth < 0 || g_vehTls.depth >= kMaxVehGuardDepth) {
+        return false;
+    }
+
+    const int idx               = g_vehTls.depth;
+    g_vehTls.frames[idx].mode   = VehGuardMode::Read;
+    g_vehTls.frames[idx].active = 0;
+    g_vehTls.depth              = idx + 1;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+
+    if (setjmp(g_vehTls.frames[idx].jmpBuf) == 0) {
+        g_vehTls.frames[g_vehTls.depth - 1].active = 1;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        CopyBytesVolatile(addr, out, size);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        g_vehTls.frames[g_vehTls.depth - 1].active = 0;
+        g_vehTls.depth                             = g_vehTls.depth - 1;
+        return true;
+    }
+
+    g_vehTls.frames[g_vehTls.depth - 1].active = 0;
+    g_vehTls.depth                             = g_vehTls.depth - 1;
+    return false;
+}
+
+SX_NOINLINE bool SehSafeCall(void (*fn)(void*), void* ctx) noexcept {
+    EnsureVehInstalled();
+    if (!g_vehInstalled.load(std::memory_order_relaxed) ||
+        g_vehTls.depth < 0 || g_vehTls.depth >= kMaxVehGuardDepth) {
+        return false;
+    }
+
+    const int idx               = g_vehTls.depth;
+    g_vehTls.frames[idx].mode   = VehGuardMode::Call;
+    g_vehTls.frames[idx].active = 0;
+    g_vehTls.depth              = idx + 1;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+
+    if (setjmp(g_vehTls.frames[idx].jmpBuf) == 0) {
+        g_vehTls.frames[g_vehTls.depth - 1].active = 1;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        fn(ctx);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        g_vehTls.frames[g_vehTls.depth - 1].active = 0;
+        g_vehTls.depth                             = g_vehTls.depth - 1;
+        return true;
+    }
+
+    g_vehTls.frames[g_vehTls.depth - 1].active = 0;
+    g_vehTls.depth                             = g_vehTls.depth - 1;
+    return false;
+}
+
+#endif // defined(_MSC_VER)
 
 #elif SX_PLATFORM_POSIX
 
@@ -129,31 +271,37 @@ struct ThreadGuardState {
 };
 
 // Static zero-initialized TLS: async-signal-safe without dynamic initialization.
-__thread ThreadGuardState g_tls{};
+__thread ThreadGuardState      g_tls{};
+__thread volatile sig_atomic_t g_inFaultChain = 0;
 
-struct sigaction g_prevSigsegv{};
-struct sigaction g_prevSigbus{};
-std::once_flag   g_handlerOnce;
+struct sigaction  g_prevSigsegv{};
+struct sigaction  g_prevSigbus{};
+std::mutex        g_handlerMutex;
+std::atomic<bool> g_handlersInstalled{false};
 
-void ChainToPreviousHandler(int sig, siginfo_t* info, void* uctx, const struct sigaction& prev) noexcept {
-    if ((prev.sa_flags & SA_SIGINFO) != 0 && prev.sa_sigaction != nullptr) {
-        prev.sa_sigaction(sig, info, uctx);
-        return;
-    }
-    if (prev.sa_handler == SIG_IGN) {
-        return;
-    }
-    if (prev.sa_handler != SIG_DFL && prev.sa_handler != nullptr) {
-        prev.sa_handler(sig);
-        return;
-    }
-
-    // Restore default disposition and re-raise so the OS terminates with the original signal.
+void RestoreDefaultAndRaise(int sig) noexcept {
     struct sigaction dfl{};
     dfl.sa_handler = SIG_DFL;
     sigemptyset(&dfl.sa_mask);
     sigaction(sig, &dfl, nullptr);
     raise(sig);
+}
+
+void ChainToPreviousHandler(int sig, siginfo_t* info, void* uctx, const struct sigaction& prev) noexcept {
+    if (prev.sa_handler == SIG_IGN) {
+        return;
+    }
+    if ((prev.sa_flags & SA_SIGINFO) != 0) {
+        if (prev.sa_sigaction != nullptr && prev.sa_handler != SIG_DFL) {
+            prev.sa_sigaction(sig, info, uctx);
+            return;
+        }
+    } else if (prev.sa_handler != SIG_DFL && prev.sa_handler != nullptr) {
+        prev.sa_handler(sig);
+        return;
+    }
+
+    RestoreDefaultAndRaise(sig);
 }
 
 void FaultSignalHandler(int sig, siginfo_t* info, void* uctx) {
@@ -166,49 +314,54 @@ void FaultSignalHandler(int sig, siginfo_t* info, void* uctx) {
         }
     }
 
+    // Cycle / re-entrancy guard: if chaining loops back into FaultSignalHandler,
+    // break the cycle immediately instead of overflowing the signal stack.
+    if (g_inFaultChain != 0) {
+        RestoreDefaultAndRaise(sig);
+        return;
+    }
+
+    g_inFaultChain = 1;
     if (sig == SIGSEGV) {
         ChainToPreviousHandler(sig, info, uctx, g_prevSigsegv);
     } else if (sig == SIGBUS) {
         ChainToPreviousHandler(sig, info, uctx, g_prevSigbus);
     } else {
-        struct sigaction dfl{};
-        dfl.sa_handler = SIG_DFL;
-        sigemptyset(&dfl.sa_mask);
-        sigaction(sig, &dfl, nullptr);
-        raise(sig);
+        RestoreDefaultAndRaise(sig);
     }
+    g_inFaultChain = 0;
 }
 
 void EnsureSignalHandlersInstalled() noexcept {
-    std::call_once(g_handlerOnce, []() {
-        // Snapshot existing handlers before installing ours so concurrent faults
-        // can always chain safely (IL2CPP NullReferenceException, libsigchain, Titanox).
-        sigaction(SIGSEGV, nullptr, &g_prevSigsegv);
-        sigaction(SIGBUS, nullptr, &g_prevSigbus);
-        std::atomic_thread_fence(std::memory_order_release);
+    if (g_handlersInstalled.load(std::memory_order_acquire)) {
+        return;
+    }
 
-        struct sigaction sa{};
-        sa.sa_sigaction = &FaultSignalHandler;
-        sa.sa_flags     = SA_SIGINFO | SA_ONSTACK;
-        sigemptyset(&sa.sa_mask);
+    std::lock_guard lock(g_handlerMutex);
+    if (g_handlersInstalled.load(std::memory_order_relaxed)) {
+        return;
+    }
 
+    struct sigaction sa{};
+    sa.sa_sigaction = &FaultSignalHandler;
+    sa.sa_flags     = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+
+    struct sigaction curSegv{};
+    if (sigaction(SIGSEGV, nullptr, &curSegv) == 0 && curSegv.sa_sigaction != &FaultSignalHandler) {
         struct sigaction oldSegv{};
         if (sigaction(SIGSEGV, &sa, &oldSegv) == 0 && oldSegv.sa_sigaction != &FaultSignalHandler) {
             g_prevSigsegv = oldSegv;
         }
+    }
+    struct sigaction curBus{};
+    if (sigaction(SIGBUS, nullptr, &curBus) == 0 && curBus.sa_sigaction != &FaultSignalHandler) {
         struct sigaction oldBus{};
         if (sigaction(SIGBUS, &sa, &oldBus) == 0 && oldBus.sa_sigaction != &FaultSignalHandler) {
             g_prevSigbus = oldBus;
         }
-    });
-}
-
-SX_NOINLINE void CopyBytesVolatile(const void* src, void* dst, size_t size) noexcept {
-    const volatile uint8_t* s = static_cast<const volatile uint8_t*>(src);
-    auto*                   d = static_cast<uint8_t*>(dst);
-    for (size_t i = 0u; i < size; ++i) {
-        d[i] = s[i];
     }
+    g_handlersInstalled.store(true, std::memory_order_release);
 }
 
 SX_NOINLINE bool PosixTryReadBytes(const void* addr, void* out, size_t size) noexcept {
@@ -262,20 +415,103 @@ SX_NOINLINE bool PosixSafeCall(void (*fn)(void*), void* ctx) noexcept {
 }
 
 #if SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
-// Non-signaling fallback when seccomp blocks process_vm_readv (EPERM/ENOSYS):
-// write() to a local pipe invokes kernel copy_from_user and returns -1/EFAULT on bad memory.
-bool PipeReadNoFault(const void* addr, void* out, size_t size) noexcept {
+std::atomic<bool> g_pvmUnsupported{false};
+pthread_key_t     g_pipeTlsKey{};
+pthread_once_t    g_pipeKeyOnce = PTHREAD_ONCE_INIT;
+bool              g_pipeKeyValid = false;
+
+struct ThreadPipe {
     int fds[2]{-1, -1};
+};
+
+bool OpenCloexecPipe(int (&fds)[2]) noexcept {
+    fds[0] = -1;
+    fds[1] = -1;
+    if (::pipe2(fds, O_CLOEXEC) == 0) {
+        return true;
+    }
     if (::pipe(fds) != 0) {
         return false;
     }
+    (void)::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return true;
+}
+
+void ClosePipePair(int (&fds)[2]) noexcept {
+    if (fds[0] >= 0) {
+        ::close(fds[0]);
+        fds[0] = -1;
+    }
+    if (fds[1] >= 0) {
+        ::close(fds[1]);
+        fds[1] = -1;
+    }
+}
+
+void DestroyThreadPipe(void* ptr) noexcept {
+    if (!ptr) return;
+    auto* tp = static_cast<ThreadPipe*>(ptr);
+    ClosePipePair(tp->fds);
+    std::free(tp);
+}
+
+void InitPipeTlsKey() noexcept {
+    if (::pthread_key_create(&g_pipeTlsKey, &DestroyThreadPipe) == 0) {
+        g_pipeKeyValid = true;
+    }
+}
+
+ThreadPipe* AcquireThreadPipe() noexcept {
+    ::pthread_once(&g_pipeKeyOnce, &InitPipeTlsKey);
+    if (!g_pipeKeyValid) {
+        return nullptr;
+    }
+    auto* tp = static_cast<ThreadPipe*>(::pthread_getspecific(g_pipeTlsKey));
+    if (!tp) {
+        tp = static_cast<ThreadPipe*>(std::malloc(sizeof(ThreadPipe)));
+        if (!tp) {
+            return nullptr;
+        }
+        tp->fds[0] = -1;
+        tp->fds[1] = -1;
+        if (::pthread_setspecific(g_pipeTlsKey, tp) != 0) {
+            std::free(tp);
+            return nullptr;
+        }
+    }
+    if (tp->fds[0] < 0 || tp->fds[1] < 0) {
+        if (!OpenCloexecPipe(tp->fds)) {
+            return nullptr;
+        }
+    }
+    return tp;
+}
+
+// Non-signaling fallback when seccomp blocks process_vm_readv (EPERM/ENOSYS):
+// write() to a thread-local O_CLOEXEC pipe invokes kernel copy_from_user and returns -1/EFAULT on bad memory.
+bool PipeReadNoFault(const void* addr, void* out, size_t size) noexcept {
+    ThreadPipe* tp = AcquireThreadPipe();
+    int         tempFds[2]{-1, -1};
+    int*        fds = nullptr;
+    if (tp) {
+        fds = tp->fds;
+    } else {
+        if (!OpenCloexecPipe(tempFds)) {
+            return false;
+        }
+        fds = tempFds;
+    }
+
+    constexpr size_t kChunkMax = 4096u;
+    uint8_t          singleScratch[kChunkMax];
+    const bool       useSingleScratch = (size <= kChunkMax);
 
     const auto* src       = static_cast<const uint8_t*>(addr);
-    auto*       dst       = static_cast<uint8_t*>(out);
+    auto*       dst       = useSingleScratch ? singleScratch : static_cast<uint8_t*>(out);
     size_t      remaining = size;
     bool        ok        = true;
 
-    constexpr size_t kChunkMax = 4096u;
     while (remaining > 0u) {
         const size_t chunk = remaining < kChunkMax ? remaining : kChunkMax;
 
@@ -285,6 +521,10 @@ bool PipeReadNoFault(const void* addr, void* out, size_t size) noexcept {
         } while (w < 0 && errno == EINTR);
         if (w != static_cast<ssize_t>(chunk)) {
             ok = false;
+            if (tp && w > 0) {
+                // Partial page-crossing write put `w` bytes into the cached pipe; recycle fds cleanly.
+                ClosePipePair(tp->fds);
+            }
             break;
         }
 
@@ -296,6 +536,9 @@ bool PipeReadNoFault(const void* addr, void* out, size_t size) noexcept {
             }
             if (r <= 0) {
                 ok = false;
+                if (tp) {
+                    ClosePipePair(tp->fds);
+                }
                 break;
             }
             got += static_cast<size_t>(r);
@@ -309,8 +552,12 @@ bool PipeReadNoFault(const void* addr, void* out, size_t size) noexcept {
         remaining -= chunk;
     }
 
-    ::close(fds[0]);
-    ::close(fds[1]);
+    if (!tp) {
+        ClosePipePair(tempFds);
+    }
+    if (ok && useSingleScratch) {
+        std::memcpy(out, singleScratch, size);
+    }
     return ok;
 }
 #endif
@@ -330,17 +577,7 @@ bool ReadNoFault(const void* addr, void* out, size_t size) noexcept {
            bytesRead == size;
 
 #elif SX_PLATFORM_IOS
-    const uintptr_t uAddr = reinterpret_cast<uintptr_t>(addr);
-    #if SX_HAS_MACH_VM_H
-    mach_vm_size_t      outSize = 0;
-    const kern_return_t kr      = mach_vm_read_overwrite(
-        mach_task_self(),
-        static_cast<mach_vm_address_t>(uAddr),
-        static_cast<mach_vm_size_t>(size),
-        reinterpret_cast<mach_vm_address_t>(out),
-        &outSize);
-    return kr == KERN_SUCCESS && static_cast<size_t>(outSize) == size;
-    #else
+    const uintptr_t     uAddr   = reinterpret_cast<uintptr_t>(addr);
     vm_size_t           outSize = 0;
     const kern_return_t kr      = vm_read_overwrite(
         mach_task_self(),
@@ -349,21 +586,23 @@ bool ReadNoFault(const void* addr, void* out, size_t size) noexcept {
         reinterpret_cast<vm_address_t>(out),
         &outSize);
     return kr == KERN_SUCCESS && static_cast<size_t>(outSize) == size;
-    #endif
 
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
     #ifdef SYS_process_vm_readv
-    struct iovec local{out, size};
-    struct iovec remote{const_cast<void*>(addr), size};
-    const long   n = ::syscall(SYS_process_vm_readv, ::getpid(), &local, 1UL, &remote, 1UL, 0UL);
-    if (n == static_cast<long>(size)) {
-        return true;
-    }
-    if (n >= 0) {
-        return false; // Partial read across an unmapped/protected page boundary.
-    }
-    if (errno != ENOSYS && errno != EPERM) {
-        return false;
+    if (!g_pvmUnsupported.load(std::memory_order_relaxed)) {
+        struct iovec local{out, size};
+        struct iovec remote{const_cast<void*>(addr), size};
+        const long   n = ::syscall(SYS_process_vm_readv, ::getpid(), &local, 1UL, &remote, 1UL, 0UL);
+        if (n == static_cast<long>(size)) {
+            return true;
+        }
+        if (n >= 0) {
+            return false; // Partial read across an unmapped/protected page boundary.
+        }
+        if (errno != ENOSYS && errno != EPERM) {
+            return false;
+        }
+        g_pvmUnsupported.store(true, std::memory_order_relaxed);
     }
     #endif
 
@@ -401,6 +640,20 @@ bool SafeCall(void (*fn)(void*), void* ctx) noexcept {
 
 #elif SX_PLATFORM_POSIX
     return PosixSafeCall(fn, ctx);
+#endif
+}
+
+bool IsInSafeGuard() noexcept {
+#if SX_PLATFORM_WINDOWS
+    #if defined(_MSC_VER)
+    return g_sehGuardDepth > 0;
+    #else
+    const int depth = g_vehTls.depth;
+    return depth > 0 && depth <= kMaxVehGuardDepth && g_vehTls.frames[depth - 1].active != 0;
+    #endif
+#elif SX_PLATFORM_POSIX
+    const sig_atomic_t depth = g_tls.depth;
+    return depth > 0 && depth <= kMaxGuardDepth && g_tls.frames[depth - 1].active != 0;
 #endif
 }
 
@@ -442,6 +695,48 @@ bool IsReadable(const void* addr, size_t size) noexcept {
             return true;
         }
         const uintptr_t regionEnd = regionBase + mbi.RegionSize;
+        if (regionEnd <= cur) {
+            return false;
+        }
+        cur = regionEnd;
+    }
+    return true;
+
+#elif SX_PLATFORM_IOS
+    if (size <= 64u) {
+        uint8_t scratch[64];
+        return ReadNoFault(addr, scratch, size);
+    }
+
+    vm_address_t       cur   = static_cast<vm_address_t>(start);
+    const vm_address_t endVm = static_cast<vm_address_t>(end);
+    while (cur < endVm) {
+        vm_address_t                   regionAddr = cur;
+        vm_size_t                      regionSize = 0;
+        vm_region_basic_info_data_64_t info{};
+        mach_msg_type_number_t         infoCount  = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t                    objectName = MACH_PORT_NULL;
+        const kern_return_t            kr         = vm_region_64(
+            mach_task_self(),
+            &regionAddr,
+            &regionSize,
+            VM_REGION_BASIC_INFO_64,
+            reinterpret_cast<vm_region_info_t>(&info),
+            &infoCount,
+            &objectName);
+        if (objectName != MACH_PORT_NULL) {
+            mach_port_deallocate(mach_task_self(), objectName);
+        }
+        if (kr != KERN_SUCCESS || regionAddr > cur || regionSize == 0) {
+            return false;
+        }
+        if ((info.protection & VM_PROT_READ) == 0) {
+            return false;
+        }
+        if (regionAddr > (std::numeric_limits<vm_address_t>::max)() - regionSize) {
+            return true;
+        }
+        const vm_address_t regionEnd = regionAddr + regionSize;
         if (regionEnd <= cur) {
             return false;
         }

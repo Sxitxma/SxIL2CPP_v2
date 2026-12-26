@@ -66,8 +66,9 @@ Inherits `Sx::ManagedHandleTag`. Guaranteed by `static_assert`:
 
 | Signature | Description |
 | --- | --- |
-| `void* CachedPtr() const noexcept` | Reads `UnityEngine.Object.m_CachedPtr` at `Layout().unityObject.cachedPtr`. Returns `nullptr` if null or offset unavailable. |
+| `void* CachedPtr() const noexcept` | Validates pointer alignment/bounds and reads `Il2CppObject::klass` + `UnityEngine.Object.m_CachedPtr` at `Layout().unityObject.cachedPtr` via non-signaling `Platform::SafeMem::ReadNoFault`. Returns `nullptr` if null, unmapped, or offset unavailable. |
 | `bool IsAlive() const noexcept` | Returns `raw_ != nullptr && CachedPtr() != nullptr`. Prevents Unity "fake null" dereferences. |
+| `bool IsAliveSafe() const noexcept` | Fault-safe (`SafeMem::ReadNoFault`) liveness check for unverified or potentially stale `Il2CppObject*` addresses. |
 | `std::string Name() const` | Calls `UnityEngine.Object.get_name()` and returns UTF-8 `std::string` (empty if `!IsAlive()`). |
 | `void SetName(std::string_view newName) const` | Calls `UnityEngine.Object.set_name(string)` using `System::String::NewTemp`. |
 | `int32_t InstanceId() const noexcept` | Calls `UnityEngine.Object.GetInstanceID()` (returns `0` if `!IsAlive()`). |

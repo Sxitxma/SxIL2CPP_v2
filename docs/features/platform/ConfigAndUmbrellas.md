@@ -1,13 +1,13 @@
 # Config and Umbrella Headers
 
-`config.h` controls target OS/CPU selection and optional feature toggles, while the 8 root umbrella headers let you include either the entire library at once or only the layers you need. Use them to cut compile times and turn opt-in tools on or off cleanly.
+`config.h` controls target OS/CPU selection and optional feature toggles, while the 11 root umbrella headers let you include either the entire library at once or only the layers you need. Use them to cut compile times and turn opt-in tools on or off cleanly.
 
 ```cpp
 // All-in-one drop-in header (zero -I flags required)
 #include "./SxIL2CPP_v2/include.h"
 ```
 
-Headers: `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`
+Headers: `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`, `binary.h`, `diagnostics.h`, `devbridge.h`
 
 ## Quick Examples
 
@@ -32,7 +32,10 @@ void PrintPlayerName(Sx::Object player) {
 #include "./SxIL2CPP_v2/core.h"
 #include "./SxIL2CPP_v2/hooks.h"
 
-// Or include the standalone runtime dumper with zero dependency on Sx::Init()
+// Or include opt-in tooling modules or the standalone dumper (zero Sx::Init() dependency)
+#include "./SxIL2CPP_v2/binary.h"
+#include "./SxIL2CPP_v2/diagnostics.h"
+#include "./SxIL2CPP_v2/devbridge.h"
 #include "./SxIL2CPP_v2/dumper.h"
 ```
 
@@ -60,6 +63,9 @@ target_compile_definitions(my_mod PRIVATE
 | `hooks.h` | Includes `core.h` plus `Hooking/*` (5) (`Hook`, `VTableHook`, `Quiescence`, `HookHub`, `SmartRouter`). |
 | `inspector.h` | Includes `api.h` plus `Inspector/*` (2) live object inspection and GC heap scanning. |
 | `dumper.h` | Includes `config.h` plus `Dumper/*` (2); 100% standalone with no `Sx::Init()` needed. |
+| `binary.h` | Includes `core.h` plus opt-in `Binary/*` (5) (`ImageView`, `Pattern`, `XRefEngine`, `GlobalMetadata`, `ExportRecovery`). |
+| `diagnostics.h` | Includes `core.h` plus opt-in `Diagnostics/*` (3) (`CrashGuard`, `Tracer`, `Watch`). |
+| `devbridge.h` | Includes `core.h` plus opt-in `DevBridge/DevBridge.hpp` (1) localhost HTTP/WebSocket explorer. |
 | `SX_AUTO_DETECT_PLATFORM` | Defaults to `1`; set to `0` to manually pick one `SX_PLATFORM_*` and one `SX_ARCH_*` macro. |
 | `SX_IOS_JAILBROKEN` / `SX_IOS_USE_SUBSTRATE` | Defaults to `0` / `0`. `0` uses Titanox (Non-JB, 6 HW hooks max); `1` uses Dobby or Substrate. |
 | `SX_ENABLE_LOGGING` / `HOOKS` / `DUMPER` | Default `1`. Set to `0` to compile out logging, native hooks, or the runtime dumper. |

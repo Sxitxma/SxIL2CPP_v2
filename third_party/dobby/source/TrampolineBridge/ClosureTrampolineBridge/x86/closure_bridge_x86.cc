@@ -10,29 +10,17 @@
 using namespace zz;
 using namespace zz::x86;
 
-static asm_func_t closure_bridge = NULL;
+void closure_bridge_init() {
+  if (closure_bridge_addr)
+    return;
 
-asm_func_t get_closure_bridge_addr() {
-  // if already initialized, just return.
-  if (closure_bridge)
-    return closure_bridge;
-
-// Check if enable the inline-assembly closure_bridge_template
-#if ENABLE_CLOSURE_BRIDGE_TEMPLATE
-
-  extern void closure_bridge_tempate();
-  closure_bridge = closure_bridge_template;
-
-#else
-
-// otherwise, use the Assembler build the closure_bridge
 #define _ turbo_assembler_.
 #define __ turbo_assembler_.code_buffer()->
 
   auto pushfd = (uint8_t *)"\x9c";
   auto popfd = (uint8_t *)"\x9d";
 
-  TurboAssembler turbo_assembler_(0);
+  TurboAssembler turbo_assembler_((addr_t)0);
 
   // general register
   _ sub(esp, Immediate(8 * 4, 32));
@@ -101,12 +89,10 @@ asm_func_t get_closure_bridge_addr() {
 
   _ relocDataLabels();
 
-  auto code = AssemblyCodeBuilder::FinalizeFromTurboAssembler(&turbo_assembler_);
-  closure_bridge = (asm_func_t)code->addr;
+  auto closure_bridge_blk = AssemblerCodeBuilder::FinalizeFromTurboAssembler(&turbo_assembler_);
+  closure_bridge_addr = (asm_func_t)closure_bridge_blk.addr();
 
-  DEBUG_LOG("[closure bridge]  closure bridge at %p", closure_bridge);
-#endif
-  return closure_bridge;
+  DEBUG_LOG("[closure bridge] closure bridge at %p", closure_bridge_addr);
 }
 
 #endif

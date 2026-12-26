@@ -2,7 +2,7 @@
 
 `Sx::DevBridge` embeds a lightweight HTTP/1.1 and WebSocket server (default `127.0.0.1:9229`) with a built-in browser UI, JSON-RPC 2.0 API, and streaming dump endpoint. Use it to search classes, inspect or edit live objects, tail logs, and stream `dump.json` from Android or iOS straight to your PC over USB.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/devbridge.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_DEVBRIDGE 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/DevBridge/DevBridge.hpp`
 
@@ -64,15 +64,15 @@ python tools/sx_cli.py connect 127.0.0.1:9229 --token local-dev-token # Or open 
 | API | What it does |
 | --- | --- |
 | `Sx::DevBridge::Start(opts)` / `Stop()` / `IsRunning()` | Starts or cleanly stops the HTTP/WebSocket server thread |
-| `Options` | `bindAddress` (`"127.0.0.1"`), `port` (`9229`), `authToken`, `maxClients` (`16`), `maxHandles` (`2048`), `dispatchTimeoutMs` (`3000`), `allowWrites` (`true`) |
-| `BoundPort()` / `AuthToken()` / `EndpointUrl()` / `GetStatus()` | Queries bound port, active/generated token, URL, and `Status` counts (`activeClients`, `wsClients`, `activeHandles`, `requestsServed`) |
+| `Options` | `bindAddress` (`"127.0.0.1"`, `"::1"` / `"[::1]"`, `"localhost"`, or `"0.0.0.0"` / `"::"`), `port` (`9229`), `authToken`, `maxClients` (`16`), `maxHandles` (`2048`), `dispatchTimeoutMs` (`3000`), `allowWrites` (`true`) |
+| `BoundPort()` / `AuthToken()` / `EndpointUrl()` / `GetStatus()` | Queries bound port, active/generated token, URL (brackets IPv6 automatically, e.g. `http://[::1]:9229`), and `Status` counts (`activeClients`, `wsClients`, `activeHandles`, `requestsServed`) |
 | `RegisterObject(Il2CppObject* obj)` | Registers a live object in a bounded weak-GC table and returns a safe handle ID (`"h_1"`, `"h_2"`, ...) |
 | `BroadcastEvent(eventName, jsonPayload)` | Pushes an `event.<eventName>` JSON-RPC 2.0 notification to all connected WebSocket clients |
 | Routes (`GET /`, `POST /rpc`, `GET /dump`, `GET /ws`) | Built-in web UI, 13 JSON-RPC methods (`ping`, `info`, `logs.recent`, `hooks.list`, `hooks.telemetry`, `images.list`, `classes.search`, `class.inspect`, `query.run`, `scenes.list`, `handles.list`, `object.inspect`, `object.setField`), streamed dump, and WebSocket events |
 
 ## Good to Know
 
-- Default loopback binding (`127.0.0.1:9229`) works out of the box with `adb forward tcp:9229 tcp:9229` on Android and `iproxy 9229 9229` on iOS; binding to `"0.0.0.0"` requires authentication (if `authToken` is empty, a random hex token is generated and logged).
+- Loopback binding (`127.0.0.1`, `::1` / `[::1]`, or `localhost` on port `9229`) enforces strict `Host` and `Origin` validation (blocking DNS-rebinding spoofing like `127.evil.com` or `[::1].evil.com`, invalid `:port` suffixes, and unauthenticated cross-origin browser requests with `403`) while working out of the box with `adb forward tcp:9229 tcp:9229` on Android and `iproxy 9229 9229` on iOS; binding to `"0.0.0.0"` or `"::"` requires authentication (if `authToken` is empty, a random hex token is generated and logged).
 - Remote clients can never send raw memory pointers over RPC — they only reference opaque `"h_*"` handle IDs.
 - `Stop()` is registered automatically with `Sx::Shutdown()`, closing sockets and releasing all handles cleanly.
 

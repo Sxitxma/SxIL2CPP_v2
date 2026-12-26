@@ -30,17 +30,17 @@ platforms:
 `Sx::DevBridge` embeds a **zero-external-dependency, single-thread non-blocking HTTP/1.1 + RFC 6455 WebSocket server** directly inside a running Unity IL2CPP game. Open `http://127.0.0.1:9229` in any desktop browser — or connect from the terminal via [tools/sx_cli.py connect](Offline%20CLI%20%28sx_cli%29.md) — to live-search classes, execute [Sx::ClassQuery](../03%20-%20API%20&%20Reflection/Query%20v2.md) builders with instant [Sx::Mirror](../03%20-%20API%20&%20Reflection/Mirror.md) C++20 codegen, inspect scenes and live objects, edit fields with GC write-barrier safety, watch live logs stream over WebSockets, inspect Titanox/hook telemetry, and download dumps directly over USB without touching device storage.
 
 Security and GC safety are built into the protocol:
-- **Loopback by default:** Binds to `127.0.0.1:9229` (works effortlessly over `adb forward tcp:9229 tcp:9229` on Android and `iproxy 9229 9229` on iOS).
-- **Mandatory non-loopback authentication:** Binding to `"0.0.0.0"` or any non-loopback IP enforces constant-time `Authorization: Bearer <token>` / `?token=` authentication (auto-generating a 16-byte CSPRNG hex token and logging it if `authToken` is left empty).
+- **Loopback by default (IPv4 & IPv6) with DNS-rebinding & CSRF protection:** Binds to `127.0.0.1:9229` (also supports IPv6 `::1` / `[::1]`, working effortlessly over `adb forward tcp:9229 tcp:9229` on Android and `iproxy 9229 9229` on iOS), rejects wildcard CORS, and validates `Host` (strict IPv4 `127.0.0.1`, IPv6 `[::1]`, and `localhost` authority parsing, blocking `127.evil.com`, `[::1].evil.com`, and non-digit `:port` suffixes) and `Origin` (normalizing default `:80`/`:443` and returning HTTP `403` on unauthenticated cross-origin browser requests across `OPTIONS`/`/rpc`/`/dump`/`/ws`).
+- **Mandatory non-loopback authentication:** Binding to `"0.0.0.0"`, `"::"`, or any non-loopback IP enforces constant-time `Authorization: Bearer <token>` / `?token=` authentication (auto-generating a 16-byte CSPRNG hex token and logging it if `authToken` is left empty).
 - **Zero raw pointer exposure:** Clients **never** send raw memory addresses over RPC. Every managed object exposed to clients is stored in a bounded, GC-safe weak `HandleTable` (`GcWeakRef<Il2CppObject>`, FIFO eviction capped at `maxHandles <= 2048`) and referenced exclusively via opaque IDs (`"h_1"`, `"h_2"`, ...).
 - **Unity main-thread marshaling:** Scene queries and live object reads/writes automatically route through [Dispatcher::RunSync](../02%20-%20Platform%20&%20Core/UnityDispatcher.md) when the Unity main thread is attached (with configurable `dispatchTimeoutMs`), falling back to [ThreadGuard](../02%20-%20Platform%20&%20Core/ThreadGuard.md) otherwise.
 
 > [!NOTE]
 > **Opt-In Toggle & 4-Platform Support**
-> - **Header:** `include/SxIL2CPP/DevBridge/DevBridge.hpp` (included by `include.h`)
+> - **Header:** `include/SxIL2CPP/DevBridge/DevBridge.hpp` (included by `devbridge.h` and `include.h`)
 > - **CMake Target:** `SxIL2CPP_DevBridge` (enabled when `-DSX_ENABLE_DEVBRIDGE=ON`)
 > - **Toggle:** `SX_ENABLE_DEVBRIDGE` — defaults to **`0`** (`OFF`). When `0`, every API compiles to a zero-overhead inline no-op stub with zero socket headers (`<winsock2.h>` never leaks into public headers!).
-> - **Shutdown Safety:** `Start()` registers `DevBridge::Stop()` with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), so `Sx::Shutdown()` cleanly closes sockets, joins the background poll thread, unregisters the log sink, and releases every weak GC handle.
+> - **Shutdown & Exit Safety:** `DevBridgeServer::Instance()` uses a leak-on-exit heap singleton (eliminating Windows `LdrpLoaderLock` static-destructor `worker_.join()` deadlocks on process exit) while `Start()` registers `DevBridge::Stop()` with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md), so explicit `Sx::Shutdown()` cleanly closes sockets, joins the background poll thread, unregisters the log sink, and releases every weak GC handle.
 > - **Windows (`x64`/`x86`):** Uses `WSAPoll()` + Winsock2 (`#pragma comment(lib, "ws2_32.lib")` auto-linked in `DevBridge.cpp` on MSVC); `BCryptGenRandom` dynamically loaded for token generation.
 > - **Linux (`x64`/`arm64`):** Uses POSIX `poll()`, `MSG_NOSIGNAL`, and `/dev/urandom`.
 > - **Android (Root & Non-Root):** Loopback `127.0.0.1:9229` + `adb forward tcp:9229 tcp:9229` works on non-root stock devices and emulators without opening LAN firewalls.
@@ -73,7 +73,7 @@ flowchart LR
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `bindAddress` | `std::string` | `"127.0.0.1"` | IPv4 bind address (`"127.0.0.1"`, `"localhost"`, or `"0.0.0.0"`). Non-loopback enforces authentication. |
+| `bindAddress` | `std::string` | `"127.0.0.1"` | IPv4 or IPv6 bind address (`"127.0.0.1"`, `"::1"` / `"[::1]"`, `"localhost"`, `"0.0.0.0"`, or `"::"`). Non-loopback enforces authentication. |
 | `port` | `uint16_t` | `9229` | TCP listen port. Pass `0` for an OS-assigned ephemeral port (retrieve via `BoundPort()`). |
 | `authToken` | `std::string` | `{}` | Optional on loopback; **required** on non-loopback (auto-generated 32-char hex CSPRNG token if empty). |
 | `maxClients` | `uint32_t` | `16` | Maximum simultaneous HTTP/WS connections (clamped to `[1, 128]`; excess clients receive HTTP 503). |
@@ -103,7 +103,7 @@ flowchart LR
 | `IsRunning` | `[[nodiscard]] bool IsRunning() noexcept;` | Lock-free running check. |
 | `BoundPort` | `[[nodiscard]] uint16_t BoundPort() noexcept;` | Returns the OS-bound TCP port (`0` when stopped). |
 | `AuthToken` | `[[nodiscard]] std::string AuthToken();` | Returns active auth token (including auto-generated token when bound to non-loopback). |
-| `EndpointUrl` | `[[nodiscard]] std::string EndpointUrl();` | Returns `"http://<host>:<port>"` (maps `"0.0.0.0"` to `"127.0.0.1"`), or empty when stopped. |
+| `EndpointUrl` | `[[nodiscard]] std::string EndpointUrl();` | Returns `"http://<host>:<port>"` (brackets IPv6 addresses like `"http://[::1]:9229"` and maps `"0.0.0.0"` / `"::"` to loopback), or empty when stopped. |
 | `GetStatus` | `[[nodiscard]] Status GetStatus();` | Returns a thread-safe snapshot of server metrics. |
 | `RegisterObject` | `[[nodiscard]] std::string RegisterObject(Il2CppObject* obj);` | Registers `obj` in the weak `HandleTable` (deduplicating live entries) and returns its opaque ID (`"h_1"`, `"h_2"`, ...). Returns empty if server is stopped or `obj == nullptr`. |
 | `BroadcastEvent` | `void BroadcastEvent(std::string_view eventName, std::string_view jsonPayload);` | Enqueues a JSON-RPC 2.0 WebSocket notification `{"jsonrpc":"2.0","method":"event.<eventName>","params":<jsonPayload>}` to all connected WS clients (bounded queue of 256 events; no-op when `wsClients == 0`). |

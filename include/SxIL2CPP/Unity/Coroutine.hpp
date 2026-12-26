@@ -15,13 +15,38 @@
 #include <cstdint>
 
 #if defined(SX_ENABLE_COROUTINES) && SX_ENABLE_COROUTINES
+    #if defined(__has_include)
+        #if __has_include(<coroutine>)
+            #define SX_UNITY_CORO_MODE 1
+        #elif __has_include(<experimental/coroutine>) && (!defined(__cpp_coroutines) || __cpp_coroutines >= 201703L)
+            #define SX_UNITY_CORO_MODE 2
+        #else
+            #define SX_UNITY_CORO_MODE 0
+        #endif
+    #else
+        #define SX_UNITY_CORO_MODE 1
+    #endif
+#else
+    #define SX_UNITY_CORO_MODE 0
+#endif
+
+#if SX_UNITY_CORO_MODE != 0
 
 #include "Lifecycle.hpp"
 
 #include <atomic>
 #include <cmath>
-#include <coroutine>
-#include <exception>
+#if SX_UNITY_CORO_MODE == 2
+    #if defined(__clang__)
+        #pragma clang diagnostic ignored "-Wdeprecated-experimental-coroutine"
+    #endif
+    #include <experimental/coroutine>
+#else
+    #include <coroutine>
+#endif
+#if SX_HAS_EXCEPTIONS
+    #include <exception>
+#endif
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -42,6 +67,18 @@ enum class CoroStatus : uint8_t {
 
 namespace Detail {
 
+#if SX_UNITY_CORO_MODE == 2
+template <typename Promise = void>
+using StdCoroHandle    = std::experimental::coroutine_handle<Promise>;
+using StdSuspendAlways = std::experimental::suspend_always;
+using StdSuspendNever  = std::experimental::suspend_never;
+#else
+template <typename Promise = void>
+using StdCoroHandle    = std::coroutine_handle<Promise>;
+using StdSuspendAlways = std::suspend_always;
+using StdSuspendNever  = std::suspend_never;
+#endif
+
 enum class CoroWaitKind : uint8_t {
     None      = 0,
     Frames    = 1,
@@ -54,10 +91,11 @@ using CoroPollFn      = bool (*)(void* userData);
 using CoroDestroyUdFn = void (*)(void* userData) noexcept;
 
 struct CoroState {
-    std::coroutine_handle<>       handle{};
+    StdCoroHandle<>               handle{};
     std::atomic<uint8_t>          status{static_cast<uint8_t>(CoroStatus::Created)};
     std::atomic<bool>             inStep{false};
     std::atomic<bool>             cancelRequested{false};
+    std::atomic<bool>             frameDestroyed{false};
     bool                          scheduled        = false;
     CoroWaitKind                  waitKind         = CoroWaitKind::None;
     uint32_t                      remainingFrames  = 0u;
@@ -69,7 +107,9 @@ struct CoroState {
     std::shared_ptr<CoroState>    childWait{};
     bool                          hasBoundObject   = false;
     UnityObjectPtr<UnityObject>   boundObject{};
+#if SX_HAS_EXCEPTIONS
     std::exception_ptr            exception{};
+#endif
 
     CoroState() noexcept = default;
     CoroState(const CoroState&)            = delete;
@@ -98,10 +138,13 @@ struct CoroState {
     }
 
     void DestroyFrame() noexcept {
+        if (frameDestroyed.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
         ClearWait();
         hasBoundObject = false;
         boundObject.Reset();
-        std::coroutine_handle<> h = std::exchange(handle, std::coroutine_handle<>{});
+        StdCoroHandle<> h = std::exchange(handle, StdCoroHandle<>{});
         if (h) {
             h.destroy();
         }
@@ -119,13 +162,13 @@ class CoroPromiseBase {
 public:
     CoroPromiseBase() : state_(std::make_shared<CoroState>()) {}
 
-    [[nodiscard]] std::suspend_always initial_suspend() const noexcept { return {}; }
+    [[nodiscard]] StdSuspendAlways initial_suspend() const noexcept { return {}; }
 
     struct FinalAwaiter {
         [[nodiscard]] bool await_ready() const noexcept { return false; }
 
         template <typename Promise>
-        void await_suspend(std::coroutine_handle<Promise> h) noexcept {
+        void await_suspend(StdCoroHandle<Promise> h) noexcept {
             auto& st = h.promise().state_;
             if (st) {
                 uint8_t expected = static_cast<uint8_t>(CoroStatus::Running);
@@ -150,7 +193,9 @@ public:
 
     void unhandled_exception() noexcept {
         if (state_) {
+#if SX_HAS_EXCEPTIONS
             state_->exception = std::current_exception();
+#endif
             state_->status.store(static_cast<uint8_t>(CoroStatus::Faulted), std::memory_order_release);
         }
     }
@@ -316,7 +361,7 @@ struct WaitFramesAwaiter {
     [[nodiscard]] bool await_ready() const noexcept { return frames == 0u; }
 
     template <typename Promise>
-    bool await_suspend(std::coroutine_handle<Promise> h) const noexcept {
+    bool await_suspend(Detail::StdCoroHandle<Promise> h) const noexcept {
         static_assert(std::is_base_of_v<Detail::CoroPromiseBase, Promise>,
                       "WaitFrames/NextFrame can only be co_awaited inside Sx::Unity::Coro<T>");
         h.promise().SetWaitFrames(frames);
@@ -334,7 +379,7 @@ struct WaitSecondsAwaiter {
     }
 
     template <typename Promise>
-    bool await_suspend(std::coroutine_handle<Promise> h) const noexcept {
+    bool await_suspend(Detail::StdCoroHandle<Promise> h) const noexcept {
         static_assert(std::is_base_of_v<Detail::CoroPromiseBase, Promise>,
                       "WaitSeconds can only be co_awaited inside Sx::Unity::Coro<T>");
         h.promise().SetWaitSeconds(seconds);
@@ -358,7 +403,7 @@ struct WaitPredicateFnAwaiter {
     }
 
     template <typename Promise>
-    bool await_suspend(std::coroutine_handle<Promise> h) const noexcept {
+    bool await_suspend(Detail::StdCoroHandle<Promise> h) const noexcept {
         static_assert(std::is_base_of_v<Detail::CoroPromiseBase, Promise>,
                       "WaitUntil/WaitWhile can only be co_awaited inside Sx::Unity::Coro<T>");
         h.promise().SetWaitPredicate(pred, ud, nullptr, invert);
@@ -379,7 +424,7 @@ struct WaitPredicateLambdaAwaiter {
     }
 
     template <typename Promise>
-    bool await_suspend(std::coroutine_handle<Promise> h) noexcept {
+    bool await_suspend(Detail::StdCoroHandle<Promise> h) noexcept {
         static_assert(std::is_base_of_v<Detail::CoroPromiseBase, Promise>,
                       "WaitUntil/WaitWhile can only be co_awaited inside Sx::Unity::Coro<T>");
         auto thunk = +[](void* ud) -> bool {
@@ -399,7 +444,7 @@ struct BoundToAwaiter {
     [[nodiscard]] bool await_ready() const noexcept { return false; }
 
     template <typename Promise>
-    bool await_suspend(std::coroutine_handle<Promise> h) const noexcept {
+    bool await_suspend(Detail::StdCoroHandle<Promise> h) const noexcept {
         static_assert(std::is_base_of_v<Detail::CoroPromiseBase, Promise>,
                       "BoundTo can only be co_awaited inside Sx::Unity::Coro<T>");
         // If target is alive, bind and continue immediately without wasting a frame (return false).
@@ -451,7 +496,7 @@ template <typename Pred>
 template <typename HandleT>
     requires (!std::is_same_v<std::remove_cvref_t<HandleT>, UnityObject>) &&
              requires(const HandleT& h) {
-                 { h.AsUnityObject() } -> std::same_as<UnityObject>;
+                 requires std::is_same_v<decltype(h.AsUnityObject()), UnityObject>;
              }
 [[nodiscard]] inline BoundToAwaiter BoundTo(const HandleT& handle) noexcept {
     return BoundToAwaiter{handle.AsUnityObject()};
@@ -469,7 +514,7 @@ public:
         std::shared_ptr<Detail::CoroResultBox<T>> resultBox = std::make_shared<Detail::CoroResultBox<T>>();
 
         Coro get_return_object() {
-            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            auto h = Detail::StdCoroHandle<promise_type>::from_promise(*this);
             state_->handle = h;
             return Coro(state_, resultBox);
         }
@@ -552,9 +597,11 @@ public:
     [[nodiscard]] bool IsCanceled() const noexcept { return Status() == CoroStatus::Canceled; }
     [[nodiscard]] bool IsFaulted() const noexcept { return Status() == CoroStatus::Faulted; }
 
+#if SX_HAS_EXCEPTIONS
     [[nodiscard]] std::exception_ptr Exception() const noexcept {
         return state_ ? state_->exception : nullptr;
     }
+#endif
 
     [[nodiscard]] bool HasResult() const noexcept {
         return Status() == CoroStatus::Completed && resultBox_ && resultBox_->value.has_value();
@@ -585,7 +632,7 @@ public:
         }
 
         template <typename Promise>
-        bool await_suspend(std::coroutine_handle<Promise> h) noexcept {
+        bool await_suspend(Detail::StdCoroHandle<Promise> h) noexcept {
             static_assert(std::is_base_of_v<Detail::CoroPromiseBase, Promise>,
                           "Coro<T> can only be co_awaited inside Sx::Unity::Coro<R>");
             if (!childState || childState->GetStatus() != CoroStatus::Running) {
@@ -596,9 +643,11 @@ public:
         }
 
         [[nodiscard]] T await_resume() {
+#if SX_HAS_EXCEPTIONS
             if (childState && childState->GetStatus() == CoroStatus::Faulted && childState->exception) {
                 std::rethrow_exception(childState->exception);
             }
+#endif
             if (childState && childState->GetStatus() == CoroStatus::Completed &&
                 childResult && childResult->value.has_value()) {
                 return std::move(*childResult->value);
@@ -632,7 +681,7 @@ public:
 
     struct promise_type : public Detail::CoroPromiseBase {
         Coro<void> get_return_object() {
-            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            auto h = Detail::StdCoroHandle<promise_type>::from_promise(*this);
             state_->handle = h;
             return Coro<void>(state_);
         }
@@ -704,9 +753,11 @@ public:
     [[nodiscard]] bool IsCanceled() const noexcept { return Status() == CoroStatus::Canceled; }
     [[nodiscard]] bool IsFaulted() const noexcept { return Status() == CoroStatus::Faulted; }
 
+#if SX_HAS_EXCEPTIONS
     [[nodiscard]] std::exception_ptr Exception() const noexcept {
         return state_ ? state_->exception : nullptr;
     }
+#endif
 
     struct ChildAwaiter {
         std::shared_ptr<Detail::CoroState> childState;
@@ -720,7 +771,7 @@ public:
         }
 
         template <typename Promise>
-        bool await_suspend(std::coroutine_handle<Promise> h) noexcept {
+        bool await_suspend(Detail::StdCoroHandle<Promise> h) noexcept {
             static_assert(std::is_base_of_v<Detail::CoroPromiseBase, Promise>,
                           "Coro<void> can only be co_awaited inside Sx::Unity::Coro<R>");
             if (!childState || childState->GetStatus() != CoroStatus::Running) {
@@ -731,9 +782,11 @@ public:
         }
 
         void await_resume() {
+#if SX_HAS_EXCEPTIONS
             if (childState && childState->GetStatus() == CoroStatus::Faulted && childState->exception) {
                 std::rethrow_exception(childState->exception);
             }
+#endif
         }
     };
 
@@ -773,7 +826,7 @@ inline void CancelAllCoroutines() noexcept {
 
 } // namespace Sx::Unity
 
-#else // !(defined(SX_ENABLE_COROUTINES) && SX_ENABLE_COROUTINES)
+#else // SX_UNITY_CORO_MODE == 0
 
 namespace Sx::Unity {
 
@@ -802,4 +855,4 @@ inline void CancelAllCoroutines() noexcept {}
 
 } // namespace Sx::Unity
 
-#endif // defined(SX_ENABLE_COROUTINES) && SX_ENABLE_COROUTINES
+#endif // SX_UNITY_CORO_MODE != 0

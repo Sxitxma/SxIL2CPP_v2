@@ -2,6 +2,7 @@
 #include "../../include/SxIL2CPP/Core/Log.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -11,10 +12,10 @@ namespace Sx {
 namespace {
 
 struct HookEntry {
-    uint64_t              id      = 0;
-    ShutdownHookFn        rawFn   = nullptr;
-    std::function<void()> fn      = nullptr;
-    bool                  oneShot = false;
+    uint64_t                          id      = 0;
+    ShutdownHookFn                    rawFn   = nullptr;
+    std::shared_ptr<ShutdownCallback> fn      = nullptr;
+    bool                              oneShot = false;
 };
 
 struct RegistryState {
@@ -32,7 +33,9 @@ RegistryState& State() noexcept {
 
 void RegisterShutdownHook(ShutdownHookFn fn) noexcept {
     if (!fn) return;
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
     try {
+#endif
         auto& st = State();
         std::lock_guard lock(st.mutex);
         for (const auto& entry : st.hooks) {
@@ -45,19 +48,22 @@ void RegisterShutdownHook(ShutdownHookFn fn) noexcept {
         entry.rawFn   = fn;
         entry.oneShot = false;
         st.hooks.push_back(std::move(entry));
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
     } catch (...) {
         SX_LOG_ERROR("CacheRegistry", "Exception while registering raw shutdown hook.");
     }
+#endif
 }
 
-uint64_t RegisterShutdownHook(std::function<void()> callback, bool oneShot) {
+uint64_t RegisterShutdownHook(ShutdownCallback callback, bool oneShot) {
     if (!callback) return 0;
+    auto sharedCb = std::make_shared<ShutdownCallback>(std::move(callback));
     auto& st = State();
     std::lock_guard lock(st.mutex);
     const uint64_t id = st.nextId++;
     HookEntry entry{};
     entry.id      = id;
-    entry.fn      = std::move(callback);
+    entry.fn      = std::move(sharedCb);
     entry.oneShot = oneShot;
     st.hooks.push_back(std::move(entry));
     return id;
@@ -85,16 +91,20 @@ void RunShutdownHooks() noexcept {
 
     // Run in LIFO order so higher-level caches clear before lower-level subsystems
     for (auto it = snapshot.rbegin(); it != snapshot.rend(); ++it) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
+#endif
             if (it->rawFn) {
                 it->rawFn();
-            } else if (it->fn) {
-                it->fn();
+            } else if (it->fn && *it->fn) {
+                (*it->fn)();
             }
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         } catch (...) {
             SX_LOG_ERROR("CacheRegistry", "Exception thrown inside shutdown hook #%llu.",
                          static_cast<unsigned long long>(it->id));
         }
+#endif
     }
 }
 

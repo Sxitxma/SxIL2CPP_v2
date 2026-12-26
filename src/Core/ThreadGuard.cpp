@@ -24,7 +24,8 @@ ThreadGuard::ThreadGuard() noexcept {
 ThreadGuard::~ThreadGuard() noexcept {
     if (attached_ && thread_ && IsInitialized()) {
         const Exports& ex = GetExports();
-        if (ex.il2cpp_thread_detach) {
+        if (ex.il2cpp_thread_detach &&
+            (!ex.il2cpp_thread_current || ex.il2cpp_thread_current() == thread_)) {
             ex.il2cpp_thread_detach(thread_);
         }
     }

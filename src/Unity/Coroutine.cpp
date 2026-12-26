@@ -1,6 +1,6 @@
 #include "../../include/SxIL2CPP/Unity/Coroutine.hpp"
 
-#if defined(SX_ENABLE_COROUTINES) && SX_ENABLE_COROUTINES
+#if SX_UNITY_CORO_MODE != 0
 
 #include "../../include/SxIL2CPP/API/Class.hpp"
 #include "../../include/SxIL2CPP/API/Method.hpp"
@@ -189,28 +189,14 @@ public:
             snapshot = active_;
         }
 
-        // First pass: check bound UnityObjectPtr liveness & advance timers/frames/predicates
+        // First pass: pin inStep under mutex_ BEFORE inspecting bound UnityObjectPtr,
+        // mutating wait counters/timers, invoking predicate pollFn(pollUd), or resuming,
+        // so concurrent or re-entrant Cancel() can never DestroyFrame() mid-poll/mid-step!
         bool anyChildCompleted = false;
         for (const auto& st : snapshot) {
             if (!st) continue;
-            if (st->GetStatus() != CoroStatus::Running) {
-                CleanupFinished(st);
-                continue;
-            }
-            if (st->cancelRequested.load(std::memory_order_acquire)) {
-                Cancel(st);
-                continue;
-            }
-            if (st->hasBoundObject && !st->boundObject.IsAlive()) {
-                Cancel(st);
-                continue;
-            }
-
-            if (IsReadyToResume(st, safeDt)) {
-                StepOne(st);
-                if (st->GetStatus() != CoroStatus::Running) {
-                    anyChildCompleted = true;
-                }
+            if (TickOrStepOne(st, safeDt, /*childFollowUpOnly=*/false)) {
+                anyChildCompleted = true;
             }
         }
 
@@ -223,18 +209,9 @@ public:
                 snapshot = active_;
             }
             for (const auto& st : snapshot) {
-                if (!st || st->GetStatus() != CoroStatus::Running) continue;
-                if (st->waitKind != Detail::CoroWaitKind::Child) continue;
-                if (st->cancelRequested.load(std::memory_order_acquire) ||
-                    (st->hasBoundObject && !st->boundObject.IsAlive())) {
-                    Cancel(st);
-                    continue;
-                }
-                if (!st->childWait || st->childWait->GetStatus() != CoroStatus::Running) {
-                    StepOne(st);
-                    if (st->GetStatus() != CoroStatus::Running) {
-                        anyChildCompleted = true;
-                    }
+                if (!st) continue;
+                if (TickOrStepOne(st, 0.0f, /*childFollowUpOnly=*/true)) {
+                    anyChildCompleted = true;
                 }
             }
         }
@@ -257,80 +234,138 @@ private:
         active_.erase(it, active_.end());
     }
 
-    void CleanupFinished(const std::shared_ptr<Detail::CoroState>& st) noexcept {
-        bool destroyNow = false;
-        {
-            std::lock_guard lock(mutex_);
-            RemoveLocked(st.get());
-            destroyNow = !st->inStep.load(std::memory_order_acquire);
-        }
-        if (destroyNow) {
-            st->DestroyFrame();
-        }
-    }
-
-    [[nodiscard]] bool IsReadyToResume(const std::shared_ptr<Detail::CoroState>& st, float dt) noexcept {
-        switch (st->waitKind) {
-            case Detail::CoroWaitKind::None:
-                return true;
-
-            case Detail::CoroWaitKind::Frames:
-                if (st->remainingFrames > 0u) {
-                    --st->remainingFrames;
-                }
-                return st->remainingFrames == 0u;
-
-            case Detail::CoroWaitKind::Seconds:
-                st->remainingSeconds -= dt;
-                return st->remainingSeconds <= 0.0f;
-
-            case Detail::CoroWaitKind::Predicate: {
-                if (!st->pollFn) return true;
-                try {
-                    const bool res = st->pollFn(st->pollUd);
-                    return st->waitInvert ? !res : res;
-                } catch (...) {
-                    st->exception = std::current_exception();
-                    st->status.store(static_cast<uint8_t>(CoroStatus::Faulted), std::memory_order_release);
-                    CleanupFinished(st);
-                    return false;
-                }
-            }
-
-            case Detail::CoroWaitKind::Child:
-                return !st->childWait || st->childWait->GetStatus() != CoroStatus::Running;
-
-            default:
-                return true;
-        }
-    }
-
+    // Steps a newly started coroutine synchronously to its first suspension point.
     void StepOne(const std::shared_ptr<Detail::CoroState>& st) noexcept {
-        if (!st) return;
+        (void)TickOrStepOne(st, 0.0f, /*childFollowUpOnly=*/false);
+    }
 
-        std::coroutine_handle<> h{};
+    // Returns true iff `st` transitioned from Running to a terminal state during this step.
+    bool TickOrStepOne(const std::shared_ptr<Detail::CoroState>& st,
+                       float                                     dt,
+                       bool                                      childFollowUpOnly) noexcept {
+        if (!st) return false;
+
+        bool               hasBound   = false;
+        bool               needPoll   = false;
+        bool               ready      = false;
+        Detail::CoroPollFn pollFn     = nullptr;
+        void*              pollUd     = nullptr;
+        bool               waitInvert = false;
+
         {
-            std::lock_guard lock(mutex_);
-            if (st->GetStatus() != CoroStatus::Running ||
-                st->cancelRequested.load(std::memory_order_acquire) ||
-                st->inStep.load(std::memory_order_acquire)) {
-                return;
+            std::unique_lock lock(mutex_);
+            if (st->GetStatus() != CoroStatus::Running) {
+                RemoveLocked(st.get());
+                const bool destroyNow = !st->inStep.load(std::memory_order_acquire);
+                lock.unlock();
+                if (destroyNow) {
+                    st->DestroyFrame();
+                }
+                return false;
+            }
+            if (st->inStep.load(std::memory_order_acquire)) {
+                return false;
+            }
+            if (st->cancelRequested.load(std::memory_order_acquire)) {
+                lock.unlock();
+                Cancel(st);
+                return true;
+            }
+            if (childFollowUpOnly && st->waitKind != Detail::CoroWaitKind::Child) {
+                return false;
             }
             if (!st->handle || st->handle.done()) {
+                st->status.store(static_cast<uint8_t>(CoroStatus::Completed), std::memory_order_release);
                 RemoveLocked(st.get());
-                return;
+                lock.unlock();
+                st->DestroyFrame();
+                return true;
             }
+
+            // Pin inStep = true BEFORE unlocking so Cancel() / CancelAll() defer DestroyFrame()
+            // until boundObject check, predicate polling, and optional resume complete!
             st->inStep.store(true, std::memory_order_release);
-            st->ClearWait();
-            h = st->handle;
+            hasBound = st->hasBoundObject;
+
+            switch (st->waitKind) {
+                case Detail::CoroWaitKind::None:
+                    ready = true;
+                    break;
+
+                case Detail::CoroWaitKind::Frames:
+                    if (st->remainingFrames > 0u) {
+                        --st->remainingFrames;
+                    }
+                    ready = (st->remainingFrames == 0u);
+                    break;
+
+                case Detail::CoroWaitKind::Seconds:
+                    st->remainingSeconds -= dt;
+                    ready = (st->remainingSeconds <= 0.0f);
+                    break;
+
+                case Detail::CoroWaitKind::Predicate:
+                    if (st->pollFn == nullptr) {
+                        ready = true;
+                    } else {
+                        needPoll   = true;
+                        pollFn     = st->pollFn;
+                        pollUd     = st->pollUd;
+                        waitInvert = st->waitInvert;
+                    }
+                    break;
+
+                case Detail::CoroWaitKind::Child:
+                    ready = (!st->childWait || st->childWait->GetStatus() != CoroStatus::Running);
+                    break;
+
+                default:
+                    ready = true;
+                    break;
+            }
         }
 
-        try {
-            h.resume();
-        } catch (...) {
-            st->exception = std::current_exception();
-            st->status.store(static_cast<uint8_t>(CoroStatus::Faulted), std::memory_order_release);
-            SX_LOG_ERROR(kCoroLogTag, "Unhandled exception while resuming Unity coroutine.");
+        bool boundDead = false;
+        bool faulted   = false;
+
+        if (hasBound && !st->boundObject.IsAlive()) {
+            boundDead = true;
+        }
+
+        if (!boundDead && needPoll && !st->cancelRequested.load(std::memory_order_acquire)) {
+            SX_TRY {
+                const bool res = pollFn(pollUd);
+                ready = waitInvert ? !res : res;
+            } SX_CATCH_ALL {
+#if SX_HAS_EXCEPTIONS
+                st->exception = std::current_exception();
+#endif
+                faulted       = true;
+            }
+        }
+
+        if (!boundDead && !faulted && ready && !st->cancelRequested.load(std::memory_order_acquire)) {
+            Detail::StdCoroHandle<> h{};
+            {
+                std::lock_guard lock(mutex_);
+                if (!st->cancelRequested.load(std::memory_order_acquire) &&
+                    st->GetStatus() == CoroStatus::Running &&
+                    st->handle && !st->handle.done()) {
+                    st->ClearWait();
+                    h = st->handle;
+                }
+            }
+            if (h) {
+                SX_TRY {
+                    h.resume();
+                } SX_CATCH_ALL {
+#if SX_HAS_EXCEPTIONS
+                    st->exception = std::current_exception();
+#endif
+                    faulted       = true;
+                    SX_LOG_ERROR(kCoroLogTag, "Unhandled exception while resuming Unity coroutine.");
+                }
+            }
         }
 
         bool finished = false;
@@ -339,19 +374,27 @@ private:
             std::lock_guard lock(mutex_);
             st->inStep.store(false, std::memory_order_release);
 
-            const bool canceled = st->cancelRequested.load(std::memory_order_acquire);
+            const bool canceled = boundDead || st->cancelRequested.load(std::memory_order_acquire);
             if (canceled) {
+                st->cancelRequested.store(true, std::memory_order_release);
                 st->status.store(static_cast<uint8_t>(CoroStatus::Canceled), std::memory_order_release);
                 childToCancel = st->childWait;
-            }
-
-            const CoroStatus cur = st->GetStatus();
-            if (canceled || cur != CoroStatus::Running || !st->handle || st->handle.done()) {
-                if (!canceled && cur == CoroStatus::Running) {
-                    st->status.store(static_cast<uint8_t>(CoroStatus::Completed), std::memory_order_release);
-                }
                 RemoveLocked(st.get());
                 finished = true;
+            } else if (faulted) {
+                st->status.store(static_cast<uint8_t>(CoroStatus::Faulted), std::memory_order_release);
+                childToCancel = st->childWait;
+                RemoveLocked(st.get());
+                finished = true;
+            } else {
+                const CoroStatus cur = st->GetStatus();
+                if (cur != CoroStatus::Running || !st->handle || st->handle.done()) {
+                    if (cur == CoroStatus::Running) {
+                        st->status.store(static_cast<uint8_t>(CoroStatus::Completed), std::memory_order_release);
+                    }
+                    RemoveLocked(st.get());
+                    finished = true;
+                }
             }
         }
 
@@ -361,6 +404,7 @@ private:
         if (finished) {
             st->DestroyFrame();
         }
+        return finished;
     }
 
     mutable std::mutex                              mutex_;

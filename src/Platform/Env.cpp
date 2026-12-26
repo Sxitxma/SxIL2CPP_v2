@@ -213,11 +213,22 @@ int FindElfBuildIdCallback(struct dl_phdr_info* info, size_t /*size*/, void* dat
                 break;
             }
             const size_t nameOff = off + sizeof(ElfW(Nhdr));
-            const size_t descOff = nameOff + AlignUpSize(static_cast<size_t>(nhdr.n_namesz), noteAlign);
-            const size_t nextOff = descOff + AlignUpSize(static_cast<size_t>(nhdr.n_descsz), noteAlign);
-            if (descOff < nameOff || nextOff < descOff || descOff + nhdr.n_descsz > segSize) {
+            if (static_cast<size_t>(nhdr.n_namesz) > segSize - nameOff) {
                 break;
             }
+            const size_t alignedName = AlignUpSize(static_cast<size_t>(nhdr.n_namesz), noteAlign);
+            if (alignedName < static_cast<size_t>(nhdr.n_namesz) || alignedName > segSize - nameOff) {
+                break;
+            }
+            const size_t descOff = nameOff + alignedName;
+            if (static_cast<size_t>(nhdr.n_descsz) > segSize - descOff) {
+                break;
+            }
+            const size_t alignedDesc = AlignUpSize(static_cast<size_t>(nhdr.n_descsz), noteAlign);
+            if (alignedDesc < static_cast<size_t>(nhdr.n_descsz) || alignedDesc > segSize - descOff) {
+                break;
+            }
+            const size_t nextOff = descOff + alignedDesc;
 
             if (nhdr.n_type == NT_GNU_BUILD_ID &&
                 nhdr.n_namesz == 4u &&
@@ -658,6 +669,7 @@ std::string ModuleBuildId(ModuleHandle mod) {
     if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(base), dos)) return {};
     if (dos.e_magic != IMAGE_DOS_SIGNATURE) return {};
     if (dos.e_lfanew <= 0 || dos.e_lfanew > 0x10000000L) return {};
+    if (static_cast<uintptr_t>(dos.e_lfanew) > (~static_cast<uintptr_t>(0u) - base)) return {};
 
     const uintptr_t ntAddr = base + static_cast<uintptr_t>(dos.e_lfanew);
     uint32_t ntSig = 0u;

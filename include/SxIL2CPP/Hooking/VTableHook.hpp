@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Core/Types.hpp"
+#include "../Platform/Platform.hpp"
 
 #include <cstddef>
 #include <utility>
@@ -19,7 +20,7 @@ namespace Sx::Hook {
 // -----------------------------------------------------------------------------
 class VTableHook {
 public:
-    constexpr VTableHook() noexcept = default;
+    VTableHook() noexcept = default;
     ~VTableHook() noexcept { Restore(); }
 
     VTableHook(const VTableHook&)            = delete;
@@ -80,7 +81,7 @@ public:
 
     template <typename FnPtr>
     [[nodiscard]] FnPtr Original() const noexcept {
-        return reinterpret_cast<FnPtr>(originalPtr_);
+        return reinterpret_cast<FnPtr>(reinterpret_cast<uintptr_t>(SX_SIGN_PAC_FN(originalPtr_)));
     }
 
     [[nodiscard]] explicit operator bool() const noexcept { return installed_; }

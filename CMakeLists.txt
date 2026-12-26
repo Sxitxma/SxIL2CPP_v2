@@ -65,9 +65,14 @@ function(_sx_apply_target_defaults target_name)
     )
     if(MSVC)
         target_compile_options(${target_name} PRIVATE
-            $<$<COMPILE_LANGUAGE:CXX>:/W4 /EHsc>
+            $<$<COMPILE_LANGUAGE:CXX>:/W4>
             $<$<COMPILE_LANGUAGE:C>:/W3>
         )
+        if(NOT "${CMAKE_CXX_FLAGS}" MATCHES "(/EHs-|_HAS_EXCEPTIONS=0)")
+            target_compile_options(${target_name} PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:/EHsc>
+            )
+        endif()
         if(SX_WARNINGS_AS_ERRORS)
             target_compile_options(${target_name} PRIVATE
                 $<$<COMPILE_LANGUAGE:CXX>:/WX>
@@ -77,6 +82,11 @@ function(_sx_apply_target_defaults target_name)
         target_compile_options(${target_name} PRIVATE
             $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic>
         )
+        if(ANDROID AND NOT "${CMAKE_CXX_FLAGS}" MATCHES "-fno-exceptions")
+            target_compile_options(${target_name} PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>
+            )
+        endif()
         if(SX_WARNINGS_AS_ERRORS)
             target_compile_options(${target_name} PRIVATE
                 $<$<COMPILE_LANGUAGE:CXX>:-Werror>
@@ -91,35 +101,51 @@ endfunction()
 macro(_sx_configure_dobby)
     if(SX_DOBBY_PREBUILT_DIR)
         set(_SX_DOBBY_CANDIDATES "")
-        if(ANDROID AND ANDROID_ABI)
-            list(APPEND _SX_DOBBY_CANDIDATES "${SX_DOBBY_PREBUILT_DIR}/${ANDROID_ABI}/libdobby.a")
-        endif()
-        if(_SX_IS_IOS AND CMAKE_OSX_ARCHITECTURES)
-            list(APPEND _SX_DOBBY_CANDIDATES
-                "${SX_DOBBY_PREBUILT_DIR}/${CMAKE_OSX_ARCHITECTURES}/libdobby.a"
-                "${SX_DOBBY_PREBUILT_DIR}/ios/${CMAKE_OSX_ARCHITECTURES}/libdobby.a"
-                "${SX_DOBBY_PREBUILT_DIR}/ios/libdobby.a"
-            )
-        endif()
-        if(CMAKE_SYSTEM_PROCESSOR)
-            list(APPEND _SX_DOBBY_CANDIDATES
-                "${SX_DOBBY_PREBUILT_DIR}/${CMAKE_SYSTEM_PROCESSOR}/libdobby.a"
-                "${SX_DOBBY_PREBUILT_DIR}/linux-${CMAKE_SYSTEM_PROCESSOR}/libdobby.a"
-            )
-            if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(amd64|AMD64|x86_64|x64)$")
+        get_filename_component(_SX_DOBBY_DIR_NAME "${SX_DOBBY_PREBUILT_DIR}" NAME)
+        if(ANDROID)
+            if(ANDROID_ABI)
                 list(APPEND _SX_DOBBY_CANDIDATES
-                    "${SX_DOBBY_PREBUILT_DIR}/x86_64/libdobby.a"
-                    "${SX_DOBBY_PREBUILT_DIR}/x64/libdobby.a"
+                    "${SX_DOBBY_PREBUILT_DIR}/${ANDROID_ABI}/libdobby.a"
+                    "${SX_DOBBY_PREBUILT_DIR}/android/${ANDROID_ABI}/libdobby.a"
                 )
-            elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-                list(APPEND _SX_DOBBY_CANDIDATES
-                    "${SX_DOBBY_PREBUILT_DIR}/aarch64/libdobby.a"
-                    "${SX_DOBBY_PREBUILT_DIR}/arm64/libdobby.a"
-                    "${SX_DOBBY_PREBUILT_DIR}/arm64-v8a/libdobby.a"
-                )
+                if(_SX_DOBBY_DIR_NAME STREQUAL "${ANDROID_ABI}")
+                    list(APPEND _SX_DOBBY_CANDIDATES "${SX_DOBBY_PREBUILT_DIR}/libdobby.a")
+                endif()
+            else()
+                list(APPEND _SX_DOBBY_CANDIDATES "${SX_DOBBY_PREBUILT_DIR}/libdobby.a")
             endif()
+        elseif(_SX_IS_IOS)
+            if(CMAKE_OSX_ARCHITECTURES)
+                list(APPEND _SX_DOBBY_CANDIDATES
+                    "${SX_DOBBY_PREBUILT_DIR}/${CMAKE_OSX_ARCHITECTURES}/libdobby.a"
+                    "${SX_DOBBY_PREBUILT_DIR}/ios/${CMAKE_OSX_ARCHITECTURES}/libdobby.a"
+                )
+                if(_SX_DOBBY_DIR_NAME STREQUAL "${CMAKE_OSX_ARCHITECTURES}" OR _SX_DOBBY_DIR_NAME STREQUAL "ios")
+                    list(APPEND _SX_DOBBY_CANDIDATES "${SX_DOBBY_PREBUILT_DIR}/libdobby.a")
+                endif()
+            endif()
+            list(APPEND _SX_DOBBY_CANDIDATES "${SX_DOBBY_PREBUILT_DIR}/ios/libdobby.a")
+        else()
+            if(CMAKE_SYSTEM_PROCESSOR)
+                list(APPEND _SX_DOBBY_CANDIDATES
+                    "${SX_DOBBY_PREBUILT_DIR}/${CMAKE_SYSTEM_PROCESSOR}/libdobby.a"
+                    "${SX_DOBBY_PREBUILT_DIR}/linux-${CMAKE_SYSTEM_PROCESSOR}/libdobby.a"
+                )
+                if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(amd64|AMD64|x86_64|x64)$")
+                    list(APPEND _SX_DOBBY_CANDIDATES
+                        "${SX_DOBBY_PREBUILT_DIR}/x86_64/libdobby.a"
+                        "${SX_DOBBY_PREBUILT_DIR}/x64/libdobby.a"
+                    )
+                elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+                    list(APPEND _SX_DOBBY_CANDIDATES
+                        "${SX_DOBBY_PREBUILT_DIR}/aarch64/libdobby.a"
+                        "${SX_DOBBY_PREBUILT_DIR}/arm64/libdobby.a"
+                        "${SX_DOBBY_PREBUILT_DIR}/arm64-v8a/libdobby.a"
+                    )
+                endif()
+            endif()
+            list(APPEND _SX_DOBBY_CANDIDATES "${SX_DOBBY_PREBUILT_DIR}/libdobby.a")
         endif()
-        list(APPEND _SX_DOBBY_CANDIDATES "${SX_DOBBY_PREBUILT_DIR}/libdobby.a")
 
         set(_SX_DOBBY_LIB "")
         foreach(_cand IN LISTS _SX_DOBBY_CANDIDATES)
@@ -141,14 +167,21 @@ macro(_sx_configure_dobby)
             set_target_properties(dobby_static PROPERTIES
                 IMPORTED_LOCATION "${_SX_DOBBY_LIB}"
                 INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dobby/include"
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dobby/include"
             )
         endif()
         list(APPEND SX_HOOK_LIBS dobby_static)
     else()
+        set(DOBBY_DEBUG_EXPLICIT ON)
         set(DOBBY_DEBUG OFF CACHE BOOL "" FORCE)
         set(DOBBY_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
         set(DOBBY_BUILD_TEST OFF CACHE BOOL "" FORCE)
         add_subdirectory(third_party/dobby EXCLUDE_FROM_ALL)
+        if(TARGET dobby_static)
+            target_include_directories(dobby_static SYSTEM INTERFACE
+                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dobby/include"
+            )
+        endif()
         list(APPEND SX_HOOK_LIBS dobby_static)
     endif()
 endmacro()
@@ -297,7 +330,7 @@ if(SX_ENABLE_HOOKS)
             list(APPEND SX_HOOK_PUBLIC_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/titanox/include")
         endif()
 
-    elseif(ANDROID OR UNIX)
+    elseif(ANDROID OR (UNIX AND NOT APPLE))
         _sx_configure_dobby()
     endif()
 endif()
@@ -311,6 +344,11 @@ if(SX_HOOK_PUBLIC_INCLUDES)
 endif()
 if(SX_HOOK_LIBS)
     target_link_libraries(SxIL2CPP_Hooks PUBLIC ${SX_HOOK_LIBS})
+    if(TARGET dobby_static)
+        target_include_directories(SxIL2CPP_Hooks SYSTEM PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dobby/include"
+        )
+    endif()
 endif()
 
 # -----------------------------------------------------------------------------
@@ -484,6 +522,15 @@ if(SX_HEADER_HYGIENE_TESTS)
 #if defined(_THREAD_) || defined(_GLIBCXX_THREAD) || defined(_LIBCPP_THREAD)
 #error \"Header hygiene violation: leaked <thread> into public header!\"
 #endif
+#if defined(_MUTEX_) || defined(_GLIBCXX_MUTEX) || defined(_LIBCPP_MUTEX)
+#error \"Header hygiene violation: leaked <mutex> into public header!\"
+#endif
+#if defined(_ELF_H) || defined(_SYS_ELF_H)
+#error \"Header hygiene violation: leaked <elf.h> into public header!\"
+#endif
+#if defined(_MACHO_LOADER_H_)
+#error \"Header hygiene violation: leaked <mach-o/loader.h> into public header!\"
+#endif
 #if (!defined(SX_ENABLE_COROUTINES) || !SX_ENABLE_COROUTINES) && (defined(_COROUTINE_) || defined(_GLIBCXX_COROUTINE) || defined(_LIBCPP_COROUTINE))
 #error \"Header hygiene violation: leaked <coroutine> while SX_ENABLE_COROUTINES == 0!\"
 #endif
@@ -493,7 +540,7 @@ if(SX_HEADER_HYGIENE_TESTS)
 "
     )
 
-    set(_SX_HYGIENE_HEADERS core api system unity hooks inspector dumper include)
+    set(_SX_HYGIENE_HEADERS core api system unity hooks inspector dumper binary diagnostics devbridge include)
     set(_SX_HYGIENE_SOURCES "")
     foreach(_hdr IN LISTS _SX_HYGIENE_HEADERS)
         set(_extra_check "")
@@ -543,12 +590,18 @@ int Check_${_hdr}() noexcept { return 0; }
     endif()
     # Deliberately ZERO target_include_directories: proves relative includes work without -I!
     if(MSVC)
-        target_compile_options(SxIL2CPP_HeaderHygiene PRIVATE /W4 /EHsc)
+        target_compile_options(SxIL2CPP_HeaderHygiene PRIVATE /W4)
+        if(NOT "${CMAKE_CXX_FLAGS}" MATCHES "(/EHs-|_HAS_EXCEPTIONS=0)")
+            target_compile_options(SxIL2CPP_HeaderHygiene PRIVATE /EHsc)
+        endif()
         if(SX_WARNINGS_AS_ERRORS)
             target_compile_options(SxIL2CPP_HeaderHygiene PRIVATE /WX)
         endif()
     else()
         target_compile_options(SxIL2CPP_HeaderHygiene PRIVATE -Wall -Wextra -Wpedantic)
+        if(ANDROID AND NOT "${CMAKE_CXX_FLAGS}" MATCHES "-fno-exceptions")
+            target_compile_options(SxIL2CPP_HeaderHygiene PRIVATE -fexceptions)
+        endif()
         if(SX_WARNINGS_AS_ERRORS)
             target_compile_options(SxIL2CPP_HeaderHygiene PRIVATE -Werror)
         endif()
@@ -556,7 +609,7 @@ int Check_${_hdr}() noexcept { return 0; }
 endif()
 
 # -----------------------------------------------------------------------------
-# Optional Portable Tests (Windows, Linux, macOS)
+# Optional Portable Tests (Windows, Linux; iOS via cross-compile)
 # -----------------------------------------------------------------------------
 if(SX_BUILD_TESTS)
     # Standard mock runtime (plain il2cpp_* exports; adapts ABI via SX_MOCK_PROFILE)
@@ -568,6 +621,9 @@ if(SX_BUILD_TESTS)
         CXX_EXTENSIONS OFF
         POSITION_INDEPENDENT_CODE ON
     )
+    if(WIN32)
+        set_target_properties(MockGameAssembly PROPERTIES PREFIX "")
+    endif()
     if(MSVC)
         target_compile_options(MockGameAssembly PRIVATE /W4 /EHsc)
         if(SX_WARNINGS_AS_ERRORS)
@@ -575,6 +631,9 @@ if(SX_BUILD_TESTS)
         endif()
     else()
         target_compile_options(MockGameAssembly PRIVATE -Wall -Wextra)
+        if(ANDROID AND NOT "${CMAKE_CXX_FLAGS}" MATCHES "-fno-exceptions")
+            target_compile_options(MockGameAssembly PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+        endif()
         if(SX_WARNINGS_AS_ERRORS)
             target_compile_options(MockGameAssembly PRIVATE -Werror)
         endif()
@@ -590,6 +649,9 @@ if(SX_BUILD_TESTS)
         CXX_EXTENSIONS OFF
         POSITION_INDEPENDENT_CODE ON
     )
+    if(WIN32)
+        set_target_properties(MockGameAssemblyObf PROPERTIES PREFIX "")
+    endif()
     if(MSVC)
         target_compile_options(MockGameAssemblyObf PRIVATE /W4 /EHsc)
         if(SX_WARNINGS_AS_ERRORS)
@@ -597,6 +659,9 @@ if(SX_BUILD_TESTS)
         endif()
     else()
         target_compile_options(MockGameAssemblyObf PRIVATE -Wall -Wextra)
+        if(ANDROID AND NOT "${CMAKE_CXX_FLAGS}" MATCHES "-fno-exceptions")
+            target_compile_options(MockGameAssemblyObf PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+        endif()
         if(SX_WARNINGS_AS_ERRORS)
             target_compile_options(MockGameAssemblyObf PRIVATE -Werror)
         endif()
@@ -624,6 +689,9 @@ if(SX_BUILD_TESTS)
         endif()
     else()
         target_compile_options(SxIL2CPP_v2_Tests PRIVATE -Wall -Wextra)
+        if(ANDROID AND NOT "${CMAKE_CXX_FLAGS}" MATCHES "-fno-exceptions")
+            target_compile_options(SxIL2CPP_v2_Tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+        endif()
         if(SX_WARNINGS_AS_ERRORS)
             target_compile_options(SxIL2CPP_v2_Tests PRIVATE -Werror)
         endif()
@@ -658,6 +726,9 @@ if(SX_BUILD_TESTS)
             endif()
         else()
             target_compile_options(SxIL2CPP_v2_TitanoxTests PRIVATE -Wall -Wextra)
+            if(ANDROID AND NOT "${CMAKE_CXX_FLAGS}" MATCHES "-fno-exceptions")
+                target_compile_options(SxIL2CPP_v2_TitanoxTests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+            endif()
             if(SX_WARNINGS_AS_ERRORS)
                 target_compile_options(SxIL2CPP_v2_TitanoxTests PRIVATE -Werror)
             endif()

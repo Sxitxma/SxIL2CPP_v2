@@ -152,8 +152,9 @@ std::string_view UnicodeStringToUtf8Stack(const SxUnicodeString* us,
 #endif
 
 enum class WatchStatus : uint8_t {
-    Pending = 0,
-    Ready   = 1,
+    Pending    = 0,
+    Ready      = 1,
+    Dispatched = 2,
 };
 
 struct WatchEntry {
@@ -167,20 +168,10 @@ struct WatchEntry {
     ModuleHandle            resolved{};
 };
 
-struct ReadyDispatch {
-    uint64_t             id       = 0u;
-    ModuleLoadedCallback cb       = nullptr;
-    void*                userData = nullptr;
-    ModuleHandle         mod{};
-};
-
 struct WatcherState {
     // Lock ordering (strict DAG — never invert):
-    //   regMutex -> OS loader/dyld lock -> mutex
+    //   OS loader/dyld lock -> mutex
     //   NEVER hold `mutex` while invoking user callbacks or OS loader APIs.
-#if SX_PLATFORM_WINDOWS || SX_PLATFORM_IOS
-    std::mutex              regMutex;
-#endif
     std::mutex              mutex;
     std::condition_variable cv;
     std::condition_variable doneCv;
@@ -193,22 +184,25 @@ struct WatcherState {
     uint64_t                inFlightId       = 0u;
     uint64_t                dispatchThreadId = 0u;
 
+    std::atomic<size_t>     activeWatchCount{0u};
     std::atomic<uint64_t>   nextId{1u};
     std::atomic<bool>       shutdownRegistered{false};
 
 #if SX_PLATFORM_WINDOWS
-    PVOID                            ldrCookie       = nullptr;
-    SxLdrUnregisterDllNotificationFn ldrUnregisterFn = nullptr;
-    std::atomic<bool>                eventDriven{false};
+    // 0 = Unregistered, 1 = Transitioning, 2 = Registered (lock-free: avoids ABBA with LdrpLoaderLock).
+    std::atomic<uint8_t>                          ldrRegState{0u};
+    std::atomic<PVOID>                            ldrCookie{nullptr};
+    std::atomic<SxLdrUnregisterDllNotificationFn> ldrUnregisterFn{nullptr};
+    std::atomic<bool>                             eventDriven{false};
 #elif SX_PLATFORM_IOS
-    bool                             dyldRegistered  = false;
+    std::atomic<bool>                             dyldRegistered{false};
 #endif
 
     ~WatcherState() {
-        Shutdown();
+        Shutdown(true);
     }
 
-    void Shutdown() noexcept;
+    void Shutdown(bool fromDestructor = false) noexcept;
 };
 
 WatcherState& State() noexcept {
@@ -217,7 +211,7 @@ WatcherState& State() noexcept {
 }
 
 void ShutdownModuleWatcherHook() {
-    State().Shutdown();
+    State().Shutdown(false);
 }
 
 #if SX_PLATFORM_WINDOWS
@@ -226,6 +220,11 @@ VOID CALLBACK LdrDllNotificationCallback(ULONG                           reason,
                                          const SxLdrDllNotificationData* data,
                                          PVOID                           /*context*/) {
     if (reason != kLdrDllNotificationReasonLoaded || data == nullptr || data->Loaded.DllBase == nullptr) {
+        return;
+    }
+
+    auto& st = State();
+    if (st.activeWatchCount.load(std::memory_order_acquire) == 0u) {
         return;
     }
 
@@ -244,8 +243,7 @@ VOID CALLBACK LdrDllNotificationCallback(ULONG                           reason,
         reinterpret_cast<uintptr_t>(data->Loaded.DllBase),
     };
 
-    auto& st      = State();
-    bool  matched = false;
+    bool matched = false;
     {
         std::lock_guard lock(st.mutex);
         for (WatchEntry& entry : st.entries) {
@@ -266,50 +264,69 @@ VOID CALLBACK LdrDllNotificationCallback(ULONG                           reason,
 }
 
 bool EnsureWindowsLdrNotification(WatcherState& st) noexcept {
-    std::lock_guard regLock(st.regMutex);
-    if (st.ldrCookie != nullptr) {
+    if (st.ldrRegState.load(std::memory_order_acquire) == 2u) {
         return true;
+    }
+
+    uint8_t expected = 0u;
+    if (!st.ldrRegState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel)) {
+        return expected == 2u;
     }
 
     HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
     if (ntdll == nullptr) {
+        st.ldrRegState.store(0u, std::memory_order_release);
         return false;
     }
 
     auto regFn = reinterpret_cast<SxLdrRegisterDllNotificationFn>(
-        ::GetProcAddress(ntdll, "LdrRegisterDllNotification"));
+        reinterpret_cast<void*>(::GetProcAddress(ntdll, "LdrRegisterDllNotification")));
     auto unregFn = reinterpret_cast<SxLdrUnregisterDllNotificationFn>(
-        ::GetProcAddress(ntdll, "LdrUnregisterDllNotification"));
+        reinterpret_cast<void*>(::GetProcAddress(ntdll, "LdrUnregisterDllNotification")));
     if (regFn == nullptr || unregFn == nullptr) {
+        st.ldrRegState.store(0u, std::memory_order_release);
         return false;
     }
 
     PVOID cookie = nullptr;
     const LONG status = regFn(0u, &LdrDllNotificationCallback, nullptr, &cookie);
     if (status < 0 || cookie == nullptr) {
+        st.ldrRegState.store(0u, std::memory_order_release);
         return false;
     }
 
-    st.ldrCookie       = cookie;
-    st.ldrUnregisterFn = unregFn;
+    st.ldrCookie.store(cookie, std::memory_order_release);
+    st.ldrUnregisterFn.store(unregFn, std::memory_order_release);
     st.eventDriven.store(true, std::memory_order_release);
+    st.ldrRegState.store(2u, std::memory_order_release);
     return true;
 }
 
 void UnregisterWindowsLdrNotification(WatcherState& st) noexcept {
-    std::lock_guard regLock(st.regMutex);
-    if (st.ldrCookie != nullptr && st.ldrUnregisterFn != nullptr) {
-        (void)st.ldrUnregisterFn(st.ldrCookie);
+    uint8_t expected = 2u;
+    if (!st.ldrRegState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel)) {
+        return;
     }
-    st.ldrCookie       = nullptr;
-    st.ldrUnregisterFn = nullptr;
+
     st.eventDriven.store(false, std::memory_order_release);
+    PVOID cookie = st.ldrCookie.exchange(nullptr, std::memory_order_acq_rel);
+    auto  unregFn = st.ldrUnregisterFn.exchange(nullptr, std::memory_order_acq_rel);
+    if (cookie != nullptr && unregFn != nullptr) {
+        (void)unregFn(cookie);
+    }
+    st.ldrRegState.store(0u, std::memory_order_release);
 }
 
 #elif SX_PLATFORM_IOS
 
 void DyldAddImageCallback(const struct mach_header* mh, intptr_t /*vmaddr_slide*/) {
     if (mh == nullptr) {
+        return;
+    }
+
+    auto& st = State();
+    // Fast lock-free exit when no watches are pending (skips 400+ initial dyld image dladdr calls).
+    if (st.activeWatchCount.load(std::memory_order_acquire) == 0u) {
         return;
     }
 
@@ -322,8 +339,7 @@ void DyldAddImageCallback(const struct mach_header* mh, intptr_t /*vmaddr_slide*
     const std::string_view imgPath(dlInfo.dli_fname);
     const ModuleHandle     mod{nullptr, reinterpret_cast<uintptr_t>(mh)};
 
-    auto& st      = State();
-    bool  matched = false;
+    bool matched = false;
     {
         std::lock_guard lock(st.mutex);
         for (WatchEntry& entry : st.entries) {
@@ -343,30 +359,53 @@ void DyldAddImageCallback(const struct mach_header* mh, intptr_t /*vmaddr_slide*
 }
 
 void EnsureIosDyldRegistration(WatcherState& st) noexcept {
-    std::lock_guard regLock(st.regMutex);
-    if (st.dyldRegistered) {
-        return;
+    if (!st.dyldRegistered.exchange(true, std::memory_order_acq_rel)) {
+        _dyld_register_func_for_add_image(&DyldAddImageCallback);
     }
-    st.dyldRegistered = true;
-    _dyld_register_func_for_add_image(&DyldAddImageCallback);
 }
 
 #endif
 
-void DispatchReadyCallbacks(WatcherState& st, const std::vector<ReadyDispatch>& batch) noexcept {
-    for (const ReadyDispatch& item : batch) {
+void DispatchReadyCallbacks(WatcherState& st, const std::vector<uint64_t>& readyIds) noexcept {
+    for (const uint64_t itemId : readyIds) {
+        ModuleLoadedCallback cb       = nullptr;
+        void*                userData = nullptr;
+        ModuleHandle         mod{};
         {
             std::lock_guard lock(st.mutex);
-            st.inFlightId       = item.id;
-            st.dispatchThreadId = CurrentThreadId();
+            if (st.stopping) {
+                return;
+            }
+            bool found = false;
+            for (size_t i = 0u; i < st.entries.size(); ++i) {
+                if (st.entries[i].id == itemId) {
+                    cb       = st.entries[i].cb;
+                    userData = st.entries[i].userData;
+                    mod      = st.entries[i].resolved;
+                    st.entries.erase(st.entries.begin() + static_cast<ptrdiff_t>(i));
+                    st.activeWatchCount.store(st.entries.size(), std::memory_order_release);
+                    st.inFlightId       = itemId;
+                    st.dispatchThreadId = CurrentThreadId();
+                    found               = true;
+                    break;
+                }
+            }
+            if (!found) {
+                // Cancelled via CancelModuleWatch before callback execution began.
+                continue;
+            }
         }
 
-        if (item.cb != nullptr) {
+        if (cb != nullptr) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
             try {
-                item.cb(item.mod, item.userData);
+                cb(mod, userData);
             } catch (...) {
                 SX_LOG_ERROR("ModuleWatcher", "Unhandled exception in ModuleLoadedCallback.");
             }
+#else
+            cb(mod, userData);
+#endif
         }
 
         {
@@ -383,11 +422,11 @@ void WorkerLoop(WatcherState* st) {
     constexpr uint32_t kMaxBackoffMs = 50u;
     uint32_t           backoffMs     = kMinBackoffMs;
 
-    std::vector<ReadyDispatch>                   readyBatch;
+    std::vector<uint64_t>                         readyIds;
     std::vector<std::pair<uint64_t, std::string>> pollSnapshot;
 
     for (;;) {
-        readyBatch.clear();
+        readyIds.clear();
         pollSnapshot.clear();
         bool needPoll = false;
 
@@ -396,6 +435,7 @@ void WorkerLoop(WatcherState* st) {
 
             for (;;) {
                 if (st->stopping) {
+                    st->workerRunning = false;
                     return;
                 }
 
@@ -406,36 +446,42 @@ void WorkerLoop(WatcherState* st) {
 
                 const auto now = SteadyClock::now();
 
-                // Harvest Ready entries and timed-out Pending entries.
-                for (size_t i = 0u; i < st->entries.size(); ) {
-                    WatchEntry& e = st->entries[i];
+                // Mark Ready and timed-out Pending entries as Dispatched (retaining them in
+                // st->entries until DispatchReadyCallbacks atomically transitions to inFlightId
+                // so CancelModuleWatch never misses a queued item).
+                for (WatchEntry& e : st->entries) {
+                    if (e.status == WatchStatus::Dispatched) {
+                        readyIds.push_back(e.id);
+                        continue;
+                    }
                     if (e.status == WatchStatus::Ready) {
-                        readyBatch.push_back(ReadyDispatch{e.id, e.cb, e.userData, e.resolved});
-                        st->entries.erase(st->entries.begin() + static_cast<ptrdiff_t>(i));
+                        e.status = WatchStatus::Dispatched;
+                        readyIds.push_back(e.id);
                         continue;
                     }
                     if (e.hasDeadline && now >= e.deadline) {
-                        readyBatch.push_back(ReadyDispatch{e.id, e.cb, e.userData, ModuleHandle{}});
-                        st->entries.erase(st->entries.begin() + static_cast<ptrdiff_t>(i));
+                        e.status   = WatchStatus::Dispatched;
+                        e.resolved = ModuleHandle{};
+                        readyIds.push_back(e.id);
                         continue;
                     }
-                    ++i;
                 }
 
-                if (!readyBatch.empty()) {
+                if (!readyIds.empty()) {
                     break;
                 }
 
                 if (st->entries.empty()) {
-                    backoffMs = kMinBackoffMs;
-                    st->cv.wait(lock);
-                    continue;
+                    // Exit cleanly when idle so zero background threads remain active during
+                    // gameplay or at DLL_PROCESS_DETACH / process exit.
+                    st->workerRunning = false;
+                    return;
                 }
 
                 bool                    hasSoonest = false;
                 SteadyClock::time_point soonest{};
                 for (const WatchEntry& e : st->entries) {
-                    if (e.hasDeadline && (!hasSoonest || e.deadline < soonest)) {
+                    if (e.status == WatchStatus::Pending && e.hasDeadline && (!hasSoonest || e.deadline < soonest)) {
                         soonest    = e.deadline;
                         hasSoonest = true;
                     }
@@ -466,6 +512,7 @@ void WorkerLoop(WatcherState* st) {
 
                 const std::cv_status waitRes = st->cv.wait_until(lock, wakeAt);
                 if (st->stopping) {
+                    st->workerRunning = false;
                     return;
                 }
                 if (waitRes == std::cv_status::timeout && !st->entries.empty()) {
@@ -496,64 +543,91 @@ void WorkerLoop(WatcherState* st) {
                 }
 
                 std::lock_guard lock(st->mutex);
-                for (size_t i = 0u; i < st->entries.size(); ++i) {
-                    if (st->entries[i].id == id) {
-                        readyBatch.push_back(ReadyDispatch{
-                            st->entries[i].id,
-                            st->entries[i].cb,
-                            st->entries[i].userData,
-                            mod,
-                        });
-                        st->entries.erase(st->entries.begin() + static_cast<ptrdiff_t>(i));
+                for (WatchEntry& e : st->entries) {
+                    if (e.id == id && e.status == WatchStatus::Pending) {
+                        e.status   = WatchStatus::Dispatched;
+                        e.resolved = mod;
+                        readyIds.push_back(e.id);
                         break;
                     }
                 }
             }
         }
 
-        if (!readyBatch.empty()) {
-            DispatchReadyCallbacks(*st, readyBatch);
+        if (!readyIds.empty()) {
+            DispatchReadyCallbacks(*st, readyIds);
         }
     }
 }
 
-void EnsureWorkerStartedLocked(WatcherState& st) {
+void EnsureWorkerStartedLocked(WatcherState& st, std::thread& outRetiredWorker) {
     if (!st.workerRunning) {
+        if (st.worker.joinable()) {
+            outRetiredWorker = std::move(st.worker);
+        }
         st.stopping      = false;
         st.worker        = std::thread(&WorkerLoop, &st);
         st.workerRunning = true;
     }
 }
 
-void WatcherState::Shutdown() noexcept {
+void WatcherState::Shutdown(bool fromDestructor) noexcept {
     std::thread toJoin;
+    bool        selfShutdown = false;
     {
         std::lock_guard lock(mutex);
         entries.clear();
+        activeWatchCount.store(0u, std::memory_order_release);
         stopping = true;
-        if (workerRunning && worker.joinable()) {
-            if (worker.get_id() != std::this_thread::get_id()) {
-                toJoin        = std::move(worker);
+        if (worker.joinable()) {
+            if (worker.get_id() == std::this_thread::get_id()) {
+                // Invoked from inside a ModuleLoadedCallback running on worker: detach
+                // and leave `stopping == true` so WorkerLoop exits on callback return.
+                worker.detach();
                 workerRunning = false;
+                selfShutdown  = true;
+            } else {
+#if SX_PLATFORM_WINDOWS
+                if (fromDestructor) {
+                    // Never block inside std::thread::join() during static destruction under
+                    // the Windows loader lock (DLL_PROCESS_DETACH / ExitProcess).
+                    worker.detach();
+                    workerRunning = false;
+                } else
+#else
+                (void)fromDestructor;
+#endif
+                {
+                    toJoin        = std::move(worker);
+                    workerRunning = false;
+                }
             }
+        } else {
+            workerRunning = false;
         }
     }
     cv.notify_all();
 
     if (toJoin.joinable()) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
             toJoin.join();
         } catch (...) {
         }
+#else
+        toJoin.join();
+#endif
     }
 
-    {
+    if (!selfShutdown) {
         std::lock_guard lock(mutex);
         stopping = false;
     }
 
 #if SX_PLATFORM_WINDOWS
-    UnregisterWindowsLdrNotification(*this);
+    if (!fromDestructor) {
+        UnregisterWindowsLdrNotification(*this);
+    }
 #endif
 }
 
@@ -576,11 +650,15 @@ ModuleWatchHandle WatchModule(std::string_view     moduleName,
 
     // Fast path: module is already loaded — invoke callback immediately without spawning a thread.
     if (const ModuleHandle loaded = GetLoadedModule(moduleName); loaded.Valid()) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
         try {
             cb(loaded, userData);
         } catch (...) {
             SX_LOG_ERROR("ModuleWatcher", "Unhandled exception in immediate ModuleLoadedCallback.");
         }
+#else
+        cb(loaded, userData);
+#endif
         return ModuleWatchHandle{id};
     }
 
@@ -591,7 +669,10 @@ ModuleWatchHandle WatchModule(std::string_view     moduleName,
     EnsureIosDyldRegistration(st);
 #endif
 
+    std::thread retiredWorker;
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
     try {
+#endif
         WatchEntry entry{};
         entry.id         = id;
         entry.moduleName = std::string(moduleName);
@@ -605,14 +686,31 @@ ModuleWatchHandle WatchModule(std::string_view     moduleName,
         {
             std::lock_guard lock(st.mutex);
             st.entries.push_back(std::move(entry));
+            st.activeWatchCount.store(st.entries.size(), std::memory_order_release);
             st.resetBackoff = true;
-            EnsureWorkerStartedLocked(st);
+            EnsureWorkerStartedLocked(st, retiredWorker);
         }
         st.cv.notify_all();
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
     } catch (...) {
+        if (retiredWorker.joinable()) {
+            try { retiredWorker.join(); } catch (...) {}
+        }
         SX_LOG_ERROR("ModuleWatcher", "Failed to register watch for module '%.*s'.",
                      static_cast<int>(moduleName.size()), moduleName.data());
         return {};
+    }
+#endif
+
+    if (retiredWorker.joinable()) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
+        try {
+            retiredWorker.join();
+        } catch (...) {
+        }
+#else
+        retiredWorker.join();
+#endif
     }
 
     // Re-check after registration in case the module finished loading during setup.
@@ -623,17 +721,22 @@ ModuleWatchHandle WatchModule(std::string_view     moduleName,
             for (size_t i = 0u; i < st.entries.size(); ++i) {
                 if (st.entries[i].id == id) {
                     st.entries.erase(st.entries.begin() + static_cast<ptrdiff_t>(i));
+                    st.activeWatchCount.store(st.entries.size(), std::memory_order_release);
                     claimed = true;
                     break;
                 }
             }
         }
         if (claimed) {
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
             try {
                 cb(loaded, userData);
             } catch (...) {
                 SX_LOG_ERROR("ModuleWatcher", "Unhandled exception in post-register ModuleLoadedCallback.");
             }
+#else
+            cb(loaded, userData);
+#endif
         }
     }
 
@@ -652,6 +755,7 @@ void CancelModuleWatch(ModuleWatchHandle handle) noexcept {
     for (size_t i = 0u; i < st.entries.size(); ++i) {
         if (st.entries[i].id == handle.id) {
             st.entries.erase(st.entries.begin() + static_cast<ptrdiff_t>(i));
+            st.activeWatchCount.store(st.entries.size(), std::memory_order_release);
             st.cv.notify_all();
             return;
         }

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -33,18 +34,49 @@ struct ClassCacheKey {
     }
 };
 
+struct ClassCacheKeyView {
+    const Il2CppImage* image = nullptr;
+    std::string_view   name{};
+};
+
 struct ClassCacheKeyHash {
-    size_t operator()(const ClassCacheKey& key) const noexcept {
-        const size_t h1 = std::hash<const void*>{}(key.image);
-        const size_t h2 = std::hash<std::string_view>{}(key.name);
+    using is_transparent = void;
+
+    [[nodiscard]] static size_t HashParts(const Il2CppImage* img, std::string_view nm) noexcept {
+        const size_t h1 = std::hash<const void*>{}(img);
+        const size_t h2 = std::hash<std::string_view>{}(nm);
         constexpr size_t kGoldenRatio = static_cast<size_t>(0x9e3779b97f4a7c15ULL);
         return h1 ^ (h2 + kGoldenRatio + (h1 << 6) + (h1 >> 2));
+    }
+
+    size_t operator()(const ClassCacheKey& key) const noexcept {
+        return HashParts(key.image, key.name);
+    }
+
+    size_t operator()(const ClassCacheKeyView& key) const noexcept {
+        return HashParts(key.image, key.name);
+    }
+};
+
+struct ClassCacheKeyEqual {
+    using is_transparent = void;
+
+    bool operator()(const ClassCacheKey& a, const ClassCacheKey& b) const noexcept {
+        return a.image == b.image && a.name == b.name;
+    }
+
+    bool operator()(const ClassCacheKey& a, const ClassCacheKeyView& b) const noexcept {
+        return a.image == b.image && a.name == b.name;
+    }
+
+    bool operator()(const ClassCacheKeyView& a, const ClassCacheKey& b) const noexcept {
+        return a.image == b.image && a.name == b.name;
     }
 };
 
 std::shared_mutex g_imageCacheMutex;
 std::unordered_map<std::string, const Il2CppImage*, StringHash, std::equal_to<>> g_imageByNameCache;
-std::unordered_map<ClassCacheKey, Il2CppClass*, ClassCacheKeyHash> g_classByNameCache;
+std::unordered_map<ClassCacheKey, Il2CppClass*, ClassCacheKeyHash, ClassCacheKeyEqual> g_classByNameCache;
 std::once_flag g_imageHookOnce;
 
 void ClearImageCaches() {
@@ -74,6 +106,43 @@ std::string_view StripDllSuffix(std::string_view s) noexcept {
         return s.substr(0, s.size() - 4);
     }
     return s;
+}
+
+Il2CppClass* ClassFromNameView(const Exports& ex,
+                               const Il2CppImage* img,
+                               std::string_view ns,
+                               std::string_view name) {
+    if (!img || !ex.il2cpp_class_from_name) return nullptr;
+    char nsStack[256];
+    char nameStack[256];
+    std::string nsHeap;
+    std::string nameHeap;
+
+    const char* nsCStr = "";
+    if (!ns.empty()) {
+        if (ns.size() < sizeof(nsStack)) {
+            std::memcpy(nsStack, ns.data(), ns.size());
+            nsStack[ns.size()] = '\0';
+            nsCStr = nsStack;
+        } else {
+            nsHeap.assign(ns);
+            nsCStr = nsHeap.c_str();
+        }
+    }
+
+    const char* nameCStr = "";
+    if (!name.empty()) {
+        if (name.size() < sizeof(nameStack)) {
+            std::memcpy(nameStack, name.data(), name.size());
+            nameStack[name.size()] = '\0';
+            nameCStr = nameStack;
+        } else {
+            nameHeap.assign(name);
+            nameCStr = nameHeap.c_str();
+        }
+    }
+
+    return ex.il2cpp_class_from_name(img, nsCStr, nameCStr);
 }
 
 Il2CppClass* ResolveClassByNameUncached(const Il2CppImage* img, std::string_view fullName) {
@@ -106,16 +175,11 @@ Il2CppClass* ResolveClassByNameUncached(const Il2CppImage* img, std::string_view
     // 2. Try standard "Namespace.Name" split at the last '.'
     const size_t lastDot = fullName.rfind('.');
     if (lastDot == std::string_view::npos) {
-        std::string nameStr(fullName);
-        return ex.il2cpp_class_from_name(img, "", nameStr.c_str());
+        return ClassFromNameView(ex, img, {}, fullName);
     }
 
-    {
-        std::string nsStr(fullName.substr(0, lastDot));
-        std::string nameStr(fullName.substr(lastDot + 1));
-        if (Il2CppClass* direct = ex.il2cpp_class_from_name(img, nsStr.c_str(), nameStr.c_str())) {
-            return direct;
-        }
+    if (Il2CppClass* direct = ClassFromNameView(ex, img, fullName.substr(0, lastDot), fullName.substr(lastDot + 1))) {
+        return direct;
     }
 
     // 3. Nested class using '.' separator: "Namespace.Outer.Inner" or "Outer.Inner"
@@ -124,16 +188,14 @@ Il2CppClass* ResolveClassByNameUncached(const Il2CppImage* img, std::string_view
     while (split != std::string_view::npos) {
         const std::string_view prefix = fullName.substr(0, split);
         const size_t prefixDot = prefix.rfind('.');
-        std::string nsStr;
-        std::string outerName;
-        if (prefixDot == std::string_view::npos) {
-            outerName.assign(prefix);
-        } else {
-            nsStr.assign(prefix.substr(0, prefixDot));
-            outerName.assign(prefix.substr(prefixDot + 1));
-        }
+        const std::string_view nsView = (prefixDot == std::string_view::npos)
+                                            ? std::string_view{}
+                                            : prefix.substr(0, prefixDot);
+        const std::string_view outerView = (prefixDot == std::string_view::npos)
+                                               ? prefix
+                                               : prefix.substr(prefixDot + 1);
 
-        if (Il2CppClass* outer = ex.il2cpp_class_from_name(img, nsStr.c_str(), outerName.c_str())) {
+        if (Il2CppClass* outer = ClassFromNameView(ex, img, nsView, outerView)) {
             Class cur(outer);
             size_t pos = split + 1;
             while (pos < fullName.size() && cur.Valid()) {
@@ -165,7 +227,12 @@ Image Image::Find(std::string_view name) {
 
     {
         std::shared_lock lock(g_imageCacheMutex);
-        if (auto it = g_imageByNameCache.find(name); it != g_imageByNameCache.end()) {
+#if defined(__cpp_lib_generic_unordered_lookup) && (__cpp_lib_generic_unordered_lookup >= 201811L)
+        const auto it = g_imageByNameCache.find(name);
+#else
+        const auto it = g_imageByNameCache.find(std::string(name));
+#endif
+        if (it != g_imageByNameCache.end()) {
             return Image(it->second);
         }
     }
@@ -278,20 +345,21 @@ Sx::Class Image::ClassAt(size_t index) const noexcept {
 Sx::Class Image::GetClass(std::string_view ns, std::string_view name) const {
     if (!raw_ || name.empty()) return {};
     const Exports& ex = GetExports();
-    if (!ex.il2cpp_class_from_name) return {};
-    std::string nsStr(ns);
-    std::string nameStr(name);
-    return Sx::Class(ex.il2cpp_class_from_name(raw_, nsStr.c_str(), nameStr.c_str()));
+    return Sx::Class(ClassFromNameView(ex, raw_, ns, name));
 }
 
 Sx::Class Image::Class(std::string_view fullName) const {
     if (!raw_ || fullName.empty()) return {};
     EnsureShutdownHookRegistered();
 
-    ClassCacheKey key{raw_, std::string(fullName)};
+#if defined(__cpp_lib_generic_unordered_lookup) && (__cpp_lib_generic_unordered_lookup >= 201811L)
+    const ClassCacheKeyView lookupKey{raw_, fullName};
+#else
+    const ClassCacheKey lookupKey{raw_, std::string(fullName)};
+#endif
     {
         std::shared_lock lock(g_imageCacheMutex);
-        if (auto it = g_classByNameCache.find(key); it != g_classByNameCache.end()) {
+        if (auto it = g_classByNameCache.find(lookupKey); it != g_classByNameCache.end()) {
             return Sx::Class(it->second);
         }
     }
@@ -300,7 +368,7 @@ Sx::Class Image::Class(std::string_view fullName) const {
     Il2CppClass* resolved = ResolveClassByNameUncached(raw_, fullName);
     if (resolved) {
         std::unique_lock lock(g_imageCacheMutex);
-        g_classByNameCache.emplace(std::move(key), resolved);
+        g_classByNameCache.emplace(ClassCacheKey{raw_, std::string(fullName)}, resolved);
     }
     return Sx::Class(resolved);
 }

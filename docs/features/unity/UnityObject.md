@@ -52,8 +52,9 @@ if (manager) {
 | API | What it does |
 | --- | --- |
 | `UnityObject::IsAlive()` / `operator bool()` | Returns `true` only if both the C# object and native `m_CachedPtr` are non-null. |
+| `UnityObject::IsAliveSafe()` | Fault-safe (`SafeMem::ReadNoFault`) liveness check for unverified or potentially stale pointers. |
 | `UnityObject::Valid()` | Checks only that the C# pointer is non-null (does not check `m_CachedPtr`). |
-| `UnityObject::CachedPtr()` | Returns Unity's underlying native `m_CachedPtr` pointer. |
+| `UnityObject::CachedPtr()` | Reads Unity's native `m_CachedPtr` pointer safely via `SafeMem::ReadNoFault`. |
 | `UnityObject::Name()` / `SetName(name)` | Gets or sets `UnityEngine.Object.name`. |
 | `UnityObject::InstanceId()` | Returns Unity's unique instance ID (`GetInstanceID()`). |
 | `UnityObject::Destroy(delay)` | Schedules object destruction after `delay` seconds. |
@@ -65,7 +66,7 @@ if (manager) {
 
 ## Good to Know
 
-- A destroyed Unity object still has a non-null C# wrapper (`Valid() == true`) while its native `m_CachedPtr` is null. Always check `IsAlive()` (or `if (obj)`) before using it.
+- A destroyed Unity object still has a non-null C# wrapper (`Valid() == true`) while its native `m_CachedPtr` is null. Always check `IsAlive()` (or `if (obj)`) before using it — `IsAliveSafe()` is also available directly on `Transform`, `Component` (`Behaviour`), `GameObject`, and `Camera`.
 - Store `UnityObjectPtr<T>` instead of raw `UnityObject` or `GameObject` handles across frames so Unity can free old scenes cleanly.
 - Call `Destroy()`, `SetName()`, and `DontDestroyOnLoad()` on the Unity main thread.
 

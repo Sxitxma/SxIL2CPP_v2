@@ -30,7 +30,7 @@ Each Unity helper below has its own short guide with quick examples. For the ful
 
 | API | What it does |
 | --- | --- |
-| `UnityObject::IsAlive()` / `operator bool()` | Returns `true` only if both the C# object and native `m_CachedPtr` are alive |
+| `UnityObject::IsAlive()` / `IsAliveSafe()` / `operator bool()` | Returns `true` only if both the C# object and native `m_CachedPtr` are alive (`IsAliveSafe()` uses `SafeMem::ReadNoFault` on untrusted pointers) |
 | `Name()`, `SetName()`, `InstanceId()`, `Destroy()`, `DestroyImmediate()`, `DontDestroyOnLoad()` | Common `UnityEngine.Object` helpers |
 | `UnityObjectPtr<T>` (`Reset`, `IsAlive`, `LockAlive`) | Weak GC reference + alive check; `LockAlive()` pins the object in a `LockedUnityObject<T>` |
 | `LockedUnityObject<T>` (`Valid`, `Get`, `Raw`) | Move-only guard keeping the object pinned while you use `locked.Get()` |
@@ -57,10 +57,10 @@ void CacheAndUsePlayer(Sx::Unity::GameObject found) {
 
 | Type | Key methods |
 | --- | --- |
-| `GameObject` | `Find`, `FindByPath`, `FindObjectsByType(cls, includeInactive)`, `GetTransform`, `GetComponent`, `GetComponentsInChildren`, `ActiveInHierarchy`, `SetActive`, `Layer`, `Tag` |
-| `Transform` | `Position`/`SetPosition`, `LocalPosition`, `Rotation`/`SetRotation`, `EulerAngles`, `LocalScale`, `Forward`/`Right`/`Up`, `Parent`/`SetParent`, `ChildCount`, `GetChild`, `Find`, `GetGameObject` |
-| `Component` / `Behaviour` | `GetTransform`, `GetGameObject`, `Tag`; `Behaviour` adds `Enabled`, `SetEnabled`, `IsActiveAndEnabled` |
-| `Camera` | `Main`, `Current`, `AllCamerasCount`, `CaptureProjection(originTopLeft, dpiScale)`, `HasTargetTexture`, `FieldOfView`/`SetFieldOfView`, `WorldToScreenPoint`, `GetTransform` |
+| `GameObject` | `IsAlive`, `IsAliveSafe`, `Find`, `FindByPath`, `FindObjectsByType(cls, includeInactive)`, `GetTransform`, `GetComponent`, `GetComponentsInChildren`, `ActiveInHierarchy`, `SetActive`, `Layer`, `Tag` |
+| `Transform` | `IsAlive`, `IsAliveSafe`, `Position`/`SetPosition`, `LocalPosition`, `Rotation`/`SetRotation`, `EulerAngles`, `LocalScale`, `Forward`/`Right`/`Up`, `Parent`/`SetParent`, `ChildCount`, `GetChild`, `Find`, `GetGameObject` |
+| `Component` / `Behaviour` | `IsAlive`, `IsAliveSafe`, `GetTransform`, `GetGameObject`, `Tag`; `Behaviour` adds `Enabled`, `SetEnabled`, `IsActiveAndEnabled` |
+| `Camera` | `IsAlive`, `IsAliveSafe`, `Main`, `Current`, `AllCamerasCount`, `CaptureProjection(originTopLeft, dpiScale)`, `HasTargetTexture`, `FieldOfView`/`SetFieldOfView`, `WorldToScreenPoint`, `GetTransform` |
 | `Time` / `SceneManager` | `Time`: `DeltaTime`, `TimeScale`/`SetTimeScale`, `FrameCount`; `Scene`/`SceneManager`: `ActiveScene`, `ActiveSceneName`, `SceneCount`, `SceneAt`, `LoadScene`, `GetRootGameObjects` |
 
 **Must know:** Call `Engine.hpp` methods on Unity's main thread (e.g. inside `Lifecycle::OnFrame` or `Sx::Dispatcher::RunSync` from `Core/UnityDispatcher.hpp`). `GameObject::FindByPath("Root/Child")` finds inactive objects too; cache `Camera::Main()` in `UnityObjectPtr<Camera>` on Unity `<2020.2`.

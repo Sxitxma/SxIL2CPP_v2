@@ -7,59 +7,12 @@
 namespace zz {
 namespace arm {
 
-// thumb1/thumb2 pseudo label type, only support Thumb1-Ldr | Thumb2-Ldr
-enum ref_label_type_t { kThumb1Ldr, kThumb2LiteralLdr };
-
 // custom thumb pseudo label for thumb/thumb2
-class ThumbPseudoLabel : public PseudoLabel {
+using ThumbPseudoLabel = PseudoLabel;
+
+class ThumbRelocLabelEntry : public RelocDataLabel {
 public:
-  ThumbPseudoLabel(addr_t addr) : PseudoLabel(addr) {
-  }
-
-  // fix the instruction which not link to the label yet.
-  void link_confused_instructions(CodeBuffer *buffer) {
-    CodeBuffer *_buffer;
-    if (buffer)
-      _buffer = buffer;
-
-    for (auto &ref_label_insn : ref_insts) {
-      // instruction offset to label
-      thumb2_inst_t insn = _buffer->LoadThumb2Inst(ref_label_insn.pc_offset);
-      thumb1_inst_t insn1 = _buffer->LoadThumb1Inst(ref_label_insn.pc_offset);
-      thumb1_inst_t insn2 = _buffer->LoadThumb1Inst(ref_label_insn.pc_offset + sizeof(thumb1_inst_t));
-
-      switch (ref_label_insn.link_type) {
-      case kThumb1Ldr: {
-        UNREACHABLE();
-      } break;
-      case kThumb2LiteralLdr: {
-        int64_t pc = ref_label_insn.pc_offset + Thumb_PC_OFFSET;
-        assert(pc % 4 == 0);
-        int32_t imm12 = pos() - pc;
-
-        if (imm12 > 0) {
-          set_bit(insn1, 7, 1);
-        } else {
-          set_bit(insn1, 7, 0);
-          imm12 = -imm12;
-        }
-        set_bits(insn2, 0, 11, imm12);
-        _buffer->RewriteThumb1Inst(ref_label_insn.pc_offset, insn1);
-        _buffer->RewriteThumb1Inst(ref_label_insn.pc_offset + Thumb1_INST_LEN, insn2);
-
-        DEBUG_LOG("[thumb label link] insn offset %d link offset %d", ref_label_insn.pc_offset, imm12);
-      } break;
-      default:
-        UNREACHABLE();
-        break;
-      }
-    }
-  }
-};
-
-class ThumbRelocLabelEntry : public ThumbPseudoLabel, public RelocDataLabel {
-public:
-  ThumbRelocLabelEntry(bool is_pc_register) : RelocDataLabel(), ThumbPseudoLabel(0), is_pc_register_(is_pc_register) {
+  ThumbRelocLabelEntry(bool is_pc_register) : RelocDataLabel(), is_pc_register_(is_pc_register) {
   }
 
   template <typename T> static ThumbRelocLabelEntry *withData(T value, bool is_pc_register) {
@@ -245,19 +198,19 @@ public:
   }
 
   void T2_Ldr(Register rt, ThumbPseudoLabel *label) {
-    if (label->pos()) {
-      int offset = label->pos() - buffer_->buffer_size();
+    if (label->pos) {
+      int offset = label->pos - buffer_->size();
       t2_ldr(rt, MemOperand(pc, offset));
     } else {
       // record this ldr, and fix later.
-      label->link_to(kThumb2LiteralLdr, buffer_->buffer_size());
+      label->link_to(kThumb2LiteralLdr, buffer_->size());
       t2_ldr(rt, MemOperand(pc, 0));
     }
   }
 
   void AlignThumbNop() {
-    addr32_t pc = this->code_buffer()->buffer_size() + (uintptr_t)GetRealizedAddress();
-    if (pc % Thumb2_INST_LEN) {
+    addr32_t pc_val = this->code_buffer()->size() + (uintptr_t)GetRealizedAddress();
+    if (pc_val % Thumb2_INST_LEN) {
       t1_nop();
     } else {
     }
@@ -266,7 +219,7 @@ public:
   // ---
 
   void bindLabel(ThumbPseudoLabel *label) {
-    const addr_t bound_pc = buffer_->buffer_size();
+    const addr_t bound_pc = buffer_->size();
     label->bind_to(bound_pc);
     // If some instructions have been wrote, before the label bound, we need link these `confused` instructions
     if (label->has_confused_instructions()) {

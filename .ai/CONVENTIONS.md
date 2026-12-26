@@ -4,7 +4,7 @@
 
 - **C++ Standard:** C++20 (`-std=c++20` / `/std:c++20`).
 - **Warning Level:** Must compile with **zero warnings** at `/W4 /WX` (MSVC `x64` & `Win32`) and `-Wall -Wextra -Wpedantic -Werror` (Clang/GCC).
-- **Exceptions & RTTI:** Never require RTTI in public headers (use zero-RTTI tag addresses like `SignaturePool<Sig>::kTag`). `Core/Result.hpp` must compile cleanly under `-fno-exceptions` / `/EHs-c- /D_HAS_EXCEPTIONS=0`. Prefer `bool`, `std::optional`, `Sx::Result<T, Error>`, or status enums over throwing across IL2CPP/hook boundaries.
+- **Exceptions & RTTI:** Never require RTTI in public headers (use zero-RTTI tag addresses like `SignaturePool<Sig>::kTag`). The entire library must compile cleanly under `-fno-exceptions` and `/EHs-c- /D_HAS_EXCEPTIONS=0` — guard internal exception blocks with `SX_HAS_EXCEPTIONS`, `SX_TRY`, and `SX_CATCH_ALL` (`Platform/Platform.hpp`). Prefer `bool`, `std::optional`, `Sx::Result<T, Error>`, or status enums over throwing across IL2CPP/hook boundaries.
 - **Variadic Macros:** Use standard C++20 `__VA_OPT__(,) __VA_ARGS__` (with `_MSVC_TRADITIONAL` fallback for default MSVC without `/Zc:preprocessor`). Never use GNU `##__VA_ARGS__`.
 
 ---
@@ -15,7 +15,7 @@
 |---|---|
 | `config.h` | User-editable platform, architecture, iOS mode, and feature toggles |
 | `include.h` | Single drop-in header + `namespace Sx` ergonomic aliases |
-| `core.h` .. `dumper.h` | 7 modular umbrella headers (`core`, `api`, `system`, `unity`, `hooks`, `inspector`, `dumper`) |
+| `core.h` .. `devbridge.h` | 10 modular umbrella headers (`core`, `api`, `system`, `unity`, `hooks`, `inspector`, `dumper`, `binary`, `diagnostics`, `devbridge`) |
 | `include/SxIL2CPP/` | 77 thin public C++20 `.hpp` headers across 12 subsystems |
 | `src/` | 64 `.cpp` implementation files + internal `DumperEngine.hpp` |
 | `third_party/` | Cleanly vendored static backends (`minhook/`, `dobby/`, `titanox/`) |
@@ -23,7 +23,8 @@
 | `scripts/` | Dobby prebuild helpers (`prebuild_dobby.sh`, `prebuild_dobby.ps1`) |
 | `build/` | `Android.mk`, `Application.mk`, `SxIL2CPP_v2.theos.mk` |
 | `tests/` | Portable 4-profile `MockGameAssembly.cpp` & `TestRunner.cpp` |
-| `docs/` | 9 user-facing documentation guides |
+| `docs/` | Standalone human documentation (`APIReference.md` + 80 `docs/features/` pages + 9 overview guides + 4 `docs/setup/` OS guides; zero `obsidian_vault/` links) |
+| `obsidian_vault/` | AI-only internal knowledge graph (105 files: deep header/ABI notes, MOCs, recipes, JSON Canvas) |
 | `.ai/` | Persistent AI handoff memory (`ARCHITECTURE.md`, `CONVENTIONS.md`, `GOTCHAS.md`, `WORKLOG.md`) |
 
 ---
@@ -57,7 +58,7 @@
    - OS SDK headers: `<windows.h>`, `<winsock2.h>`, `<dlfcn.h>`, `<mach/mach.h>`, `<elf.h>`, `<mach-o/loader.h>`, `<unistd.h>`, `<sys/*>`.
    - Third-party hooking headers: `MinHook.h`, `dobby.h`, `titanox_hook.h`.
    - Heavy STL headers: `<iostream>`, `<sstream>`, `<fstream>`, `<regex>`, `<thread>`, `<mutex>`.
-   - `<functional>` in hot/core headers (`Result.hpp`, `DebugChecks.hpp`, `Bindings.hpp`, `Mirror.hpp`, `Query.hpp`, `Lifecycle.hpp`, `Snapshot.hpp`, `HookHub.hpp`, `SmartRouter.hpp`, `Binary/*.hpp`, `Diagnostics/*.hpp`, `DevBridge.hpp`, `Collections.hpp`, `ModernTypes.hpp`).
+   - `<functional>` in hot/core headers (`Exports.hpp`, `CacheRegistry.hpp`, `UnityDispatcher.hpp`, `Result.hpp`, `DebugChecks.hpp`, `Bindings.hpp`, `Mirror.hpp`, `Query.hpp`, `Lifecycle.hpp`, `Snapshot.hpp`, `HookHub.hpp`, `SmartRouter.hpp`, `Binary/*.hpp`, `Diagnostics/*.hpp`, `DevBridge.hpp`, `Collections.hpp`, `ModernTypes.hpp`).
    - `<coroutine>` whenever `SX_ENABLE_COROUTINES == 0`.
 4. `dumper.h` / `Dumper/*.hpp` must NEVER include `Core/`, `API/`, or `System/` headers.
 5. Never allocate `std::string` or call throwing operations inside `noexcept` functions (`Log.cpp`, `DynLib.cpp`, `Exports.cpp`).

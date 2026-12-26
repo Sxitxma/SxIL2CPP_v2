@@ -44,6 +44,7 @@ public:
     [[nodiscard]] constexpr Il2CppObject* Raw() const noexcept { return raw_; }
     [[nodiscard]] constexpr bool Valid() const noexcept { return raw_ != nullptr; }
     [[nodiscard]] bool IsAlive() const noexcept { return UnityObject(raw_).IsAlive(); }
+    [[nodiscard]] bool IsAliveSafe() const noexcept { return UnityObject(raw_).IsAliveSafe(); }
     [[nodiscard]] explicit operator bool() const noexcept { return IsAlive(); }
     [[nodiscard]] constexpr bool operator==(const Transform& other) const noexcept { return raw_ == other.raw_; }
 
@@ -95,6 +96,7 @@ public:
     [[nodiscard]] constexpr Il2CppObject* Raw() const noexcept { return raw_; }
     [[nodiscard]] constexpr bool Valid() const noexcept { return raw_ != nullptr; }
     [[nodiscard]] bool IsAlive() const noexcept { return UnityObject(raw_).IsAlive(); }
+    [[nodiscard]] bool IsAliveSafe() const noexcept { return UnityObject(raw_).IsAliveSafe(); }
     [[nodiscard]] explicit operator bool() const noexcept { return IsAlive(); }
     [[nodiscard]] constexpr bool operator==(const Component& other) const noexcept { return raw_ == other.raw_; }
 
@@ -162,6 +164,7 @@ public:
     [[nodiscard]] constexpr Il2CppObject* Raw() const noexcept { return raw_; }
     [[nodiscard]] constexpr bool Valid() const noexcept { return raw_ != nullptr; }
     [[nodiscard]] bool IsAlive() const noexcept { return UnityObject(raw_).IsAlive(); }
+    [[nodiscard]] bool IsAliveSafe() const noexcept { return UnityObject(raw_).IsAliveSafe(); }
     [[nodiscard]] explicit operator bool() const noexcept { return IsAlive(); }
     [[nodiscard]] constexpr bool operator==(const GameObject& other) const noexcept { return raw_ == other.raw_; }
 
@@ -209,6 +212,7 @@ public:
     [[nodiscard]] constexpr Il2CppObject* Raw() const noexcept { return raw_; }
     [[nodiscard]] constexpr bool Valid() const noexcept { return raw_ != nullptr; }
     [[nodiscard]] bool IsAlive() const noexcept { return UnityObject(raw_).IsAlive(); }
+    [[nodiscard]] bool IsAliveSafe() const noexcept { return UnityObject(raw_).IsAliveSafe(); }
     [[nodiscard]] explicit operator bool() const noexcept { return IsAlive(); }
     [[nodiscard]] constexpr bool operator==(const Camera& other) const noexcept { return raw_ == other.raw_; }
 

@@ -2,7 +2,7 @@
 
 `Sx::Tracer` records call counts and timings for managed C# methods by swapping `MethodInfo::invoker_method`, using zero hardware hook slots and zero executable code patches. Use it to profile Unity callbacks (`Update`, `Start`, `LateUpdate`), find frame spikes, and export timelines for Perfetto or Chrome Tracing.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/diagnostics.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_TRACER 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Diagnostics/Tracer.hpp`
 

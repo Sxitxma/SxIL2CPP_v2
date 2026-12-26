@@ -25,7 +25,7 @@ platforms:
 
 ## Plain-English Overview
 
-`Platform.hpp` sits immediately above `config.h` and supplies compile-time architecture width (`SX_PTR_SIZE`), compiler identification and inlining attributes (`SX_FORCEINLINE`, `SX_NOINLINE`), `constexpr` C++ platform predicates (`Sx::Platform::IsWindows`, `IsAndroid`, `IsIOS`, `IsLinux`, `IsPosix`, `Is64Bit`, `HasPac`, `PointerSize`), and **ARM64e Pointer Authentication (PAC)** helpers (`SX_STRIP_PAC`, `SX_SIGN_PAC_FN`).
+`Platform.hpp` sits immediately above `config.h` and supplies compile-time architecture width (`SX_PTR_SIZE`), compiler identification and inlining attributes (`SX_FORCEINLINE`, `SX_NOINLINE`), exception-portability macros (`SX_HAS_EXCEPTIONS`, `SX_TRY`, `SX_CATCH_ALL` for `-fno-exceptions` and `/EHs-c-` builds), `constexpr` C++ platform predicates (`Sx::Platform::IsWindows`, `IsAndroid`, `IsIOS`, `IsLinux`, `IsPosix`, `Is64Bit`, `HasPac`, `PointerSize`), and **ARM64e Pointer Authentication (PAC)** helpers (`SX_STRIP_PAC`, `SX_SIGN_PAC_FN`).
 
 Because `constexpr` flags work inside `if constexpr (...)`, both library internals and user mods can branch on platform/architecture without preprocessor `#if` spaghetti while guaranteeing dead branches are eliminated at compile time.
 
@@ -55,6 +55,8 @@ Because `constexpr` flags work inside `if constexpr (...)`, both library interna
 | `SX_COMPILER_GCC` | `1` on `__GNUC__` (non-Clang), else `0` | Detects GNU GCC. |
 | `SX_FORCEINLINE` | `__forceinline` (MSVC) / `__attribute__((always_inline)) inline` (Clang/GCC) | Forces function inlining for hot-path accessors. |
 | `SX_NOINLINE` | `__declspec(noinline)` (MSVC) / `__attribute__((noinline))` (Clang/GCC) | Prevents inlining (critical for SEH / `sigsetjmp` frames in [SafeMem](SafeMem.md)). |
+| `SX_HAS_EXCEPTIONS` | `1` when C++ exceptions are active, else `0` | Detects `-fno-exceptions`, `/EHs-c-` (`!_CPPUNWIND`), and `_HAS_EXCEPTIONS=0`. |
+| `SX_TRY` / `SX_CATCH_ALL` | `try` / `catch (...)` when `SX_HAS_EXCEPTIONS == 1`; `if constexpr (true)` / `else` when `0` | Warning-free (zero MSVC `C4702`) exception-portability guards used across all subsystems. |
 | `SX_HAS_PAC` | `1` iff `__has_feature(ptrauth_calls)`, else `0` | Enables `<ptrauth.h>` PAC stripping and signing on Apple `arm64e` toolchains. |
 
 ### 2. Compile-Time `constexpr` Predicates (`namespace Sx::Platform`)

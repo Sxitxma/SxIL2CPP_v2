@@ -71,7 +71,7 @@ void OnModUnloaded() {
 | `Sx::CancelInitAsync()` | Cancels a pending `InitAsync` and waits if its callback is currently running. |
 | `Sx::Shutdown()` | Runs all registered shutdown hooks (`CacheRegistry`), clears caches/bindings, and resets state. |
 | `Sx::IsInitialized()` | Returns `true` after successful init and before `Shutdown()`. |
-| `Sx::ModuleBase()` / `Sx::Module()` / `Sx::RawDomain()` | Accessors for the loaded runtime base address, `ModuleHandle`, and raw `Il2CppDomain*`. |
+| `Sx::ModuleBase()` / `Sx::Module()` / `Sx::RawDomain()` | Accessors for the loaded runtime base address, `Platform::ModuleHandle` (returned by value), and raw `Il2CppDomain*`. |
 
 ## Good to Know
 

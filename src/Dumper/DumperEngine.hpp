@@ -36,6 +36,15 @@
 	#define SXD_HAS_PAC 0
 #endif
 
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || \
+    (defined(_MSC_VER) && defined(_CPPUNWIND) && (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0))
+	#define SXD_TRY try
+	#define SXD_CATCH_ALL catch (...)
+#else
+	#define SXD_TRY if constexpr (true)
+	#define SXD_CATCH_ALL else
+#endif
+
 namespace Sx::Dumper::Engine
 {
 	/************** OPAQUE RUNTIME HANDLES **************/
@@ -244,6 +253,20 @@ namespace Sx::Dumper::Engine
 			return i - 1;
 		return len;
 	}
+	inline void* SignPacCodePtr(void* ptr) noexcept
+	{
+		if (!ptr)
+			return nullptr;
+#if SXD_HAS_PAC
+		return ptrauth_sign_unauthenticated(
+		    ptrauth_strip(ptr, ptrauth_key_function_pointer),
+		    ptrauth_key_function_pointer,
+		    0);
+#else
+		return ptr;
+#endif
+	}
+
 	// MethodInfo::methodPointer has been the first member in every IL2CPP version
 	inline uintptr_t MethodPointer(const RtMethod* method) noexcept
 	{
@@ -255,7 +278,11 @@ namespace Sx::Dumper::Engine
 #if SXD_HAS_PAC
 		ptr = ptrauth_strip(ptr, ptrauth_key_function_pointer);
 #endif
-		return reinterpret_cast<uintptr_t>(ptr);
+		uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+#if SX_ARCH_ARM32
+		addr &= ~static_cast<uintptr_t>(1u);
+#endif
+		return addr;
 	}
 
 	inline const char* PlatformName() noexcept
@@ -441,6 +468,7 @@ namespace Sx::Dumper::Engine
 	OPT(const RtClass*, image_get_class, (const RtImage*, size_t))                                                     \
 	OPT(const RtImage*, get_corlib, ())                                                                                \
 	OPT(bool, type_is_byref, (const RtType*))                                                                          \
+	OPT(RtClass*, type_get_class_or_element_class, (const RtType*))                                                    \
 	OPT(RtClass*, class_get_declaring_type, (RtClass*))                                                                \
 	OPT(uint32_t, class_get_data_size, (const RtClass*))                                                               \
 	OPT(int32_t, class_instance_size, (RtClass*))                                                                      \
@@ -545,12 +573,16 @@ namespace Sx::Dumper::Engine
 	// Kind of the underlying type of an enum class (I4 when the game doesn't export il2cpp_class_enum_basetype)
 	uint32_t EnumBaseKind(const Api& api, RtClass* enumClass);
 
-	// Reads the constant value of a literal field into an 8-byte zeroed buffer (strings: an RtString*)
+	// Resolve a type's defining RtClass without forcing runtime Il2CppClass inflation on uninflated GenericInsts.
+	RtClass* GetTypeClassNoInflate(const Api& api, const RtType* type);
+
+	// Reads the constant value of a validated scalar/string literal field into an 8-byte result (strings: RtString*)
 	uint64_t ReadLiteral(const Api& api, RtField* field);
 
 	// Sign/zero-extends the first bytes of `raw` according to an integer kind (I1..U8, Char, Boolean)
 	bool IsIntegerKind(uint32_t kind) noexcept;
 	bool IsSignedKind(uint32_t kind) noexcept;
+	bool CanReadScalarLiteralKind(uint32_t kind) noexcept;
 	int64_t AsSigned(uint64_t raw, uint32_t kind) noexcept;
 	uint64_t AsUnsigned(uint64_t raw, uint32_t kind) noexcept;
 

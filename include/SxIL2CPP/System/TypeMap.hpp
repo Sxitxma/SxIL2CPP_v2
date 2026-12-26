@@ -8,8 +8,17 @@
 #include "../Core/Exports.hpp"
 #include "../Core/Types.hpp"
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
+
+namespace Sx {
+
+using ShutdownHookFn = void (*)();
+void RegisterShutdownHook(ShutdownHookFn fn) noexcept;
+
+} // namespace Sx
 
 namespace Sx::Unity {
 
@@ -76,6 +85,49 @@ struct IsDictionaryHandle<Dictionary<K, V>> : std::true_type {
     if (!ex.il2cpp_array_class_get) return {};
     return Sx::Class(ex.il2cpp_array_class_get(elementClass.Raw(), 1));
 }
+
+// Lock-free cache for well-known UnityEngine classes resolved by ToIl2CppClass<T>(),
+// cleared automatically on Sx::Shutdown().
+class UnityWellKnownTypeCache {
+public:
+    static constexpr size_t kSlotCount = 14u;
+
+    static UnityWellKnownTypeCache& Instance() noexcept {
+        static UnityWellKnownTypeCache cache;
+        return cache;
+    }
+
+    [[nodiscard]] Sx::Class Resolve(size_t slot, const char* name) {
+        if (slot >= kSlotCount) return {};
+        if (Il2CppClass* cached = slots_[slot].load(std::memory_order_acquire)) {
+            return Sx::Class(cached);
+        }
+        if (!hookRegistered_.exchange(true, std::memory_order_acq_rel)) {
+            ::Sx::RegisterShutdownHook(&OnShutdown);
+        }
+        const Sx::Image core = Sx::Image::UnityCore();
+        if (!core.Valid()) return {};
+        const Sx::Class cls = core.GetClass("UnityEngine", name);
+        if (cls.Valid()) {
+            slots_[slot].store(cls.Raw(), std::memory_order_release);
+        }
+        return cls;
+    }
+
+    void Clear() noexcept {
+        for (auto& s : slots_) {
+            s.store(nullptr, std::memory_order_release);
+        }
+    }
+
+private:
+    static void OnShutdown() {
+        Instance().Clear();
+    }
+
+    std::atomic<Il2CppClass*> slots_[kSlotCount]{};
+    std::atomic<bool>         hookRegistered_{false};
+};
 
 } // namespace Detail
 
@@ -181,33 +233,33 @@ template <typename T>
         const Sx::Class args[2] = {kCls, vCls};
         return dictDef.Inflate(args);
     } else if constexpr (std::is_same_v<Clean, Sx::Unity::UnityObject>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Object");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(0u, "Object");
     } else if constexpr (std::is_same_v<Clean, Sx::Unity::GameObject>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "GameObject");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(1u, "GameObject");
     } else if constexpr (std::is_same_v<Clean, Sx::Unity::Transform>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Transform");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(2u, "Transform");
     } else if constexpr (std::is_same_v<Clean, Sx::Unity::Component>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Component");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(3u, "Component");
     } else if constexpr (std::is_same_v<Clean, Sx::Unity::Camera>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Camera");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(4u, "Camera");
     } else if constexpr (std::is_same_v<Clean, Vector2>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Vector2");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(5u, "Vector2");
     } else if constexpr (std::is_same_v<Clean, Vector3>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Vector3");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(6u, "Vector3");
     } else if constexpr (std::is_same_v<Clean, Vector4>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Vector4");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(7u, "Vector4");
     } else if constexpr (std::is_same_v<Clean, Quaternion>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Quaternion");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(8u, "Quaternion");
     } else if constexpr (std::is_same_v<Clean, Color>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Color");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(9u, "Color");
     } else if constexpr (std::is_same_v<Clean, Color32>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Color32");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(10u, "Color32");
     } else if constexpr (std::is_same_v<Clean, Rect>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Rect");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(11u, "Rect");
     } else if constexpr (std::is_same_v<Clean, Bounds>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Bounds");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(12u, "Bounds");
     } else if constexpr (std::is_same_v<Clean, Matrix4x4>) {
-        return Sx::Image::UnityCore().GetClass("UnityEngine", "Matrix4x4");
+        return Detail::UnityWellKnownTypeCache::Instance().Resolve(13u, "Matrix4x4");
     } else {
         return TypeMapTraits<Clean>::Resolve();
     }

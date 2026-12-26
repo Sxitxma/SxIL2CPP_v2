@@ -15,6 +15,7 @@
 	#include <sys/stat.h>
 	#include <unistd.h>
 	#if SX_PLATFORM_IOS
+		#include <mach/mach.h>
 		#include <mach-o/dyld.h>
 		#include <mach-o/loader.h>
 		#include <mach-o/nlist.h>
@@ -23,68 +24,273 @@
 		#endif
 	#elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
 		#include <elf.h>
+		#include <errno.h>
+		#include <fcntl.h>
 		#include <link.h>
+		#include <sys/syscall.h>
+		#include <sys/uio.h>
 	#endif
 #endif
 
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <new>
+
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L &&                                                    \
+    (!defined(__APPLE__) ||                                                                                            \
+     (defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 160300) ||                      \
+     (defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 130300))
+	#define SXD_HAS_FLOAT_TO_CHARS 1
+#else
+	#define SXD_HAS_FLOAT_TO_CHARS 0
+#endif
 
 namespace Sx::Dumper::Engine
 {
 	namespace
 	{
+		// Standalone kernel-validated non-signaling memory read (zero dependency on SxIL2CPP_Core).
+		bool SafeReadDumper(const void* addr, void* out, size_t size) noexcept
+		{
+			if (!addr || !out)
+				return false;
+			if (size == 0)
+				return true;
 #if SX_PLATFORM_WINDOWS
-		// Validated PE export table scan for renamed exports (e.g. "<random>_wasting_your_life").
-		const char* FindExportContaining(HMODULE module, const char* needle)
+			SIZE_T bytesRead = 0;
+			return ::ReadProcessMemory(::GetCurrentProcess(), addr, out, size, &bytesRead) != 0 && bytesRead == size;
+#elif SX_PLATFORM_IOS
+			vm_size_t outSize = 0;
+			const kern_return_t kr = vm_read_overwrite(
+			    mach_task_self(),
+			    static_cast<vm_address_t>(reinterpret_cast<uintptr_t>(addr)),
+			    static_cast<vm_size_t>(size),
+			    static_cast<vm_address_t>(reinterpret_cast<uintptr_t>(out)),
+			    &outSize);
+			return kr == KERN_SUCCESS && static_cast<size_t>(outSize) == size;
+#elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
+	#if defined(SYS_process_vm_readv) || defined(__NR_process_vm_readv)
+			static std::atomic<bool> s_pvmrUnsupported{false};
+			if (!s_pvmrUnsupported.load(std::memory_order_relaxed)) {
+				struct iovec localIov{};
+				localIov.iov_base = out;
+				localIov.iov_len = size;
+				struct iovec remoteIov{};
+				remoteIov.iov_base = const_cast<void*>(addr);
+				remoteIov.iov_len = size;
+		#if defined(SYS_process_vm_readv)
+				const long nr = SYS_process_vm_readv;
+		#else
+				const long nr = __NR_process_vm_readv;
+		#endif
+				ssize_t n = -1;
+				do {
+					n = syscall(nr, getpid(), &localIov, 1UL, &remoteIov, 1UL, 0UL);
+				} while (n < 0 && errno == EINTR);
+				if (n == static_cast<ssize_t>(size))
+					return true;
+				if (n < 0 && (errno == ENOSYS || errno == EPERM))
+					s_pvmrUnsupported.store(true, std::memory_order_relaxed);
+				else
+					return false;
+			}
+	#endif
+			struct ThreadPipeCache
+			{
+				int fds[2] = {-1, -1};
+				~ThreadPipeCache() noexcept
+				{
+					Close();
+				}
+				void Close() noexcept
+				{
+					if (fds[0] >= 0) {
+						close(fds[0]);
+						fds[0] = -1;
+					}
+					if (fds[1] >= 0) {
+						close(fds[1]);
+						fds[1] = -1;
+					}
+				}
+				bool EnsureOpen() noexcept
+				{
+					if (fds[0] >= 0 && fds[1] >= 0)
+						return true;
+					Close();
+					if (pipe(fds) != 0)
+						return false;
+					fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+					fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+					const int rFlags = fcntl(fds[0], F_GETFL, 0);
+					if (rFlags >= 0)
+						fcntl(fds[0], F_SETFL, rFlags | O_NONBLOCK);
+					const int wFlags = fcntl(fds[1], F_GETFL, 0);
+					if (wFlags >= 0)
+						fcntl(fds[1], F_SETFL, wFlags | O_NONBLOCK);
+					return true;
+				}
+			};
+			thread_local ThreadPipeCache tlPipe;
+			if (!tlPipe.EnsureOpen())
+				return false;
+
+			size_t done = 0;
+			while (done < size) {
+				const size_t chunk = (size - done > 4096u) ? 4096u : (size - done);
+				ssize_t w = -1;
+				do {
+					w = write(tlPipe.fds[1], static_cast<const char*>(addr) + done, chunk);
+				} while (w < 0 && errno == EINTR);
+				if (w <= 0) {
+					if (errno != EFAULT)
+						tlPipe.Close();
+					return false;
+				}
+				const size_t toRead = static_cast<size_t>(w);
+				size_t got = 0;
+				while (got < toRead) {
+					ssize_t r = -1;
+					do {
+						r = read(tlPipe.fds[0], static_cast<char*>(out) + done + got, toRead - got);
+					} while (r < 0 && errno == EINTR);
+					if (r <= 0) {
+						tlPipe.Close();
+						return false;
+					}
+					got += static_cast<size_t>(r);
+				}
+				if (toRead != chunk)
+					return false;
+				done += chunk;
+			}
+			return true;
+#else
+			std::memcpy(out, addr, size);
+			return true;
+#endif
+		}
+
+#if SX_PLATFORM_WINDOWS
+		// Kernel-validated PE export table scan for renamed exports (e.g. "<random>_wasting_your_life").
+		const char* FindExportContaining(HMODULE module, const char* needle) noexcept
 		{
 			if (!module || !needle || !*needle)
 				return nullptr;
 
-			const auto base = reinterpret_cast<const uint8_t*>(module);
-			const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-			if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0)
+			const uintptr_t baseAddr = reinterpret_cast<uintptr_t>(module);
+			const auto* base = reinterpret_cast<const uint8_t*>(module);
+
+			IMAGE_DOS_HEADER dos{};
+			if (!SafeReadDumper(base, &dos, sizeof(dos)))
+				return nullptr;
+			if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 || dos.e_lfanew > 0x10000000L)
+				return nullptr;
+			if (static_cast<uintptr_t>(dos.e_lfanew) > (std::numeric_limits<uintptr_t>::max)() - baseAddr - 256u)
 				return nullptr;
 
-			const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-			if (nt->Signature != IMAGE_NT_SIGNATURE)
+			const uint8_t* ntBase = base + static_cast<uintptr_t>(dos.e_lfanew);
+			DWORD signature = 0;
+			IMAGE_FILE_HEADER fileHdr{};
+			if (!SafeReadDumper(ntBase, &signature, sizeof(signature)) || signature != IMAGE_NT_SIGNATURE)
+				return nullptr;
+			if (!SafeReadDumper(ntBase + sizeof(DWORD), &fileHdr, sizeof(fileHdr)))
 				return nullptr;
 
-			if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
+			const uint8_t* optBase = ntBase + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER);
+			WORD optMagic = 0;
+			if (!SafeReadDumper(optBase, &optMagic, sizeof(optMagic)))
 				return nullptr;
 
-			const uint32_t imageSize = nt->OptionalHeader.SizeOfImage;
-			const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+			uint32_t imageSize = 0;
+			IMAGE_DATA_DIRECTORY dir{};
+			if (optMagic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+				const size_t minOpt = offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory) +
+				                      (IMAGE_DIRECTORY_ENTRY_EXPORT + 1u) * sizeof(IMAGE_DATA_DIRECTORY);
+				if (fileHdr.SizeOfOptionalHeader < minOpt)
+					return nullptr;
+				IMAGE_OPTIONAL_HEADER64 opt64{};
+				if (!SafeReadDumper(optBase, &opt64, minOpt))
+					return nullptr;
+				if (opt64.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
+					return nullptr;
+				imageSize = opt64.SizeOfImage;
+				dir = opt64.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+			} else if (optMagic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+				const size_t minOpt = offsetof(IMAGE_OPTIONAL_HEADER32, DataDirectory) +
+				                      (IMAGE_DIRECTORY_ENTRY_EXPORT + 1u) * sizeof(IMAGE_DATA_DIRECTORY);
+				if (fileHdr.SizeOfOptionalHeader < minOpt)
+					return nullptr;
+				IMAGE_OPTIONAL_HEADER32 opt32{};
+				if (!SafeReadDumper(optBase, &opt32, minOpt))
+					return nullptr;
+				if (opt32.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
+					return nullptr;
+				imageSize = opt32.SizeOfImage;
+				dir = opt32.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+			} else {
+				return nullptr;
+			}
+
+			if (!imageSize || static_cast<size_t>(imageSize) > (std::numeric_limits<uintptr_t>::max)() - baseAddr)
+				return nullptr;
 			if (!dir.VirtualAddress || dir.Size < sizeof(IMAGE_EXPORT_DIRECTORY))
 				return nullptr;
-			if (uint64_t(dir.VirtualAddress) + uint64_t(dir.Size) > imageSize)
+			if (dir.VirtualAddress >= imageSize || dir.Size > imageSize - dir.VirtualAddress)
 				return nullptr;
 
-			const auto exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
-			if (!exports->AddressOfNames || !exports->NumberOfNames)
+			IMAGE_EXPORT_DIRECTORY exports{};
+			if (!SafeReadDumper(base + dir.VirtualAddress, &exports, sizeof(exports)))
+				return nullptr;
+			if (!exports.AddressOfNames || !exports.NumberOfNames || exports.NumberOfNames > (1u << 20))
 				return nullptr;
 
-			const uint64_t namesEnd =
-			    uint64_t(exports->AddressOfNames) + uint64_t(exports->NumberOfNames) * sizeof(DWORD);
-			if (exports->AddressOfNames >= imageSize || namesEnd > imageSize)
+			const uint64_t namesBytes = uint64_t(exports.NumberOfNames) * sizeof(DWORD);
+			if (exports.AddressOfNames >= imageSize || namesBytes > uint64_t(imageSize - exports.AddressOfNames))
 				return nullptr;
 
-			const auto names = reinterpret_cast<const DWORD*>(base + exports->AddressOfNames);
-			for (DWORD i = 0; i < exports->NumberOfNames; ++i) {
-				const DWORD nameRva = names[i];
-				if (!nameRva || nameRva >= imageSize)
-					continue;
-				const char* name = reinterpret_cast<const char*>(base + nameRva);
-				const size_t maxLen = size_t(imageSize - nameRva);
-				if (!std::memchr(name, '\0', maxLen))
-					continue;
-				if (std::strstr(name, needle))
-					return name;
+			constexpr DWORD kBatch = 256;
+			DWORD rvaBatch[kBatch]{};
+			char nameBuf[512]{};
+
+			for (DWORD baseIdx = 0; baseIdx < exports.NumberOfNames; baseIdx += kBatch) {
+				const DWORD count =
+				    (exports.NumberOfNames - baseIdx > kBatch) ? kBatch : (exports.NumberOfNames - baseIdx);
+				if (!SafeReadDumper(base + exports.AddressOfNames + size_t(baseIdx) * sizeof(DWORD), rvaBatch,
+				                    size_t(count) * sizeof(DWORD))) {
+					break;
+				}
+				for (DWORD j = 0; j < count; ++j) {
+					const DWORD nameRva = rvaBatch[j];
+					if (!nameRva || nameRva >= imageSize)
+						continue;
+					const size_t maxAvail = size_t(imageSize - nameRva);
+					const size_t probeLen = maxAvail < sizeof(nameBuf) ? maxAvail : sizeof(nameBuf);
+					if (SafeReadDumper(base + nameRva, nameBuf, probeLen)) {
+						if (!std::memchr(nameBuf, '\0', probeLen))
+							continue;
+					} else {
+						bool gotNul = false;
+						for (size_t k = 0; k < probeLen; ++k) {
+							if (!SafeReadDumper(base + nameRva + k, &nameBuf[k], 1))
+								break;
+							if (nameBuf[k] == '\0') {
+								gotNul = true;
+								break;
+							}
+						}
+						if (!gotNul)
+							continue;
+					}
+					if (std::strstr(nameBuf, needle))
+						return reinterpret_cast<const char*>(base + nameRva);
+				}
 			}
 			return nullptr;
 		}
@@ -171,97 +377,231 @@ namespace Sx::Dumper::Engine
 
 		void* FindElfExport(const ElfModuleMatch& mod, const char* query, bool exactMatch) noexcept
 		{
-			if (!mod.found || !mod.phdr || !query || !*query)
+			if (!mod.found || !mod.phdr || !mod.phnum || !query || !*query)
 				return nullptr;
 
-			const ElfW(Dyn)* dyn = nullptr;
-			for (ElfW(Half) i = 0; i < mod.phnum; ++i) {
-				if (mod.phdr[i].p_type == PT_DYNAMIC) {
-					dyn = reinterpret_cast<const ElfW(Dyn)*>(mod.base + mod.phdr[i].p_vaddr);
+			struct LoadSpan
+			{
+				uintptr_t start = 0;
+				size_t size = 0;
+			};
+			LoadSpan loads[32]{};
+			size_t loadCount = 0;
+
+			uintptr_t dynVa = 0;
+			size_t dynBytes = 0;
+			bool dynWritable = false;
+
+			const ElfW(Half) maxPh = mod.phnum < 128 ? mod.phnum : 128;
+			for (ElfW(Half) i = 0; i < maxPh; ++i) {
+				ElfW(Phdr) ph{};
+				if (!SafeReadDumper(mod.phdr + i, &ph, sizeof(ph)))
 					break;
+				if (ph.p_type == PT_LOAD && ph.p_memsz > 0u) {
+					if (uint64_t(ph.p_vaddr) > uint64_t((std::numeric_limits<uintptr_t>::max)() - mod.base))
+						continue;
+					const uintptr_t segStart = mod.base + static_cast<uintptr_t>(ph.p_vaddr);
+					if (uint64_t(ph.p_memsz) > uint64_t((std::numeric_limits<uintptr_t>::max)() - segStart))
+						continue;
+					if (loadCount < 32)
+						loads[loadCount++] = LoadSpan{segStart, static_cast<size_t>(ph.p_memsz)};
+				} else if (ph.p_type == PT_DYNAMIC && ph.p_memsz >= sizeof(ElfW(Dyn))) {
+					if (uint64_t(ph.p_vaddr) <= uint64_t((std::numeric_limits<uintptr_t>::max)() - mod.base)) {
+						dynVa = mod.base + static_cast<uintptr_t>(ph.p_vaddr);
+						dynBytes = static_cast<size_t>(ph.p_memsz);
+						dynWritable = (ph.p_flags & PF_W) != 0;
+					}
 				}
 			}
-			if (!dyn)
+			if (!dynVa || !loadCount)
 				return nullptr;
 
-			const ElfW(Sym)* symtab = nullptr;
-			const char* strtab = nullptr;
-			size_t strsz = 0;
-			const uint32_t* hash = nullptr;
-			const uint32_t* gnuHash = nullptr;
-
-			auto toPtr = [&](ElfW(Addr) val) -> uintptr_t {
-				return val >= mod.base ? static_cast<uintptr_t>(val) : (mod.base + static_cast<uintptr_t>(val));
+			auto isMappedRange = [&](uintptr_t va, size_t len) noexcept -> bool {
+				if (!va || !len)
+					return false;
+				for (size_t i = 0; i < loadCount; ++i) {
+					if (va >= loads[i].start) {
+						const size_t rel = va - loads[i].start;
+						if (rel < loads[i].size && len <= loads[i].size - rel)
+							return true;
+					}
+				}
+				return false;
 			};
 
-			for (const ElfW(Dyn)* d = dyn; d->d_tag != DT_NULL; ++d) {
-				switch (d->d_tag) {
+			auto toPtr = [&](ElfW(Addr) val) noexcept -> uintptr_t {
+				if (!val)
+					return 0;
+				const uintptr_t raw = static_cast<uintptr_t>(val);
+				if (dynWritable && isMappedRange(raw, 1))
+					return raw;
+				if (uint64_t(val) <= uint64_t((std::numeric_limits<uintptr_t>::max)() - mod.base)) {
+					const uintptr_t reloc = mod.base + raw;
+					if (isMappedRange(reloc, 1))
+						return reloc;
+				}
+				if (isMappedRange(raw, 1))
+					return raw;
+				return 0;
+			};
+
+			uintptr_t symtabVa = 0;
+			uintptr_t strtabVa = 0;
+			size_t strsz = 0;
+			uintptr_t hashVa = 0;
+			uintptr_t gnuHashVa = 0;
+
+			const size_t maxDyn = (dynBytes / sizeof(ElfW(Dyn))) < 4096u ? (dynBytes / sizeof(ElfW(Dyn))) : 4096u;
+			for (size_t i = 0; i < maxDyn; ++i) {
+				const uintptr_t entryVa = dynVa + i * sizeof(ElfW(Dyn));
+				if (!isMappedRange(entryVa, sizeof(ElfW(Dyn))))
+					break;
+				ElfW(Dyn) d{};
+				if (!SafeReadDumper(reinterpret_cast<const void*>(entryVa), &d, sizeof(d)))
+					break;
+				if (d.d_tag == DT_NULL)
+					break;
+				switch (d.d_tag) {
 				case DT_SYMTAB:
-					symtab = reinterpret_cast<const ElfW(Sym)*>(toPtr(d->d_un.d_ptr));
+					symtabVa = toPtr(d.d_un.d_ptr);
 					break;
 				case DT_STRTAB:
-					strtab = reinterpret_cast<const char*>(toPtr(d->d_un.d_ptr));
+					strtabVa = toPtr(d.d_un.d_ptr);
 					break;
 				case DT_STRSZ:
-					strsz = static_cast<size_t>(d->d_un.d_val);
+					strsz = static_cast<size_t>(d.d_un.d_val);
 					break;
 				case DT_HASH:
-					hash = reinterpret_cast<const uint32_t*>(toPtr(d->d_un.d_ptr));
+					hashVa = toPtr(d.d_un.d_ptr);
 					break;
 				case DT_GNU_HASH:
-					gnuHash = reinterpret_cast<const uint32_t*>(toPtr(d->d_un.d_ptr));
+					gnuHashVa = toPtr(d.d_un.d_ptr);
 					break;
 				default:
 					break;
 				}
 			}
-			if (!symtab || !strtab)
+			if (!symtabVa || !strtabVa)
 				return nullptr;
 
 			size_t symCount = 0;
-			if (hash) {
-				symCount = hash[1]; // nchain
-			} else if (gnuHash) {
-				const uint32_t nbuckets = gnuHash[0];
-				const uint32_t symoffset = gnuHash[1];
-				const uint32_t bloomSize = gnuHash[2];
-				if (nbuckets > 0u) {
-					const auto* buckets = reinterpret_cast<const uint32_t*>(
-					    reinterpret_cast<const uint8_t*>(gnuHash + 4) + size_t(bloomSize) * sizeof(ElfW(Addr)));
-					const uint32_t* chains = buckets + nbuckets;
-					uint32_t maxSym = 0;
-					bool foundAny = false;
-					for (uint32_t i = 0; i < nbuckets; ++i) {
-						if (buckets[i] >= symoffset && (!foundAny || buckets[i] > maxSym)) {
-							maxSym = buckets[i];
-							foundAny = true;
+			if (hashVa && isMappedRange(hashVa, 2 * sizeof(uint32_t))) {
+				uint32_t sysvHdr[2]{};
+				if (SafeReadDumper(reinterpret_cast<const void*>(hashVa), sysvHdr, sizeof(sysvHdr)))
+					symCount = sysvHdr[1]; // nchain
+			} else if (gnuHashVa && isMappedRange(gnuHashVa, 4 * sizeof(uint32_t))) {
+				uint32_t ghdr[4]{};
+				if (SafeReadDumper(reinterpret_cast<const void*>(gnuHashVa), ghdr, sizeof(ghdr))) {
+					const uint32_t nbuckets = ghdr[0];
+					const uint32_t symoffset = ghdr[1];
+					const uint32_t bloomSize = ghdr[2];
+					if (nbuckets > 0u && nbuckets <= (1u << 20) && bloomSize <= (1u << 20)) {
+						const uint64_t bloomBytes = uint64_t(bloomSize) * sizeof(ElfW(Addr));
+						const uint64_t bucketBytes = uint64_t(nbuckets) * sizeof(uint32_t);
+						if (bloomBytes + 16u <= uint64_t((std::numeric_limits<uintptr_t>::max)() - gnuHashVa)) {
+							const uintptr_t bucketsVa = gnuHashVa + 16u + static_cast<uintptr_t>(bloomBytes);
+							if (bucketBytes <= uint64_t((std::numeric_limits<uintptr_t>::max)() - bucketsVa) &&
+							    isMappedRange(bucketsVa, static_cast<size_t>(bucketBytes))) {
+								const uintptr_t chainsVa = bucketsVa + static_cast<uintptr_t>(bucketBytes);
+								uint32_t maxSym = 0;
+								bool foundAny = false;
+								uint32_t bBatch[256]{};
+								for (uint32_t b = 0; b < nbuckets; b += 256u) {
+									const uint32_t n = (nbuckets - b > 256u) ? 256u : (nbuckets - b);
+									if (!SafeReadDumper(
+									        reinterpret_cast<const void*>(bucketsVa + size_t(b) * sizeof(uint32_t)),
+									        bBatch, size_t(n) * sizeof(uint32_t))) {
+										foundAny = false;
+										break;
+									}
+									for (uint32_t k = 0; k < n; ++k) {
+										if (bBatch[k] >= symoffset && (!foundAny || bBatch[k] > maxSym)) {
+											maxSym = bBatch[k];
+											foundAny = true;
+										}
+									}
+								}
+								if (foundAny) {
+									uint32_t idx = maxSym;
+									constexpr uint32_t kMaxChainWalk = 1u << 20;
+									uint32_t walked = 0;
+									bool chainOk = true;
+									while (walked < kMaxChainWalk) {
+										const uint64_t cOff = uint64_t(idx - symoffset) * sizeof(uint32_t);
+										if (cOff > uint64_t((std::numeric_limits<uintptr_t>::max)() - chainsVa)) {
+											chainOk = false;
+											break;
+										}
+										const uintptr_t cVa = chainsVa + static_cast<uintptr_t>(cOff);
+										uint32_t cWord = 0;
+										if (!isMappedRange(cVa, sizeof(uint32_t)) ||
+										    !SafeReadDumper(reinterpret_cast<const void*>(cVa), &cWord, sizeof(cWord))) {
+											chainOk = false;
+											break;
+										}
+										if ((cWord & 1u) != 0u)
+											break;
+										++idx;
+										++walked;
+									}
+									if (chainOk)
+										symCount = size_t(idx) + 1;
+								}
+							}
 						}
-					}
-					if (foundAny) {
-						uint32_t idx = maxSym;
-						constexpr uint32_t kMaxChainWalk = 1u << 20;
-						uint32_t walked = 0;
-						while ((chains[idx - symoffset] & 1u) == 0u && walked < kMaxChainWalk) {
-							++idx;
-							++walked;
-						}
-						symCount = size_t(idx) + 1;
 					}
 				}
 			}
 
+			if (symCount > (1u << 22))
+				symCount = (1u << 22);
+
+			char nameBuf[512]{};
 			for (size_t i = 0; i < symCount; ++i) {
-				const ElfW(Sym)& sym = symtab[i];
+				const uint64_t symOff = uint64_t(i) * sizeof(ElfW(Sym));
+				if (symOff > uint64_t((std::numeric_limits<uintptr_t>::max)() - symtabVa))
+					break;
+				const uintptr_t symEntryVa = symtabVa + static_cast<uintptr_t>(symOff);
+				if (!isMappedRange(symEntryVa, sizeof(ElfW(Sym))))
+					break;
+				ElfW(Sym) sym{};
+				if (!SafeReadDumper(reinterpret_cast<const void*>(symEntryVa), &sym, sizeof(sym)))
+					break;
 				if (sym.st_value == 0 || sym.st_shndx == SHN_UNDEF || sym.st_name == 0)
 					continue;
-				if (strsz > 0) {
-					if (sym.st_name >= strsz)
+				if (strsz > 0 && sym.st_name >= strsz)
+					continue;
+				if (uint64_t(sym.st_name) > uint64_t((std::numeric_limits<uintptr_t>::max)() - strtabVa))
+					continue;
+
+				const uintptr_t nameVa = strtabVa + static_cast<uintptr_t>(sym.st_name);
+				const size_t maxRem = strsz > 0 ? (strsz - sym.st_name) : sizeof(nameBuf);
+				const size_t probeLen = maxRem < sizeof(nameBuf) ? maxRem : sizeof(nameBuf);
+				if (!probeLen)
+					continue;
+
+				if (isMappedRange(nameVa, probeLen) &&
+				    SafeReadDumper(reinterpret_cast<const void*>(nameVa), nameBuf, probeLen)) {
+					if (!std::memchr(nameBuf, '\0', probeLen))
 						continue;
-					if (!std::memchr(strtab + sym.st_name, '\0', strsz - sym.st_name))
+				} else {
+					bool gotNul = false;
+					for (size_t k = 0; k < probeLen; ++k) {
+						if (!isMappedRange(nameVa + k, 1) ||
+						    !SafeReadDumper(reinterpret_cast<const void*>(nameVa + k), &nameBuf[k], 1)) {
+							break;
+						}
+						if (nameBuf[k] == '\0') {
+							gotNul = true;
+							break;
+						}
+					}
+					if (!gotNul)
 						continue;
 				}
-				const char* name = strtab + sym.st_name;
-				const bool matched = exactMatch ? (std::strcmp(name, query) == 0) : (std::strstr(name, query) != nullptr);
+
+				const bool matched =
+				    exactMatch ? (std::strcmp(nameBuf, query) == 0) : (std::strstr(nameBuf, query) != nullptr);
 				if (matched)
 					return reinterpret_cast<void*>(mod.base + static_cast<uintptr_t>(sym.st_value));
 			}
@@ -278,7 +618,7 @@ namespace Sx::Dumper::Engine
 		struct MachOViews
 		{
 			uintptr_t base = 0;
-			intptr_t slide = 0;
+			uintptr_t slide = 0;
 			const struct segment_command_64* linkeditSeg = nullptr;
 			const struct symtab_command* symtabCmd = nullptr;
 			uint32_t exportsOff = 0;
@@ -290,22 +630,31 @@ namespace Sx::Dumper::Engine
 			out = MachOViews{};
 			if (!base)
 				return false;
-			const auto* hdr = reinterpret_cast<const struct mach_header_64*>(base);
-			if (hdr->magic != MH_MAGIC_64)
+			struct mach_header_64 hdrVal{};
+			if (!SafeReadDumper(reinterpret_cast<const void*>(base), &hdrVal, sizeof(hdrVal)))
 				return false;
-			if (hdr->sizeofcmds == 0u || hdr->sizeofcmds > (16u << 20))
+			if (hdrVal.magic != MH_MAGIC_64)
+				return false;
+			if (hdrVal.sizeofcmds == 0u || hdrVal.sizeofcmds > (16u << 20))
+				return false;
+			if (hdrVal.sizeofcmds > (std::numeric_limits<uintptr_t>::max)() - base - sizeof(hdrVal))
 				return false;
 
+			const auto* hdr = reinterpret_cast<const struct mach_header_64*>(base);
 			const uint8_t* cmdsStart = reinterpret_cast<const uint8_t*>(hdr + 1);
-			const uint8_t* cmdsEnd = cmdsStart + hdr->sizeofcmds;
+			uint8_t tailProbe = 0;
+			if (!SafeReadDumper(cmdsStart + hdrVal.sizeofcmds - 1u, &tailProbe, 1u))
+				return false;
+
+			const uint8_t* cmdsEnd = cmdsStart + hdrVal.sizeofcmds;
 			const uint8_t* cmdPtr = cmdsStart;
 			const struct segment_command_64* textSeg = nullptr;
 
-			for (uint32_t i = 0; i < hdr->ncmds; ++i) {
-				if (cmdPtr + sizeof(struct load_command) > cmdsEnd)
+			for (uint32_t i = 0; i < hdrVal.ncmds; ++i) {
+				if (static_cast<size_t>(cmdsEnd - cmdPtr) < sizeof(struct load_command))
 					return false;
 				const auto* lc = reinterpret_cast<const struct load_command*>(cmdPtr);
-				if (lc->cmdsize < sizeof(struct load_command) || cmdPtr + lc->cmdsize > cmdsEnd)
+				if (lc->cmdsize < sizeof(struct load_command) || lc->cmdsize > static_cast<size_t>(cmdsEnd - cmdPtr))
 					return false;
 
 				if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
@@ -337,7 +686,7 @@ namespace Sx::Dumper::Engine
 				return false;
 
 			out.base = base;
-			out.slide = static_cast<intptr_t>(base) - static_cast<intptr_t>(textSeg->vmaddr);
+			out.slide = base - static_cast<uintptr_t>(textSeg->vmaddr);
 			return true;
 		}
 
@@ -349,8 +698,20 @@ namespace Sx::Dumper::Engine
 			const uint64_t limit = v.linkeditSeg->filesize > 0u ? v.linkeditSeg->filesize : v.linkeditSeg->vmsize;
 			if (relOff > limit || byteSize > limit - relOff)
 				return nullptr;
-			const uintptr_t vm = static_cast<uintptr_t>(v.slide + static_cast<intptr_t>(v.linkeditSeg->vmaddr));
-			return reinterpret_cast<const uint8_t*>(vm + static_cast<uintptr_t>(relOff));
+			const uintptr_t vm = static_cast<uintptr_t>(v.linkeditSeg->vmaddr) + v.slide;
+			if (relOff > uint64_t((std::numeric_limits<uintptr_t>::max)() - vm))
+				return nullptr;
+			const uintptr_t startVa = vm + static_cast<uintptr_t>(relOff);
+			if (byteSize > uint64_t((std::numeric_limits<uintptr_t>::max)() - startVa))
+				return nullptr;
+			uint8_t headByte = 0;
+			uint8_t tailByte = 0;
+			if (!SafeReadDumper(reinterpret_cast<const void*>(startVa), &headByte, 1u) ||
+			    !SafeReadDumper(reinterpret_cast<const void*>(startVa + static_cast<uintptr_t>(byteSize) - 1u),
+			                    &tailByte, 1u)) {
+				return nullptr;
+			}
+			return reinterpret_cast<const uint8_t*>(startVa);
 		}
 
 		bool ReadUleb128(const uint8_t*& p, const uint8_t* end, uint64_t& out) noexcept
@@ -359,7 +720,7 @@ namespace Sx::Dumper::Engine
 			unsigned shift = 0;
 			while (p < end) {
 				const uint8_t byte = *p++;
-				if (shift >= 64u)
+				if (shift >= 64u || (shift == 63u && (byte & 0x7Eu) != 0u))
 					return false;
 				res |= static_cast<uint64_t>(byte & 0x7Fu) << shift;
 				if ((byte & 0x80u) == 0u) {
@@ -384,9 +745,9 @@ namespace Sx::Dumper::Engine
 				return nullptr;
 			const uint64_t kind = flags & 0x03u;
 			if (kind == 0x00u)
-				return reinterpret_cast<void*>(base + static_cast<uintptr_t>(symOff));
+				return SignPacCodePtr(reinterpret_cast<void*>(base + static_cast<uintptr_t>(symOff)));
 			if (kind == 0x02u)
-				return reinterpret_cast<void*>(static_cast<uintptr_t>(symOff));
+				return SignPacCodePtr(reinterpret_cast<void*>(static_cast<uintptr_t>(symOff)));
 			return nullptr;
 		}
 
@@ -587,7 +948,7 @@ namespace Sx::Dumper::Engine
 				const char* check = name[0] == '_' ? (name + 1) : name;
 				const bool matched = exactMatch ? (std::strcmp(check, query) == 0) : (std::strstr(check, query) != nullptr);
 				if (matched)
-					return reinterpret_cast<void*>(static_cast<uintptr_t>(v.slide + static_cast<intptr_t>(sym.n_value)));
+					return SignPacCodePtr(reinterpret_cast<void*>(static_cast<uintptr_t>(sym.n_value) + v.slide));
 			}
 			return nullptr;
 		}
@@ -691,12 +1052,12 @@ namespace Sx::Dumper::Engine
 				return;
 
 			RtString* value = nullptr;
-			try {
+			SXD_TRY {
 				RtObject* exception = nullptr;
 				value = reinterpret_cast<RtString*>(api.runtime_invoke(method, nullptr, nullptr, &exception));
 				if (exception)
 					value = nullptr;
-			} catch (...) {
+			} SXD_CATCH_ALL {
 				value = nullptr;
 			}
 
@@ -720,14 +1081,16 @@ namespace Sx::Dumper::Engine
 		}
 		api.base = reinterpret_cast<uintptr_t>(module);
 
-#define SXD_RESOLVE(r, n, p) api.n = reinterpret_cast<decltype(api.n)>(GetProcAddress(module, "il2cpp_" #n));
+#define SXD_RESOLVE(r, n, p) \
+	api.n = reinterpret_cast<decltype(api.n)>(reinterpret_cast<void*>(GetProcAddress(module, "il2cpp_" #n)));
 		SXD_EXPORTS(SXD_RESOLVE, SXD_RESOLVE)
 #undef SXD_RESOLVE
 
 		if (!api.domain_get_assemblies) {
 			if (const char* protectedName = FindExportContaining(module, "_wasting_your_life")) {
 				if (const FARPROC fn = GetProcAddress(module, protectedName))
-					api.domain_get_assemblies = reinterpret_cast<decltype(api.domain_get_assemblies)>(fn);
+					api.domain_get_assemblies =
+					    reinterpret_cast<decltype(api.domain_get_assemblies)>(reinterpret_cast<void*>(fn));
 			}
 		}
 #else
@@ -777,12 +1140,12 @@ namespace Sx::Dumper::Engine
 		}
 
 		auto resolveSym = [&](const char* sym) -> void* {
-			if (api.base) {
-				if (void* p = FindMachOExport(api.base, sym, true))
-					return p;
-			}
 			if (handle) {
 				if (void* p = dlsym(handle, sym))
+					return p;
+			}
+			if (api.base) {
+				if (void* p = FindMachOExport(api.base, sym, true))
 					return p;
 			}
 			return nullptr;
@@ -867,10 +1230,28 @@ namespace Sx::Dumper::Engine
 		return Kind::I4;
 	}
 
+	RtClass* GetTypeClassNoInflate(const Api& api, const RtType* type)
+	{
+		if (!type)
+			return nullptr;
+		if (TypeKind(type) == Kind::GenericInst) {
+			if (const auto* generic = static_cast<const GenericClassView*>(TypeData(type))) {
+				if (generic->cachedClass)
+					return generic->cachedClass;
+			}
+			if (api.type_get_class_or_element_class) {
+				if (RtClass* def = api.type_get_class_or_element_class(type))
+					return def;
+			}
+		}
+		return api.class_from_type(type);
+	}
+
 	uint64_t ReadLiteral(const Api& api, RtField* field)
 	{
-		alignas(16) unsigned char raw[16] = {};
-		api.field_static_get_value(field, raw);
+		alignas(16) unsigned char raw[64] = {};
+		if (field)
+			api.field_static_get_value(field, raw);
 
 		uint64_t value = 0;
 		std::memcpy(&value, raw, sizeof(value));
@@ -885,6 +1266,11 @@ namespace Sx::Dumper::Engine
 	bool IsSignedKind(uint32_t kind) noexcept
 	{
 		return kind == Kind::I1 || kind == Kind::I2 || kind == Kind::I4 || kind == Kind::I8 || kind == Kind::I;
+	}
+
+	bool CanReadScalarLiteralKind(uint32_t kind) noexcept
+	{
+		return IsIntegerKind(kind) || kind == Kind::R4 || kind == Kind::R8 || kind == Kind::String;
 	}
 
 	int64_t AsSigned(uint64_t raw, uint32_t kind) noexcept
@@ -976,7 +1362,7 @@ namespace Sx::Dumper::Engine
 		if (char* dot = std::strrchr(name, '.'))
 			*dot = '\0';
 
-		try {
+		SXD_TRY {
 			RtObject* exception = nullptr;
 			void* args[1] = {api.string_new(name)};
 			RtObject* assembly = api.runtime_invoke(load, nullptr, args, &exception);
@@ -985,7 +1371,7 @@ namespace Sx::Dumper::Engine
 
 			RtObject* types = api.runtime_invoke(getTypes, assembly, nullptr, &exception);
 			return exception ? nullptr : reinterpret_cast<RtArray*>(types);
-		} catch (...) {
+		} SXD_CATCH_ALL {
 			return nullptr;
 		}
 	}
@@ -1202,21 +1588,23 @@ namespace Sx::Dumper::Engine
 
 	void Writer::Flush()
 	{
-		if (pos_ && !failed_) {
-			if (file_) {
-				const size_t written = std::fwrite(buf_, 1, pos_, file_);
-				if (written != pos_)
-					failed_ = true;
-			} else if (cb_) {
-				cb_(buf_, pos_, cbUserData_);
-			} else if (vec_) {
-				vec_->insert(vec_->end(), buf_, buf_ + pos_);
-			}
+		const size_t n = pos_;
+		pos_ = 0;
+		if (!n || failed_)
+			return;
+
+		if (file_) {
+			const size_t written = std::fwrite(buf_, 1, n, file_);
+			if (written != n)
+				failed_ = true;
+		} else if (cb_) {
+			cb_(buf_, n, cbUserData_);
+		} else if (vec_) {
+			vec_->insert(vec_->end(), buf_, buf_ + n);
 		}
 
 		if (!failed_)
-			flushed_ += pos_;
-		pos_ = 0;
+			flushed_ += n;
 	}
 
 	void Writer::PutSlow(const char* s, size_t n)
@@ -1442,12 +1830,13 @@ namespace Sx::Dumper::Engine
 						    0x10000u + ((uint32_t(unit) - 0xD800u) << 10) + (uint32_t(s[i++]) - 0xDC00u);
 						PutCodePoint(cp);
 					} else {
-						WriteUnicodeEscape4(*this, unit);
+						// Emit U+FFFD replacement instead of lone surrogate escape so output is strict RFC 8259 / I-JSON.
+						Lit("\\ufffd");
 					}
 					continue;
 				}
 				if (unit >= 0xDC00u && unit <= 0xDFFFu) {
-					WriteUnicodeEscape4(*this, unit);
+					Lit("\\ufffd");
 					continue;
 				}
 				switch (unit) {
@@ -1496,15 +1885,21 @@ namespace Sx::Dumper::Engine
 		}
 
 		char number[64];
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+#if SXD_HAS_FLOAT_TO_CHARS
 		const auto res = single ? std::to_chars(number, number + sizeof(number), static_cast<float>(value))
 		                        : std::to_chars(number, number + sizeof(number), value);
 		Put(number, static_cast<size_t>(res.ptr - number));
 #else
 		const int n = single ? std::snprintf(number, sizeof(number), "%.9g", static_cast<double>(static_cast<float>(value)))
 		                     : std::snprintf(number, sizeof(number), "%.17g", value);
-		if (n > 0)
-			Put(number, static_cast<size_t>(n) < sizeof(number) ? static_cast<size_t>(n) : sizeof(number) - 1);
+		if (n > 0) {
+			const size_t len = static_cast<size_t>(n) < sizeof(number) ? static_cast<size_t>(n) : sizeof(number) - 1;
+			for (size_t i = 0; i < len; ++i) {
+				if (number[i] == ',')
+					number[i] = '.';
+			}
+			Put(number, len);
+		}
 #endif
 	}
 
@@ -1711,15 +2106,21 @@ namespace Sx::Dumper::Engine
 			}
 
 			char number[64];
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+#if SXD_HAS_FLOAT_TO_CHARS
 			const auto res = single ? std::to_chars(number, number + sizeof(number), static_cast<float>(value))
 			                        : std::to_chars(number, number + sizeof(number), value);
 			w.Put(number, static_cast<size_t>(res.ptr - number));
 #else
 			const int n = single ? std::snprintf(number, sizeof(number), "%.9g", static_cast<double>(static_cast<float>(value)))
 			                     : std::snprintf(number, sizeof(number), "%.17g", value);
-			if (n > 0)
-				w.Put(number, static_cast<size_t>(n) < sizeof(number) ? static_cast<size_t>(n) : sizeof(number) - 1);
+			if (n > 0) {
+				const size_t len = static_cast<size_t>(n) < sizeof(number) ? static_cast<size_t>(n) : sizeof(number) - 1;
+				for (size_t i = 0; i < len; ++i) {
+					if (number[i] == ',')
+						number[i] = '.';
+				}
+				w.Put(number, len);
+			}
 #endif
 			if (single)
 				w.Put('f');
@@ -1766,7 +2167,7 @@ namespace Sx::Dumper::Engine
 			case Kind::FnPtr:
 				return true;
 			case Kind::GenericInst: {
-				RtClass* klass = api.class_from_type(type);
+				RtClass* klass = GetTypeClassNoInflate(api, type);
 				if (!klass || !api.class_is_valuetype(klass))
 					return true;
 				const char* name = api.class_get_name(klass);
@@ -1887,7 +2288,7 @@ namespace Sx::Dumper::Engine
 		loadedMethod_ = method;
 		loadedInfos_ = nullptr;
 
-		try {
+		SXD_TRY {
 			RtObject* reflection = api_->method_get_object(method, klass);
 			RtClass* reflectionClass = reflection ? api_->object_get_class(reflection) : nullptr;
 			const RtMethod* getter = reflectionClass ? GetParametersOf(reflectionClass) : nullptr;
@@ -1898,7 +2299,7 @@ namespace Sx::Dumper::Engine
 			RtObject* infos = api_->runtime_invoke(getter, reflection, nullptr, &exception);
 			if (!exception)
 				loadedInfos_ = reinterpret_cast<RtArray*>(infos);
-		} catch (...) {
+		} SXD_CATCH_ALL {
 			loadedInfos_ = nullptr;
 		}
 		return loadedInfos_;
@@ -1910,7 +2311,7 @@ namespace Sx::Dumper::Engine
 		if (!api_ || !param)
 			return false;
 
-		try {
+		SXD_TRY {
 			RtArray* infos = Load(klass, method);
 			if (!infos || index >= ArrayLength(*api_, infos))
 				return false;
@@ -1925,7 +2326,11 @@ namespace Sx::Dumper::Engine
 				for (RtClass* k = api_->object_get_class(info); k && !field; k = api_->class_get_parent(k))
 					field = api_->class_get_field_from_name(k, "DefaultValueImpl");
 
-				const size_t offset = field ? api_->field_get_offset(field) : 0;
+				const RtType* fieldType = field ? api_->field_get_type(field) : nullptr;
+				const uint32_t fieldKind = fieldType ? TypeKind(fieldType) : Kind::End;
+				const bool isRefSlot = fieldType && !IsByRef(*api_, fieldType) &&
+				                       (fieldKind == Kind::Object || fieldKind == Kind::Class);
+				const size_t offset = (field && isRefSlot) ? api_->field_get_offset(field) : 0;
 				if (offset < kObjectHeaderSize || offset > 0x100) {
 					enabled_ = false;
 					return false;
@@ -1979,7 +2384,7 @@ namespace Sx::Dumper::Engine
 				w.Lit(" = ");
 			WriteScalar(*api_, w, kind, raw);
 			return true;
-		} catch (...) {
+		} SXD_CATCH_ALL {
 			// Reflection/unbox threw: omit this parameter's default value without aborting the class.
 			return false;
 		}
@@ -2145,13 +2550,18 @@ namespace Sx::Dumper::Engine
 			return *cached;
 
 		CachedTypeInfo info{};
-		info.klass = sc.api.class_from_type(type);
+		info.klass = GetTypeClassNoInflate(sc.api, type);
 		if (info.klass) {
 			info.isEnum = sc.api.class_is_enum(info.klass);
 			info.name = sc.api.class_get_name(info.klass);
 			info.nameLen = info.name ? std::strlen(info.name) : 0;
-			const bool stripArity = (TypeKind(type) == Kind::GenericInst);
-			info.isObfuscatedPattern = IsClassChainObfuscated(sc.api, info.klass, stripArity);
+			const uint32_t kind = TypeKind(type);
+			if (kind == Kind::Var || kind == Kind::MVar) {
+				info.isObfuscatedPattern = true;
+			} else {
+				const bool stripArity = (kind == Kind::GenericInst);
+				info.isObfuscatedPattern = IsClassChainObfuscated(sc.api, info.klass, stripArity);
+			}
 		}
 
 		return sc.typeCache.Insert(type, std::move(info));
@@ -2274,10 +2684,25 @@ namespace Sx::Dumper::Engine
 				w.Put(']');
 				return;
 			}
-			case Kind::Ptr:
-				WriteReadableTypeImpl(sc, w, static_cast<const RtType*>(TypeData(type)), depth + 1, qualified);
-				w.Put('*');
+			case Kind::Ptr: {
+				const auto* elem = static_cast<const RtType*>(TypeData(type));
+				if (elem) {
+					WriteReadableTypeImpl(sc, w, elem, depth + 1, qualified);
+					w.Put('*');
+				} else {
+					w.Lit("Void*");
+				}
 				return;
+			}
+			case Kind::Var:
+			case Kind::MVar: {
+				const CachedTypeInfo& info = GetTypeInfo(sc, type);
+				if (info.name && *info.name)
+					w.Put(info.name, info.nameLen);
+				else
+					w.Put('T');
+				return;
+			}
 			case Kind::GenericInst: {
 				const auto* generic = static_cast<const GenericClassView*>(TypeData(type));
 				if (!generic) {
@@ -2671,25 +3096,26 @@ namespace Sx::Dumper::Engine
 				}
 			}
 
-			// Build class-wide FieldPattern by concatenating precomputed field patterns.
+			// Build class-wide FieldPattern without self-aliasing std::vector::insert UB ([sequence.reqmts]).
 			const uint32_t cfpStart = static_cast<uint32_t>(sc.patternArena.size());
-			sc.patternArena.reserve(sc.patternArena.size() + totalFieldBytes + 1);
-			sc.patternArena.push_back('{');
+			sc.patternArena.resize(static_cast<size_t>(cfpStart) + totalFieldBytes);
+			char* const base = sc.patternArena.data();
+			char* dst = base + cfpStart;
+			*dst++ = '{';
 			for (size_t i = 0; i < fc; ++i) {
 				if (i) {
-					sc.patternArena.push_back(',');
-					sc.patternArena.push_back(' ');
+					*dst++ = ',';
+					*dst++ = ' ';
 				}
 				const PatternSpan& sp = sc.fieldPatterns[i];
 				if (sp.length > 0) {
-					const char* src = sc.patternArena.data() + sp.offset;
-					sc.patternArena.insert(sc.patternArena.end(), src, src + sp.length);
+					std::memcpy(dst, base + sp.offset, sp.length);
+					dst += sp.length;
 				}
 			}
-			sc.patternArena.push_back('}');
-			const uint32_t cfpLen = static_cast<uint32_t>(sc.patternArena.size()) - cfpStart;
-			sc.classFieldPattern =
-			    PatternSpan{cfpStart, cfpLen, HashFnv1a64(sc.patternArena.data() + cfpStart, cfpLen), 1};
+			*dst++ = '}';
+			const uint32_t cfpLen = static_cast<uint32_t>(dst - (base + cfpStart));
+			sc.classFieldPattern = PatternSpan{cfpStart, cfpLen, HashFnv1a64(base + cfpStart, cfpLen), 1};
 		}
 
 		if (buildMethods) {
@@ -2794,6 +3220,51 @@ namespace Sx::Dumper::Engine
 
 	/************** FILE / TIME / LOG **************/
 
+	namespace
+	{
+		void EnsureDirectoryTree(const char* filePath) noexcept
+		{
+			if (!filePath || !*filePath)
+				return;
+
+			char dirBuf[1024];
+			const size_t len = std::strlen(filePath);
+			if (len == 0 || len >= sizeof(dirBuf))
+				return;
+			std::memcpy(dirBuf, filePath, len + 1);
+
+			// Strip filename component (create every parent directory up to the final '/' or '\\').
+			char* lastSlash = nullptr;
+			for (size_t i = 0; i < len; ++i) {
+				if (dirBuf[i] == '/' || dirBuf[i] == '\\')
+					lastSlash = dirBuf + i;
+			}
+			if (!lastSlash || lastSlash == dirBuf)
+				return;
+			*lastSlash = '\0';
+
+			const size_t dirLen = static_cast<size_t>(lastSlash - dirBuf);
+			for (size_t i = 1; i <= dirLen; ++i) {
+				const char ch = dirBuf[i];
+				if (ch == '/' || ch == '\\' || ch == '\0') {
+#if SX_PLATFORM_WINDOWS
+					if (i == 2 && dirBuf[1] == ':')
+						continue;
+					dirBuf[i] = '\0';
+					wchar_t wdir[1024];
+					if (ToWide(dirBuf, wdir, 1024))
+						CreateDirectoryW(wdir, nullptr);
+					dirBuf[i] = ch;
+#else
+					dirBuf[i] = '\0';
+					mkdir(dirBuf, 0755);
+					dirBuf[i] = ch;
+#endif
+				}
+			}
+		}
+	}
+
 	bool BuildOutputPath(const char* outputPath, const char* baseName, const char* version, bool versionInName,
 	                     char* out, size_t outSize, const char* extension)
 	{
@@ -2883,8 +3354,12 @@ namespace Sx::Dumper::Engine
 		if (!fullLen || fullLen >= 1024)
 			return false;
 
-		return WideCharToMultiByte(CP_UTF8, 0, full, -1, out, static_cast<int>(outSize), nullptr, nullptr) > 0;
+		if (WideCharToMultiByte(CP_UTF8, 0, full, -1, out, static_cast<int>(outSize), nullptr, nullptr) <= 0)
+			return false;
+		EnsureDirectoryTree(out);
+		return true;
 #else
+		EnsureDirectoryTree(path);
 		// Resolve absolute path on POSIX without requiring the target file to exist yet.
 		const char* slash = std::strrchr(path, '/');
 		char resolvedDir[PATH_MAX];
@@ -2910,7 +3385,9 @@ namespace Sx::Dumper::Engine
 		}
 
 		if (getcwd(resolvedDir, sizeof(resolvedDir))) {
-			const int n = std::snprintf(out, outSize, "%s/%s", resolvedDir, path);
+			const int n = (resolvedDir[0] == '/' && resolvedDir[1] == '\0')
+			                  ? std::snprintf(out, outSize, "/%s", path)
+			                  : std::snprintf(out, outSize, "%s/%s", resolvedDir, path);
 			return n > 0 && static_cast<size_t>(n) < outSize;
 		}
 

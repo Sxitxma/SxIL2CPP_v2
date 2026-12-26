@@ -311,7 +311,7 @@ void EnsureSlabMethodsLoaded(ClassMetadataSlab* slab) {
 
 [[nodiscard]] ClassMetadataSlab* GetSlabWithFields(Il2CppClass* klass) noexcept {
     if (!klass) return nullptr;
-    try {
+    SX_TRY {
         EnsureClassShutdownHook();
         ClassMetadataSlab* slab = g_classTable.GetOrCreate(klass);
         if (!slab) return nullptr;
@@ -319,14 +319,14 @@ void EnsureSlabMethodsLoaded(ClassMetadataSlab* slab) {
             EnsureSlabFieldsLoaded(slab);
         }
         return slab;
-    } catch (...) {
+    } SX_CATCH_ALL {
         return nullptr;
     }
 }
 
 [[nodiscard]] ClassMetadataSlab* GetSlabWithMethods(Il2CppClass* klass) noexcept {
     if (!klass) return nullptr;
-    try {
+    SX_TRY {
         EnsureClassShutdownHook();
         ClassMetadataSlab* slab = g_classTable.GetOrCreate(klass);
         if (!slab) return nullptr;
@@ -334,7 +334,7 @@ void EnsureSlabMethodsLoaded(ClassMetadataSlab* slab) {
             EnsureSlabMethodsLoaded(slab);
         }
         return slab;
-    } catch (...) {
+    } SX_CATCH_ALL {
         return nullptr;
     }
 }
@@ -544,13 +544,17 @@ bool Class::IsAssignableFrom(Class other) const noexcept {
 
 bool Class::IsSubclassOf(Class base, bool checkInterfaces) const noexcept {
     if (!raw_ || !base.Valid()) return false;
-    if (raw_ == base.raw_) return true;
+    if (raw_ == base.raw_) return false;
     const Exports& ex = GetExports();
     if (ex.il2cpp_class_is_subclass_of) {
         return ex.il2cpp_class_is_subclass_of(raw_, base.raw_, checkInterfaces);
     }
-    for (Class cur = Parent(); cur.Valid(); cur = cur.Parent()) {
+    Class cur = Parent();
+    for (int depth = 0; cur.Valid() && depth < 64; ++depth) {
         if (cur == base) return true;
+        Class next = cur.Parent();
+        if (next == cur) break;
+        cur = next;
     }
     if (checkInterfaces) {
         return Implements(base);
@@ -560,7 +564,7 @@ bool Class::IsSubclassOf(Class base, bool checkInterfaces) const noexcept {
 
 bool Class::Implements(Class iface) const noexcept {
     if (!raw_ || !iface.Valid()) return false;
-    if (raw_ == iface.raw_) return true;
+    if (raw_ == iface.raw_) return false;
     const Exports& ex = GetExports();
     if (!ex.il2cpp_class_get_interfaces) return false;
     return ClassImplementsImpl(ex, raw_, iface.raw_, 0);
@@ -735,7 +739,14 @@ Sx::Field Class::FieldByOffset(size_t offset, bool isStatic) const {
     const auto rawFields = FieldsSpan();
     for (FieldInfo* rawField : rawFields) {
         Sx::Field f(rawField);
-        if (f.IsStatic() == isStatic && f.Offset() == offset) {
+        if (isStatic) {
+            if (!f.IsStatic() || f.IsLiteral() || f.HasFieldRva() || f.IsThreadStatic()) {
+                continue;
+            }
+        } else if (f.IsStatic()) {
+            continue;
+        }
+        if (f.Offset() == offset) {
             return f;
         }
     }
@@ -860,10 +871,24 @@ Sx::Method Class::FindMethod(const MethodQuery& query) const {
 Sx::Property Class::Property(std::string_view name, bool includeInherited) const {
     if (!raw_ || name.empty()) return {};
     const Exports& ex = GetExports();
-    std::string nullTerm(name);
-    for (Class cur = *this; cur.Valid(); cur = includeInherited ? cur.Parent() : Class{}) {
-        if (ex.il2cpp_class_get_property_from_name) {
-            if (const PropertyInfo* p = ex.il2cpp_class_get_property_from_name(cur.Raw(), nullTerm.c_str())) {
+    char stackBuf[256];
+    std::string heapBuf;
+    const char* nameCStr = nullptr;
+    if (ex.il2cpp_class_get_property_from_name) {
+        if (name.size() < sizeof(stackBuf)) {
+            std::memcpy(stackBuf, name.data(), name.size());
+            stackBuf[name.size()] = '\0';
+            nameCStr = stackBuf;
+        } else {
+            heapBuf.assign(name);
+            nameCStr = heapBuf.c_str();
+        }
+    }
+
+    Class cur = *this;
+    for (int depth = 0; cur.Valid() && depth < 64; ++depth) {
+        if (nameCStr) {
+            if (const PropertyInfo* p = ex.il2cpp_class_get_property_from_name(cur.Raw(), nameCStr)) {
                 return Sx::Property(p);
             }
         } else if (ex.il2cpp_class_get_properties) {
@@ -874,6 +899,9 @@ Sx::Property Class::Property(std::string_view name, bool includeInherited) const
             }
         }
         if (!includeInherited) break;
+        Class next = cur.Parent();
+        if (!next.Valid() || next == cur) break;
+        cur = next;
     }
     return {};
 }
@@ -882,13 +910,17 @@ Sx::Event Class::Event(std::string_view name, bool includeInherited) const {
     if (!raw_ || name.empty()) return {};
     const Exports& ex = GetExports();
     if (!ex.il2cpp_class_get_events) return {};
-    for (Class cur = *this; cur.Valid(); cur = includeInherited ? cur.Parent() : Class{}) {
+    Class cur = *this;
+    for (int depth = 0; cur.Valid() && depth < 64; ++depth) {
         void* iter = nullptr;
         while (const EventInfo* e = ex.il2cpp_class_get_events(cur.Raw(), &iter)) {
             Sx::Event ev(e);
             if (ev.Name() == name) return ev;
         }
         if (!includeInherited) break;
+        Class next = cur.Parent();
+        if (!next.Valid() || next == cur) break;
+        cur = next;
     }
     return {};
 }
@@ -974,10 +1006,13 @@ Class Class::Inflate(std::span<const Class> typeArgs) const {
     Sx::Object defTypeObj = GetType().ReflectionObject();
     if (!defTypeObj.Valid()) return {};
 
+    const GcRoot<Il2CppObject> defRoot(defTypeObj.Raw());
+
     Class systemTypeClass = WellKnown::Type();
     if (!systemTypeClass.Valid()) return {};
 
-    Sx::Method makeGenericType = defTypeObj.GetClass().Method("MakeGenericType", 1);
+    const Sx::Object liveDefForCls(defRoot.Valid() ? defRoot.Get() : defTypeObj.Raw());
+    Sx::Method makeGenericType = liveDefForCls.GetClass().Method("MakeGenericType", 1);
     if (!makeGenericType.Valid()) {
         makeGenericType = systemTypeClass.Method("MakeGenericType", 1);
     }
@@ -986,15 +1021,19 @@ Class Class::Inflate(std::span<const Class> typeArgs) const {
     Il2CppArray* arr = ex.il2cpp_array_new(systemTypeClass.Raw(), static_cast<Il2CppArraySize>(typeArgs.size()));
     if (!arr) return {};
 
+    const GcRoot<Il2CppArray> arrRoot(arr);
     const uint32_t headerSize = Layout().arrayHeaderSize;
-    auto** elems = reinterpret_cast<Il2CppObject**>(reinterpret_cast<uint8_t*>(arr) + headerSize);
     for (size_t i = 0; i < typeArgs.size(); ++i) {
         Sx::Object argTypeObj = typeArgs[i].GetType().ReflectionObject();
         if (!argTypeObj.Valid()) return {};
-        GcWriteField(arr, reinterpret_cast<void**>(&elems[i]), argTypeObj.Raw());
+        Il2CppArray* liveArr = arrRoot.Valid() ? arrRoot.Get() : arr;
+        auto** elems = reinterpret_cast<Il2CppObject**>(reinterpret_cast<uint8_t*>(liveArr) + headerSize);
+        GcWriteField(liveArr, reinterpret_cast<void**>(&elems[i]), argTypeObj.Raw());
     }
 
-    auto res = makeGenericType.TryRuntimeInvoke<Il2CppReflectionType*>(defTypeObj, arr);
+    const Sx::Object liveDef(defRoot.Valid() ? defRoot.Get() : defTypeObj.Raw());
+    Il2CppArray* liveArr = arrRoot.Valid() ? arrRoot.Get() : arr;
+    auto res = makeGenericType.TryRuntimeInvoke<Il2CppReflectionType*>(liveDef, liveArr);
     if (!res.Ok() || !res.Value()) return {};
 
     Il2CppClass* inflated = ex.il2cpp_class_from_system_type(res.Value());

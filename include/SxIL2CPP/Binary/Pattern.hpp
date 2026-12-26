@@ -26,7 +26,10 @@ struct BytePattern {
     bool                 hasAnchor   = false;
 
     [[nodiscard]] bool   Empty() const noexcept { return bytes.empty(); }
-    [[nodiscard]] bool   Valid() const noexcept { return !bytes.empty() && bytes.size() == mask.size(); }
+    [[nodiscard]] bool   Valid() const noexcept {
+        return !bytes.empty() && bytes.size() == mask.size() &&
+               (!hasAnchor || (anchorIndex < bytes.size() && mask[anchorIndex] != 0u));
+    }
     [[nodiscard]] size_t Size() const noexcept { return bytes.size(); }
 };
 
@@ -46,7 +49,10 @@ struct Arm64Pattern {
     bool                       hasAnchor   = false;
 
     [[nodiscard]] bool   Empty() const noexcept { return rules.empty(); }
-    [[nodiscard]] bool   Valid() const noexcept { return !rules.empty(); }
+    [[nodiscard]] bool   Valid() const noexcept {
+        return !rules.empty() &&
+               (!hasAnchor || (anchorIndex < rules.size() && rules[anchorIndex].mask != 0u));
+    }
     [[nodiscard]] size_t Count() const noexcept { return rules.size(); }
     [[nodiscard]] size_t ByteSize() const noexcept { return rules.size() * sizeof(uint32_t); }
 };

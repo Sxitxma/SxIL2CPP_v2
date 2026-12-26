@@ -16,7 +16,7 @@ class QuiescenceSlot;
 
 namespace Detail {
 
-inline constexpr size_t kMaxTrackedSelfSlots = 16u;
+inline constexpr size_t kMaxTrackedSelfSlots = 64u;
 
 // Round-robin stripe allocator (called at most once per OS thread).
 [[nodiscard]] size_t AllocateQuiescenceStripe() noexcept;

@@ -157,6 +157,7 @@ struct RenderingBindings {
                 if (m.Name() == ".ctor" && m.ParamCount() == 4u &&
                     m.ParamType(0u).Kind() == TypeEnum::I4 &&
                     m.ParamType(1u).Kind() == TypeEnum::I4 &&
+                    m.ParamType(2u).GetClass().Name() == "TextureFormat" &&
                     m.ParamType(3u).Kind() == TypeEnum::Boolean) {
                     return m.Raw();
                 }
@@ -176,7 +177,9 @@ struct RenderingBindings {
                 if (m.Name() == "GetTemporary" && m.ParamCount() == 5u &&
                     m.ParamType(0u).Kind() == TypeEnum::I4 &&
                     m.ParamType(1u).Kind() == TypeEnum::I4 &&
-                    m.ParamType(2u).Kind() == TypeEnum::I4) {
+                    m.ParamType(2u).Kind() == TypeEnum::I4 &&
+                    m.ParamType(3u).GetClass().Name() == "RenderTextureFormat" &&
+                    m.ParamType(4u).GetClass().Name() == "RenderTextureReadWrite") {
                     return m.Raw();
                 }
             }
@@ -470,12 +473,14 @@ System::ByteArray Texture2D::ReadBackPNG() const noexcept {
         return IsReadable() ? EncodeToPNG() : System::ByteArray{};
     }
 
-    // 1. Allocate temporary GPU RenderTexture
+    // 1. Allocate temporary GPU RenderTexture (prefer 3-arg GetTemporary(w, h, 0) which
+    //    uses Unity's default format & antiAliasing = 1; fall back to 5-arg
+    //    GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default)).
     Il2CppObject* tempRt = nullptr;
-    if (b.rtGetTemporary5.Valid()) {
-        tempRt = b.rtGetTemporary5.InvokeStatic(w, h, 0, 0, 0);
-    } else {
+    if (b.rtGetTemporary3.Valid()) {
         tempRt = b.rtGetTemporary3.InvokeStatic(w, h, 0);
+    } else if (b.rtGetTemporary5.Valid()) {
+        tempRt = b.rtGetTemporary5.InvokeStatic(w, h, 0, 0, 0);
     }
     if (!tempRt) return {};
     Sx::GcRoot<Il2CppObject> rtRoot(tempRt);

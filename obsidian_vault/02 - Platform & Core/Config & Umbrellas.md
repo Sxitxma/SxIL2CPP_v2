@@ -20,17 +20,17 @@ platforms:
   - iOS
 ---
 
-# Config & Umbrellas (`config.h`, `include.h`, `core.h`..`dumper.h`)
+# Config & Umbrellas (`config.h`, `include.h`, `core.h`..`devbridge.h`)
 
 ## Plain-English Overview
 
 `config.h` is the single compile-time configuration hub for `SxIL2CPP_v2`. It auto-detects the target operating system and CPU architecture from standard compiler macros (with optional manual override), selects the iOS hooking mode (Non-Jailbroken Titanox vs. Jailbroken Dobby/Substrate), controls all core and opt-in feature toggles, and sets default initialization constants (`SX_INIT_TIMEOUT_MS`, `SX_GAME_ASSEMBLY_NAME`).
 
-Paired with `config.h` are **8 root umbrella headers** (`include.h` plus 7 modular headers `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`). Every umbrella uses relative paths so you can drop the repository into any C++20 project and `#include "./SxIL2CPP_v2/include.h"` with **zero `-I` compiler flags**.
+Paired with `config.h` are **11 root umbrella headers** (`include.h` plus 10 modular headers `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`, `binary.h`, `diagnostics.h`, `devbridge.h`). Every umbrella uses relative paths so you can drop the repository into any C++20 project and `#include "./SxIL2CPP_v2/include.h"` with **zero `-I` compiler flags**.
 
 > [!NOTE]
 > **Header, Toggle & 4-Platform Support**
-> - **Primary Headers:** `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`
+> - **Primary Headers:** `config.h`, `include.h`, `core.h`, `api.h`, `system.h`, `unity.h`, `hooks.h`, `inspector.h`, `dumper.h`, `binary.h`, `diagnostics.h`, `devbridge.h`
 > - **Drop-In Include:** `#include "./SxIL2CPP_v2/include.h"` or `#include "./SxIL2CPP_v2/core.h"`
 > - **Namespace:** `Sx` (C#-style type aliases declared in `include.h`)
 > - **Toggle:** Always-On (`config.h` defines all `SX_*` toggles)
@@ -104,7 +104,10 @@ Paired with `config.h` are **8 root umbrella headers** (`include.h` plus 7 modul
 | `hooks.h` | `core.h` + all 5 `Hooking/*.hpp` (`Quiescence`, `Hook`, `VTableHook`, `HookHub`, `SmartRouter`) | Depends on `core.h` |
 | `inspector.h` | `api.h` + `Inspector/ObjectInspector.hpp`, `Inspector/ObjectScanner.hpp` | Depends on `api.h` |
 | `dumper.h` | `config.h` + `Dumper/DumperCommon.hpp`, `Dumper/Dumper.hpp` | **100% standalone** (zero `Core`/`API`/`Sx::Init` dependency!) |
-| `include.h` | `core.h`, `api.h`, `system.h`, `unity.h`, `inspector.h`, conditional `hooks.h`/`dumper.h`, all opt-in `Binary/*`, `Diagnostics/*`, `DevBridge.hpp`, plus `namespace Sx` convenience aliases | Full drop-in umbrella |
+| `binary.h` | `core.h` + `Binary/{ImageView,Pattern,XRefEngine,GlobalMetadata,ExportRecovery}.hpp` | Depends on `core.h` (opt-in `SX_ENABLE_BINARY_ANALYSIS`) |
+| `diagnostics.h` | `core.h` + `Diagnostics/{CrashGuard,Tracer,Watch}.hpp` | Depends on `core.h` (opt-in `SX_ENABLE_CRASHGUARD`/`TRACER`/`WATCH`) |
+| `devbridge.h` | `core.h` + `DevBridge/DevBridge.hpp` | Depends on `core.h` (opt-in `SX_ENABLE_DEVBRIDGE`) |
+| `include.h` | `core.h`, `api.h`, `system.h`, `unity.h`, `inspector.h`, conditional `hooks.h`/`dumper.h`, `binary.h`, `diagnostics.h`, `devbridge.h`, plus `namespace Sx` convenience aliases | Full drop-in umbrella |
 
 ### 6. Ergonomic `namespace Sx` Convenience Aliases (`include.h`)
 

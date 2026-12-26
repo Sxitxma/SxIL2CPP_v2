@@ -45,6 +45,10 @@ template <typename T>
 //   On hardware fault, control unwinds via SEH / siglongjmp without running C++ destructors.
 [[nodiscard]] bool SafeCall(void (*fn)(void*), void* ctx) noexcept;
 
+// Async-signal-safe / VEH-safe query returning true when the calling thread
+// is currently executing inside a TryReadBytes / TryRead / SafeCall fault guard.
+[[nodiscard]] bool IsInSafeGuard() noexcept;
+
 // Non-signaling readability probe over the full byte range [addr, addr + size).
 // Returns true only if every page spanned by the range is currently readable.
 [[nodiscard]] bool IsReadable(const void* addr, size_t size) noexcept;

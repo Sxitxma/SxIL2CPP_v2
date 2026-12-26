@@ -1,6 +1,7 @@
 #include "../../include/SxIL2CPP/Memory/Patch.hpp"
 #include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -22,16 +25,6 @@
 #elif SX_PLATFORM_IOS
     #include <libkern/OSCacheControl.h>
     #include <mach/mach.h>
-    #if defined(__has_include)
-        #if __has_include(<mach/mach_vm.h>)
-            #include <mach/mach_vm.h>
-            #define SX_PATCH_HAS_MACH_VM_H 1
-        #else
-            #define SX_PATCH_HAS_MACH_VM_H 0
-        #endif
-    #else
-        #define SX_PATCH_HAS_MACH_VM_H 0
-    #endif
     #include <unistd.h>
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
     #include <sys/mman.h>
@@ -72,6 +65,11 @@ constexpr bool IsAtomicWidthLockFree() noexcept {
     return sizeof(T) <= sizeof(void*);
 #endif
 }
+
+#if defined(__clang__)
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Watomic-alignment"
+#endif
 
 template <typename T>
 T AtomicLoadAcquire(T* ptr) noexcept {
@@ -120,6 +118,10 @@ bool AtomicCompareExchangeWeak(T* ptr, T& expected, T desired) noexcept {
     return false;
 #endif
 }
+
+#if defined(__clang__)
+    #pragma clang diagnostic pop
+#endif
 
 // -----------------------------------------------------------------------------
 // Atomic Write Range Calculation & Tear-Free <=8B Exchange
@@ -289,10 +291,10 @@ PatchStatus ApplyPatchPlatform(void* addr, std::span<const uint8_t> bytes) noexc
             saved[savedCount++] = SavedRegion{base, len, oldProt};
             return true;
         }
-        try {
+        SX_TRY {
             extraSaved.push_back(SavedRegion{base, len, oldProt});
             return true;
-        } catch (...) {
+        } SX_CATCH_ALL {
             return false;
         }
     };
@@ -379,6 +381,11 @@ bool ParseProcSelfMapsForRange(uintptr_t                 rangeStart,
 
     char line[512]{};
     while (std::fgets(line, sizeof(line), f) != nullptr) {
+        if (std::strchr(line, '\n') == nullptr) {
+            int ch = 0;
+            while ((ch = std::fgetc(f)) != '\n' && ch != EOF) {
+            }
+        }
         char* pEnd1 = nullptr;
         const unsigned long long segStart = std::strtoull(line, &pEnd1, 16);
         if (pEnd1 == line || *pEnd1 != '-') {
@@ -408,9 +415,9 @@ bool ParseProcSelfMapsForRange(uintptr_t                 rangeStart,
 
         const uintptr_t clipStart = (s > rangeStart) ? s : rangeStart;
         const uintptr_t clipEnd   = (e < rangeEnd) ? e : rangeEnd;
-        try {
+        SX_TRY {
             outSegments.push_back(MapsSegment{clipStart, clipEnd, prot});
-        } catch (...) {
+        } SX_CATCH_ALL {
             std::fclose(f);
             return false;
         }
@@ -507,27 +514,11 @@ bool QueryIosRegions(uintptr_t rangeStart, uintptr_t rangeEnd, std::vector<IosRe
     uintptr_t cur = rangeStart;
 
     while (cur < rangeEnd) {
-#if SX_PATCH_HAS_MACH_VM_H
-        mach_vm_address_t        regAddr = static_cast<mach_vm_address_t>(cur);
-        mach_vm_size_t           regSize = 0u;
+        vm_address_t                   regAddr = static_cast<vm_address_t>(cur);
+        vm_size_t                      regSize = 0u;
         vm_region_basic_info_data_64_t info{};
-        mach_msg_type_number_t   infoCnt = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t              objName = MACH_PORT_NULL;
-
-        const kern_return_t kr = mach_vm_region(
-            task,
-            &regAddr,
-            &regSize,
-            VM_REGION_BASIC_INFO_64,
-            reinterpret_cast<vm_region_info_t>(&info),
-            &infoCnt,
-            &objName);
-#else
-        vm_address_t             regAddr = static_cast<vm_address_t>(cur);
-        vm_size_t                regSize = 0u;
-        vm_region_basic_info_data_64_t info{};
-        mach_msg_type_number_t   infoCnt = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t              objName = MACH_PORT_NULL;
+        mach_msg_type_number_t         infoCnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t                    objName = MACH_PORT_NULL;
 
         const kern_return_t kr = vm_region_64(
             task,
@@ -537,8 +528,7 @@ bool QueryIosRegions(uintptr_t rangeStart, uintptr_t rangeEnd, std::vector<IosRe
             reinterpret_cast<vm_region_info_t>(&info),
             &infoCnt,
             &objName);
-#endif
-        if (objName != MACH_PORT_NULL) {
+        if (MACH_PORT_VALID(objName)) {
             mach_port_deallocate(task, objName);
         }
         if (kr != KERN_SUCCESS || regSize == 0u) {
@@ -552,9 +542,9 @@ bool QueryIosRegions(uintptr_t rangeStart, uintptr_t rangeEnd, std::vector<IosRe
         }
 
         const uintptr_t segEnd = (rEnd < rangeEnd) ? rEnd : rangeEnd;
-        try {
+        SX_TRY {
             out.push_back(IosRegionInfo{cur, segEnd, info.protection, info.max_protection});
-        } catch (...) {
+        } SX_CATCH_ALL {
             return false;
         }
         cur = segEnd;
@@ -564,47 +554,21 @@ bool QueryIosRegions(uintptr_t rangeStart, uintptr_t rangeEnd, std::vector<IosRe
 
 #if SX_IOS_JAILBROKEN
 
-bool RemapIosCowPatch(uintptr_t                pageStart,
-                      size_t                   pageLen,
-                      uintptr_t                patchAddr,
-                      std::span<const uint8_t> bytes,
-                      vm_prot_t                restoreProt) noexcept {
+bool RemapIosCowPatch(uintptr_t                       pageStart,
+                      size_t                          pageLen,
+                      uintptr_t                       patchAddr,
+                      std::span<const uint8_t>        bytes,
+                      std::span<const IosRegionInfo>  regions) noexcept {
+    if (regions.empty() || pageLen == 0u || patchAddr < pageStart) {
+        return false;
+    }
+    const size_t off = static_cast<size_t>(patchAddr - pageStart);
+    if (off > pageLen || bytes.size() > pageLen - off) {
+        return false;
+    }
+
     const mach_port_t task = mach_task_self();
-    const size_t      off  = static_cast<size_t>(patchAddr - pageStart);
 
-#if SX_PATCH_HAS_MACH_VM_H
-    mach_vm_address_t scratch = 0u;
-    if (mach_vm_allocate(task, &scratch, static_cast<mach_vm_size_t>(pageLen), VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
-        return false;
-    }
-
-    std::memcpy(reinterpret_cast<void*>(scratch), reinterpret_cast<const void*>(pageStart), pageLen);
-    std::memcpy(reinterpret_cast<uint8_t*>(scratch) + off, bytes.data(), bytes.size());
-
-    if (mach_vm_protect(task, scratch, static_cast<mach_vm_size_t>(pageLen), FALSE, restoreProt) != KERN_SUCCESS) {
-        mach_vm_deallocate(task, scratch, static_cast<mach_vm_size_t>(pageLen));
-        return false;
-    }
-
-    mach_vm_address_t target  = static_cast<mach_vm_address_t>(pageStart);
-    vm_prot_t         curProt = VM_PROT_NONE;
-    vm_prot_t         maxProt = VM_PROT_NONE;
-    const kern_return_t kr = mach_vm_remap(
-        task,
-        &target,
-        static_cast<mach_vm_size_t>(pageLen),
-        0u,
-        VM_FLAGS_OVERWRITE | VM_FLAGS_FIXED,
-        task,
-        scratch,
-        FALSE,
-        &curProt,
-        &maxProt,
-        VM_INHERIT_COPY);
-
-    mach_vm_deallocate(task, scratch, static_cast<mach_vm_size_t>(pageLen));
-    return kr == KERN_SUCCESS;
-#else
     vm_address_t scratch = 0u;
     if (vm_allocate(task, &scratch, static_cast<vm_size_t>(pageLen), VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
         return false;
@@ -613,30 +577,45 @@ bool RemapIosCowPatch(uintptr_t                pageStart,
     std::memcpy(reinterpret_cast<void*>(scratch), reinterpret_cast<const void*>(pageStart), pageLen);
     std::memcpy(reinterpret_cast<uint8_t*>(scratch) + off, bytes.data(), bytes.size());
 
-    if (vm_protect(task, scratch, static_cast<vm_size_t>(pageLen), FALSE, restoreProt) != KERN_SUCCESS) {
-        vm_deallocate(task, scratch, static_cast<vm_size_t>(pageLen));
-        return false;
+    for (const IosRegionInfo& r : regions) {
+        if (r.start < pageStart || r.end <= r.start || (r.end - pageStart) > pageLen) {
+            vm_deallocate(task, scratch, static_cast<vm_size_t>(pageLen));
+            return false;
+        }
+        const vm_size_t sliceOff = static_cast<vm_size_t>(r.start - pageStart);
+        const vm_size_t sliceLen = static_cast<vm_size_t>(r.end - r.start);
+        if (vm_protect(task, scratch + sliceOff, sliceLen, FALSE, r.curProt) != KERN_SUCCESS) {
+            vm_deallocate(task, scratch, static_cast<vm_size_t>(pageLen));
+            return false;
+        }
     }
 
-    vm_address_t target  = static_cast<vm_address_t>(pageStart);
-    vm_prot_t    curProt = VM_PROT_NONE;
-    vm_prot_t    maxProt = VM_PROT_NONE;
-    const kern_return_t kr = vm_remap(
-        task,
-        &target,
-        static_cast<vm_size_t>(pageLen),
-        0u,
-        VM_FLAGS_OVERWRITE | VM_FLAGS_FIXED,
-        task,
-        scratch,
-        FALSE,
-        &curProt,
-        &maxProt,
-        VM_INHERIT_COPY);
+    for (const IosRegionInfo& r : regions) {
+        const vm_size_t sliceOff = static_cast<vm_size_t>(r.start - pageStart);
+        const vm_size_t sliceLen = static_cast<vm_size_t>(r.end - r.start);
+        vm_address_t    target   = static_cast<vm_address_t>(r.start);
+        vm_prot_t       curProt  = VM_PROT_NONE;
+        vm_prot_t       maxProt  = VM_PROT_NONE;
+        const kern_return_t kr = vm_remap(
+            task,
+            &target,
+            sliceLen,
+            0u,
+            VM_FLAGS_OVERWRITE | VM_FLAGS_FIXED,
+            task,
+            scratch + sliceOff,
+            FALSE,
+            &curProt,
+            &maxProt,
+            VM_INHERIT_COPY);
+        if (kr != KERN_SUCCESS) {
+            vm_deallocate(task, scratch, static_cast<vm_size_t>(pageLen));
+            return false;
+        }
+    }
 
     vm_deallocate(task, scratch, static_cast<vm_size_t>(pageLen));
-    return kr == KERN_SUCCESS;
-#endif
+    return true;
 }
 
 #endif // SX_IOS_JAILBROKEN
@@ -718,9 +697,75 @@ PatchStatus ApplyPatchPlatform(void* addr, std::span<const uint8_t> bytes) noexc
     }
     return PatchStatus::Ok;
 #else
-    // Jailbroken iOS: attempt direct vm_protect with VM_PROT_COPY first; if
-    // Darwin denies direct CoW promotion on signed code pages, fall back to
-    // atomic mach_vm_remap CoW page replacement.
+    // Jailbroken iOS: for executable (.text) pages, NEVER strip VM_PROT_EXECUTE
+    // on the live page via vm_protect(RW) (which crashes concurrent threads executing
+    // on the same 16 KB page and fails restore under W^X). Always use atomic offline
+    // scratch mach_vm_remap CoW replacement FIRST on executable regions!
+    const size_t totalPages = static_cast<size_t>(pageEnd - pageStart);
+    bool anyExecutable = false;
+    for (const IosRegionInfo& r : regions) {
+        if (((r.curProt | r.maxProt) & VM_PROT_EXECUTE) != 0) {
+            anyExecutable = true;
+            break;
+        }
+    }
+
+    if (anyExecutable) {
+        if (RemapIosCowPatch(pageStart,
+                             totalPages,
+                             reinterpret_cast<uintptr_t>(addr),
+                             bytes,
+                             regions)) {
+            FlushICache(reinterpret_cast<void*>(plan.protectStart), plan.protectLen);
+            return PatchStatus::Ok;
+        }
+
+        // Rootless arm64e PPL jailbreak fallback (Dopamine / ElleKit):
+        // PPL denies anonymous vm_allocate -> vm_protect(RX), whereas ElleKit hooks
+        // vm_protect(VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) on signed __TEXT
+        // pages to register them with jbserver before writing and restoring RX.
+        const mach_port_t execTask    = mach_task_self();
+        bool              execProtOk  = true;
+        size_t            execChanged = 0u;
+
+        for (const IosRegionInfo& r : regions) {
+            const kern_return_t kr = vm_protect(
+                execTask,
+                static_cast<vm_address_t>(r.start),
+                static_cast<vm_size_t>(r.end - r.start),
+                FALSE,
+                VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            if (kr != KERN_SUCCESS) {
+                execProtOk = false;
+                break;
+            }
+            ++execChanged;
+        }
+
+        if (execProtOk) {
+            WriteBytesAtomic(addr, bytes, plan);
+        }
+
+        bool execRestoreOk = true;
+        for (size_t i = execChanged; i > 0u; --i) {
+            const IosRegionInfo& r = regions[i - 1u];
+            if (vm_protect(execTask,
+                           static_cast<vm_address_t>(r.start),
+                           static_cast<vm_size_t>(r.end - r.start),
+                           FALSE,
+                           r.curProt) != KERN_SUCCESS) {
+                execRestoreOk = false;
+            }
+        }
+        if (!execProtOk || !execRestoreOk) {
+            return PatchStatus::ProtectFailed;
+        }
+        FlushICache(reinterpret_cast<void*>(plan.protectStart), plan.protectLen);
+        return PatchStatus::Ok;
+    }
+
+    // Non-executable data pages on jailbroken iOS: attempt direct vm_protect first,
+    // falling back to CoW remap if direct CoW promotion is denied.
     const mach_port_t task = mach_task_self();
     bool directOk = true;
     size_t changedCount = 0u;
@@ -731,7 +776,7 @@ PatchStatus ApplyPatchPlatform(void* addr, std::span<const uint8_t> bytes) noexc
             static_cast<vm_address_t>(r.start),
             static_cast<vm_size_t>(r.end - r.start),
             FALSE,
-            VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            (r.curProt & ~VM_PROT_EXECUTE) | VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
         if (kr != KERN_SUCCESS) {
             directOk = false;
             break;
@@ -741,19 +786,20 @@ PatchStatus ApplyPatchPlatform(void* addr, std::span<const uint8_t> bytes) noexc
 
     if (directOk) {
         WriteBytesAtomic(addr, bytes, plan);
+        bool restoreOk = true;
         for (size_t i = changedCount; i > 0u; --i) {
             const IosRegionInfo& r = regions[i - 1u];
-            (void)vm_protect(task,
-                             static_cast<vm_address_t>(r.start),
-                             static_cast<vm_size_t>(r.end - r.start),
-                             FALSE,
-                             r.curProt);
+            if (vm_protect(task,
+                           static_cast<vm_address_t>(r.start),
+                           static_cast<vm_size_t>(r.end - r.start),
+                           FALSE,
+                           r.curProt) != KERN_SUCCESS) {
+                restoreOk = false;
+            }
         }
-        FlushICache(reinterpret_cast<void*>(plan.protectStart), plan.protectLen);
-        return PatchStatus::Ok;
+        return restoreOk ? PatchStatus::Ok : PatchStatus::ProtectFailed;
     }
 
-    // Roll back partial direct protections before attempting mach_vm_remap bypass.
     for (size_t i = changedCount; i > 0u; --i) {
         const IosRegionInfo& r = regions[i - 1u];
         (void)vm_protect(task,
@@ -763,17 +809,13 @@ PatchStatus ApplyPatchPlatform(void* addr, std::span<const uint8_t> bytes) noexc
                          r.curProt);
     }
 
-    const vm_prot_t restoreProt = regions[0].curProt;
-    const size_t    totalPages  = static_cast<size_t>(pageEnd - pageStart);
     if (!RemapIosCowPatch(pageStart,
                           totalPages,
                           reinterpret_cast<uintptr_t>(addr),
                           bytes,
-                          restoreProt)) {
+                          regions)) {
         return PatchStatus::ProtectFailed;
     }
-
-    FlushICache(reinterpret_cast<void*>(plan.protectStart), plan.protectLen);
     return PatchStatus::Ok;
 #endif
 }
@@ -795,6 +837,142 @@ void AppendU32LE(std::vector<uint8_t>& out, uint32_t insn) {
 }
 #endif
 
+// -----------------------------------------------------------------------------
+// Thread-Safe Active Patch Registry (Same-Page Protect Lock & Non-LIFO Overlap)
+// -----------------------------------------------------------------------------
+struct CanonicalByte {
+    uint8_t origByte = 0u;
+    size_t  refCount = 0u;
+};
+
+struct ActivePatchRecord {
+    uint64_t             id   = 0u;
+    uintptr_t            addr = 0u;
+    std::vector<uint8_t> patchedBytes;
+};
+
+struct PatchRegistry {
+    std::mutex                                mutex;
+    uint64_t                                  nextId = 1u;
+    std::vector<ActivePatchRecord>            activeOrder;
+    std::unordered_map<uintptr_t, CanonicalByte> canonicalOrig;
+};
+
+PatchRegistry& GetPatchRegistry() noexcept {
+    static PatchRegistry reg;
+    return reg;
+}
+
+PatchStatus EnablePatchLocked(PatchRegistry&           reg,
+                              void*                    addr,
+                              uint64_t&                patchId,
+                              std::span<const uint8_t> origBytes,
+                              std::span<const uint8_t> patchedBytes) noexcept {
+    const uintptr_t uAddr = reinterpret_cast<uintptr_t>(addr);
+    if (uAddr > (std::numeric_limits<uintptr_t>::max)() - patchedBytes.size()) {
+        return PatchStatus::InvalidArgument;
+    }
+
+    SX_TRY {
+        if (patchId == 0u) {
+            patchId = reg.nextId++;
+        }
+
+        ActivePatchRecord rec{};
+        rec.id   = patchId;
+        rec.addr = uAddr;
+        rec.patchedBytes.assign(patchedBytes.begin(), patchedBytes.end());
+
+        const PatchStatus st = ApplyPatchPlatform(addr, patchedBytes);
+        if (st != PatchStatus::Ok) {
+            return st;
+        }
+
+        for (size_t i = 0u; i < origBytes.size(); ++i) {
+            auto [it, inserted] = reg.canonicalOrig.try_emplace(
+                uAddr + i, CanonicalByte{origBytes[i], 0u});
+            (void)inserted;
+            ++it->second.refCount;
+        }
+
+        auto existingIt = std::remove_if(
+            reg.activeOrder.begin(),
+            reg.activeOrder.end(),
+            [patchId](const ActivePatchRecord& r) { return r.id == patchId; });
+        reg.activeOrder.erase(existingIt, reg.activeOrder.end());
+        reg.activeOrder.push_back(std::move(rec));
+        return PatchStatus::Ok;
+    } SX_CATCH_ALL {
+        return PatchStatus::ProtectFailed;
+    }
+}
+
+PatchStatus DisablePatchLocked(PatchRegistry&           reg,
+                               void*                    addr,
+                               uint64_t                 patchId,
+                               std::span<const uint8_t> origBytes) noexcept {
+    const uintptr_t uAddr = reinterpret_cast<uintptr_t>(addr);
+    if (uAddr > (std::numeric_limits<uintptr_t>::max)() - origBytes.size()) {
+        return PatchStatus::InvalidArgument;
+    }
+    const uintptr_t uEnd = uAddr + origBytes.size();
+
+    SX_TRY {
+        // 1. Seed restore buffer with true pre-patch canonical bytes.
+        std::vector<uint8_t> restoreBytes(origBytes.begin(), origBytes.end());
+        for (size_t i = 0u; i < restoreBytes.size(); ++i) {
+            auto it = reg.canonicalOrig.find(uAddr + i);
+            if (it != reg.canonicalOrig.end()) {
+                restoreBytes[i] = it->second.origByte;
+            }
+        }
+
+        // 2. Re-overlay any OTHER still-active overlapping patches in activation order
+        //    so non-LIFO Disable() never clobbers a still-active overlapping patch
+        //    and never restores patched bytes once the last overlapping patch disables!
+        for (const ActivePatchRecord& rec : reg.activeOrder) {
+            if (rec.id == patchId || rec.patchedBytes.empty()) {
+                continue;
+            }
+            const uintptr_t rStart = rec.addr;
+            const uintptr_t rEnd   = rec.addr + rec.patchedBytes.size();
+            const uintptr_t oStart = (rStart > uAddr) ? rStart : uAddr;
+            const uintptr_t oEnd   = (rEnd < uEnd) ? rEnd : uEnd;
+            if (oStart < oEnd) {
+                std::memcpy(restoreBytes.data() + static_cast<size_t>(oStart - uAddr),
+                            rec.patchedBytes.data() + static_cast<size_t>(oStart - rStart),
+                            static_cast<size_t>(oEnd - oStart));
+            }
+        }
+
+        const PatchStatus st = ApplyPatchPlatform(addr, restoreBytes);
+        if (st != PatchStatus::Ok) {
+            return st;
+        }
+
+        auto existingIt = std::remove_if(
+            reg.activeOrder.begin(),
+            reg.activeOrder.end(),
+            [patchId](const ActivePatchRecord& r) { return r.id == patchId; });
+        reg.activeOrder.erase(existingIt, reg.activeOrder.end());
+
+        for (size_t i = 0u; i < origBytes.size(); ++i) {
+            auto it = reg.canonicalOrig.find(uAddr + i);
+            if (it != reg.canonicalOrig.end()) {
+                if (it->second.refCount <= 1u) {
+                    reg.canonicalOrig.erase(it);
+                } else {
+                    --it->second.refCount;
+                }
+            }
+        }
+
+        return PatchStatus::Ok;
+    } SX_CATCH_ALL {
+        return PatchStatus::ProtectFailed;
+    }
+}
+
 } // namespace
 
 // -----------------------------------------------------------------------------
@@ -811,12 +989,16 @@ PatchStatus Patch::Enable() noexcept {
         lastStatus_ = PatchStatus::InvalidArgument;
         return lastStatus_;
     }
+
+    auto& reg = GetPatchRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+
     if (active_) {
         lastStatus_ = PatchStatus::AlreadyActive;
         return lastStatus_;
     }
 
-    const PatchStatus st = ApplyPatchPlatform(address_, patchedBytes_);
+    const PatchStatus st = EnablePatchLocked(reg, address_, patchId_, originalBytes_, patchedBytes_);
     lastStatus_ = st;
     if (st == PatchStatus::Ok) {
         active_ = true;
@@ -829,12 +1011,16 @@ PatchStatus Patch::Disable() noexcept {
         lastStatus_ = PatchStatus::NotActive;
         return lastStatus_;
     }
+
+    auto& reg = GetPatchRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+
     if (!active_) {
         lastStatus_ = PatchStatus::NotActive;
         return lastStatus_;
     }
 
-    const PatchStatus st = ApplyPatchPlatform(address_, originalBytes_);
+    const PatchStatus st = DisablePatchLocked(reg, address_, patchId_, originalBytes_);
     lastStatus_ = st;
     if (st == PatchStatus::Ok) {
         active_ = false;
@@ -853,6 +1039,14 @@ Patch Patch::Create(void* addr, std::span<const uint8_t> bytes, bool autoEnable)
     }
 
     void* const strippedAddr = SX_STRIP_PAC(addr);
+    const uintptr_t uAddr    = reinterpret_cast<uintptr_t>(strippedAddr);
+    if (uAddr > (std::numeric_limits<uintptr_t>::max)() - bytes.size()) {
+        patch.lastStatus_ = PatchStatus::InvalidArgument;
+        return patch;
+    }
+
+    auto& reg = GetPatchRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
 
     patch.originalBytes_.resize(bytes.size());
     if (!Platform::SafeMem::ReadNoFault(strippedAddr, patch.originalBytes_.data(), bytes.size())) {
@@ -861,12 +1055,27 @@ Patch Patch::Create(void* addr, std::span<const uint8_t> bytes, bool autoEnable)
         return patch;
     }
 
+    // Substitute canonical pre-patch original bytes for any byte currently covered
+    // by an active overlapping patch so OriginalBytes() is never poisoned by prior patches.
+    for (size_t i = 0u; i < bytes.size(); ++i) {
+        auto it = reg.canonicalOrig.find(uAddr + i);
+        if (it != reg.canonicalOrig.end()) {
+            patch.originalBytes_[i] = it->second.origByte;
+        }
+    }
+
     patch.address_ = strippedAddr;
+    patch.patchId_ = reg.nextId++;
     patch.patchedBytes_.assign(bytes.begin(), bytes.end());
     patch.lastStatus_ = PatchStatus::NotActive;
 
     if (autoEnable) {
-        (void)patch.Enable();
+        const PatchStatus st = EnablePatchLocked(
+            reg, patch.address_, patch.patchId_, patch.originalBytes_, patch.patchedBytes_);
+        patch.lastStatus_ = st;
+        if (st == PatchStatus::Ok) {
+            patch.active_ = true;
+        }
     } else {
         patch.lastStatus_ = PatchStatus::Ok;
     }

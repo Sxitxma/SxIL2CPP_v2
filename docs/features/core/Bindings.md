@@ -15,14 +15,17 @@ Header: `include/SxIL2CPP/Core/Bindings.hpp`
 ```cpp
 #include "./SxIL2CPP_v2/core.h"
 
-static Sx::BoundClass               kPlayer{"Assembly-CSharp.dll", "Game", "Player"};
-static Sx::BoundField<float>        kHp{kPlayer, "_health"};
-static Sx::BoundMethod<void(float)> kDamage{kPlayer, "TakeDamage", 1};
+static Sx::BoundClass                      kPlayer{"Assembly-CSharp.dll", "Game", "Player"};
+static Sx::BoundField<float>               kHp{kPlayer, "_health"};
+static Sx::BoundMethod<void(float)>        kDamage{kPlayer, "TakeDamage", 1};
+static Sx::BoundMethod<bool(int32_t&)>     kTryGetAmmo{kPlayer, "TryGetAmmo", 1}; // C# ref/out ByRef
 
 void HitPlayer(Il2CppObject* player, float dmg) {
+    int32_t ammo = 0;
+    (void)kTryGetAmmo.CallDirect(player, ammo); // Stages & writes back ByRef `out int ammo`
     float cur = kHp.Get(player);
     if (cur > 0.0f) {
-        kDamage.CallDirect(player, dmg); // Fast native call (zero GC boxing)
+        kDamage.CallDirect(player, dmg);        // Fast native call (zero GC boxing)
     }
 }
 ```
@@ -74,8 +77,8 @@ bool VerifyAllBindings() {
 | API | What it does |
 |---|---|
 | `Sx::BoundClass` | 3-state atomic cached `Il2CppClass*` (`Unresolved`, `Resolved`, `Failed`) with `.Or(...)`, `.Raw()`, `.Valid()`, `.Reset()`. |
-| `Sx::BoundField<T>` | Cached field handle with `Ptr(obj)`, `Get(obj)`, `Set(obj, val)` (GC write-barrier safe), `GetStatic()`, `SetStatic(val)`. |
-| `Sx::BoundMethod<Ret(Args...)>` | Cached method handle supporting fast direct calls (`CallDirect`, `CallDirectStatic`, `CallVirtual`) and exception-safe calls (`TryInvoke`, `TryInvokeStatic`, `Invoke`, `InvokeEx`, `InvokeStatic`). |
+| `Sx::BoundField<T>` | Cached field handle with `Ptr(obj)`, `Get(obj)`, `Set(obj, val)` (GC write-barrier safe), `GetStatic()`, `SetStatic(val)`. Rejects `std::string_view` / `char*` at compile time (`static_assert`). |
+| `Sx::BoundMethod<Ret(Args...)>` | Cached method handle supporting fast direct calls (`CallDirect`, `CallDirectStatic`, `CallVirtual`) and exception-safe calls (`TryInvoke`, `TryInvokeStatic`, `Invoke`, `InvokeEx`, `InvokeStatic`), including C# `ref`/`out` `ByRef` parameters (`T&`, `Sx::String&`, `Sx::Object&`, `std::string&`). |
 | `Sx::ResolveChain<PtrT>` | Ordered fallback list (`.Then(fn)`, `.ThenName(...)`, `.ThenField(...)`, `.ThenMethod(...)`, `.Resolve()`). |
 | `Sx::BindingSet` | Groups bindings (`.Add(...)`) for one-shot `.ResolveAll()` validation, ABI checks, and `.ResetAll()`. |
 | `Sx::BindingHealthReport` | Summary (`total`, `resolved`, `failed`, `failures`, `AllOk()`, `Format()`) with top-3 candidate names per failure. |
@@ -85,6 +88,7 @@ bool VerifyAllBindings() {
 
 - `BoundClass`, `BoundField<T>`, and `BoundMethod<Sig>` are non-copyable and non-movable; declare them as `static` variables or direct struct members (call `.Or(...)` during init or pass a `ResolveChain` to the constructor).
 - Failed lookups are cached (`BindState::Failed`) so hot loops never re-scan metadata every frame; call `.Reset()` or `BindingSet::ResetAll()` to retry.
+- Use `BoundField<Sx::String>` or `BoundField<std::string>` for string fields — `BoundField<std::string_view>` and `BoundField<char*>` fail at compile time so temporary UTF-8 views can never dangle.
 - Every `Bound*` object automatically resets itself during `Sx::Shutdown()`.
 
 ## See Also

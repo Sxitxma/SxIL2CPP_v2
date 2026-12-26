@@ -60,6 +60,7 @@ public:
 
     Patch(Patch&& other) noexcept
         : address_(std::exchange(other.address_, nullptr))
+        , patchId_(std::exchange(other.patchId_, 0u))
         , originalBytes_(std::move(other.originalBytes_))
         , patchedBytes_(std::move(other.patchedBytes_))
         , active_(std::exchange(other.active_, false))
@@ -71,6 +72,7 @@ public:
                 (void)Disable();
             }
             address_       = std::exchange(other.address_, nullptr);
+            patchId_       = std::exchange(other.patchId_, 0u);
             originalBytes_ = std::move(other.originalBytes_);
             patchedBytes_  = std::move(other.patchedBytes_);
             active_        = std::exchange(other.active_, false);
@@ -105,6 +107,7 @@ public:
 
 private:
     void*                address_ = nullptr;
+    uint64_t             patchId_ = 0u;
     std::vector<uint8_t> originalBytes_;
     std::vector<uint8_t> patchedBytes_;
     bool                 active_     = false;

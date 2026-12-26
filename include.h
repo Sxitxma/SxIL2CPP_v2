@@ -7,7 +7,8 @@
 //   #include "./SxIL2CPP_v2/include.h"
 //
 // For faster incremental builds, include only the modular headers you need:
-//   core.h, api.h, system.h, unity.h, hooks.h, inspector.h, dumper.h
+//   core.h, api.h, system.h, unity.h, hooks.h, inspector.h, dumper.h,
+//   binary.h, diagnostics.h, devbridge.h
 // =============================================================================
 
 #include "core.h"
@@ -16,28 +17,18 @@
 #include "unity.h"
 #include "inspector.h"
 
-// Hooking (optional via SX_ENABLE_HOOKS)
-#if SX_ENABLE_HOOKS
-    #include "hooks.h"
-#endif
+// Hooking (VTableHook & 0-slot routing always available; inline/HW backend gated by SX_ENABLE_HOOKS)
+#include "hooks.h"
 
 // Dumper (optional via SX_ENABLE_DUMPER)
 #if SX_ENABLE_DUMPER
     #include "dumper.h"
 #endif
 
-// Opt-in Binary Analysis (default 0 -> zero-overhead inline no-op stubs)
-#include "include/SxIL2CPP/Binary/ImageView.hpp"
-#include "include/SxIL2CPP/Binary/Pattern.hpp"
-#include "include/SxIL2CPP/Binary/XRefEngine.hpp"
-#include "include/SxIL2CPP/Binary/GlobalMetadata.hpp"
-#include "include/SxIL2CPP/Binary/ExportRecovery.hpp"
-
-// Opt-in Diagnostics & DevBridge (default 0 -> zero-overhead inline no-op stubs)
-#include "include/SxIL2CPP/Diagnostics/CrashGuard.hpp"
-#include "include/SxIL2CPP/Diagnostics/Tracer.hpp"
-#include "include/SxIL2CPP/Diagnostics/Watch.hpp"
-#include "include/SxIL2CPP/DevBridge/DevBridge.hpp"
+// Opt-in Binary Analysis, Diagnostics & DevBridge (default 0 -> zero-overhead inline no-op stubs)
+#include "binary.h"
+#include "diagnostics.h"
+#include "devbridge.h"
 
 // Ergonomic C#-style convenience aliases in namespace Sx
 // (Sx::System::* remains fully supported alongside these aliases)

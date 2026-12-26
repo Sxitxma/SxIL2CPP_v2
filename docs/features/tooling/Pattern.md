@@ -2,7 +2,7 @@
 
 `Pattern.hpp` searches raw buffers or loaded `ImageView` modules for IDA-style byte patterns (`"48 89 5C 24 ? 57"`) and register-independent 32-bit masked ARM64 instruction patterns. Use it when you need to find native C++ functions, data tables, or code sites that are not exposed through IL2CPP metadata.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/binary.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_BINARY_ANALYSIS 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Binary/Pattern.hpp`
 

@@ -39,14 +39,14 @@ platforms:
 
 > [!NOTE]
 > **Opt-In Toggle & 4-Platform Support**
-> - **Header:** `include/SxIL2CPP/Diagnostics/Watch.hpp` (included by `include.h`)
+> - **Header:** `include/SxIL2CPP/Diagnostics/Watch.hpp` (included by `diagnostics.h` and `include.h`)
 > - **CMake Target:** `SxIL2CPP_Watch` (enabled when `-DSX_ENABLE_WATCH=ON`)
 > - **Toggle:** `SX_ENABLE_WATCH` — defaults to **`0`** (`OFF`). When disabled, every class and method compiles to zero-overhead inline no-op stubs.
 > - **Shutdown Safety:** Registers `WatchManager::ClearAll()` with [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md) so `Sx::Shutdown()` removes all hardware debug registers, page traps, and polling watches cleanly.
-> - **Tier 1 (All 4 Platforms):** 100% universal, zero root, zero jailbreak, zero HW hook slots.
-> - **Tier 2 — Windows (`x64`/`x86`):** Uses CPU hardware data watchpoints **`DR0–DR3`** + first-chance VEH (`STATUS_SINGLE_STEP`). Supports up to 4 concurrent watches, safe removal inside callbacks, and preserves foreign debug registers.
-> - **Tier 2 — Linux / Android (Non-Root):** Uses a **non-root one-shot `mprotect(PROT_READ)` page trap** with immediate `PROT_READ|PROT_WRITE` restoration on fault and a 1 ms hot-page rate throttle (intentionally never attempts privileged ARM64 user-mode `PSTATE.SS` single-stepping or `ptrace`).
-> - **Tier 2 — iOS (`arm64`/`arm64e`):** Uses Mach `arm_debug_state64_t` (`__wvr`/`__wcr`) watchpoints, attributing strictly via `faultingPc` + `x29` (`framePointer`) — **never** calling `FastStackWalk` or touching IL2CPP TLS from a foreign Mach exception thread.
+> - **Tier 1 (All 4 Platforms):** 100% universal, zero root, zero jailbreak, zero HW hook slots (up to `4096` B struct snapshot capture).
+> - **Tier 2 — Windows (`x64`/`x86`):** Uses CPU hardware data watchpoints **`DR0–DR3`** programmed across all process threads (`Toolhelp32` + helper-thread self-suspension) + first-chance VEH (`STATUS_SINGLE_STEP`). Supports up to 4 concurrent watches, safe removal inside callbacks, and preserves foreign debug registers.
+> - **Tier 2 — Linux / Android (Non-Root):** Validates writable non-executable (`rw-`) VMAs via `/proc/self/maps`, uses a **non-root one-shot `mprotect(PROT_READ)` page trap** restoring `origProt` across all unwatched sub-pages (`RestoreUnwatchedPagesAsyncSafe`) while recording recently disarmed ranges in a lock-free tombstone ring (`g_posixTombstones`) and keeping `SIGSEGV` active until `Sx::Shutdown()`, and enqueues hits into an async-signal-safe lock-free ring drained on a leak-on-exit background worker thread / `PollAll()`.
+> - **Tier 2 — iOS (`arm64`/`arm64e`):** Runs a full `<mach/mach.h>` Mach `EXC_MASK_BREAKPOINT` (`EXC_ARM_DA_DEBUG` routine `2407`) server with FPAC-safe `ptrauth_strip` (`XPACI`/`XPACD`, never faulting `arm_thread_state64_get_pc`/`get_fp` `AUTIA`/`AUTDA`), lock-free disarmed tombstones (`g_iosTombstones`), 6-behavior saved-port chaining (`ForwardIosSavedException` applying `thread_set_state` when `outFlavor != ARM_THREAD_STATE64`, plus `task_get_exception_ports` verification in `RestoreIosSavedBkptPortsLocked()` so front-chained Titanox handlers are never clobbered), one-shot disarm on hit, and lock-free deferred worker-thread callback delivery — **never** invoking callbacks or touching IL2CPP TLS on the Mach server thread.
 
 ---
 

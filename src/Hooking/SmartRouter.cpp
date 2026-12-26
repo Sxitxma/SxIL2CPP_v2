@@ -99,11 +99,11 @@ ICallRegistryState& GetICallRegistry() {
 }
 
 void ClearCanonicalICallRegistry() noexcept {
-    try {
+    SX_TRY {
         auto& reg = GetICallRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         reg.byName.clear();
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
 }
 
@@ -115,21 +115,22 @@ void EnsureICallRegistryShutdownHookLocked(ICallRegistryState& reg) {
 }
 
 void* LookupOrResolveCanonicalICall(const std::string& nameStr) noexcept {
-    try {
+    SX_TRY {
         auto& reg = GetICallRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         if (auto it = reg.byName.find(nameStr); it != reg.byName.end() && it->second.originalTarget != nullptr) {
             return it->second.originalTarget;
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
     }
     return Sx::ResolveICallRaw(nameStr.c_str());
 }
 
-void* InstallICallTableRedirectLocked(const Exports&     ex,
-                                      const std::string& nameStr,
-                                      void*              knownOriginal,
-                                      void*              detour) {
+bool TryInstallICallTableRedirectLocked(const Exports&     ex,
+                                        const std::string& nameStr,
+                                        void*              knownOriginal,
+                                        void*              detour,
+                                        void*&             outCanonicalOriginal) {
     auto& reg = GetICallRegistry();
     std::lock_guard<std::mutex> lock(reg.mutex);
     EnsureICallRegistryShutdownHookLocked(reg);
@@ -138,18 +139,22 @@ void* InstallICallTableRedirectLocked(const Exports&     ex,
     if (entry.originalTarget == nullptr) {
         entry.originalTarget = (knownOriginal != nullptr) ? knownOriginal : Sx::ResolveICallRaw(nameStr.c_str());
     }
+    outCanonicalOriginal = entry.originalTarget;
+    if (entry.currentDetour != nullptr && entry.currentDetour != detour) {
+        return false;
+    }
     entry.currentDetour = detour;
     if (ex.il2cpp_add_internal_call != nullptr && detour != nullptr) {
         ex.il2cpp_add_internal_call(nameStr.c_str(), Detail::VoidToFnPtr<Il2CppMethodPointer>(detour));
     }
-    return entry.originalTarget;
+    return true;
 }
 
 void RemoveICallTableRedirectLocked(const Exports&     ex,
                                     const std::string& nameStr,
                                     void*              expectedDetour,
                                     void*              fallbackOriginal) noexcept {
-    try {
+    SX_TRY {
         auto& reg = GetICallRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
 
@@ -175,7 +180,7 @@ void RemoveICallTableRedirectLocked(const Exports&     ex,
             ex.il2cpp_add_internal_call(nameStr.c_str(),
                                         Detail::VoidToFnPtr<Il2CppMethodPointer>(restoreTarget));
         }
-    } catch (...) {
+    } SX_CATCH_ALL {
         if (ex.il2cpp_add_internal_call != nullptr && fallbackOriginal != nullptr) {
             ex.il2cpp_add_internal_call(nameStr.c_str(),
                                         Detail::VoidToFnPtr<Il2CppMethodPointer>(fallbackOriginal));
@@ -309,7 +314,18 @@ bool ICallHook::InstallWithOptions(std::string_view icallName,
         installedDetour_ = detour;
         installed_       = true;
 
-        void* canonicalOrig = InstallICallTableRedirectLocked(ex, nameStr, resolved, detour);
+        void* canonicalOrig = resolved;
+        if (!TryInstallICallTableRedirectLocked(ex, nameStr, resolved, detour, canonicalOrig)) {
+            mode_            = Mode::None;
+            activeTier_      = HookTier::Auto;
+            icallName_.clear();
+            target_          = nullptr;
+            original_        = nullptr;
+            installedDetour_ = nullptr;
+            installed_       = false;
+            lastStatus_      = Status::AlreadyHooked;
+            return false;
+        }
         target_     = canonicalOrig;
         original_   = canonicalOrig;
         lastStatus_ = Status::Ok;
@@ -404,6 +420,9 @@ void ICallHook::Restore() noexcept {
 void* ICallHook::OriginalPtr() const noexcept {
     if (origSlot_) {
         void* p = origSlot_->load(std::memory_order_acquire);
+        if (p == nullptr) {
+            p = Hook::Detail::ResolveOriginalSlow(origSlot_);
+        }
         if (p != nullptr) {
             return p;
         }
@@ -592,10 +611,10 @@ void* ResolveICallTargetRaw(std::string_view icallName) noexcept {
     if (icallName.empty()) {
         return nullptr;
     }
-    try {
+    SX_TRY {
         std::string tmp(icallName);
         return Sx::ResolveICallRaw(tmp.c_str());
-    } catch (...) {
+    } SX_CATCH_ALL {
         return nullptr;
     }
 }
@@ -604,10 +623,10 @@ void* ResolveCanonicalICallTarget(std::string_view icallName) noexcept {
     if (icallName.empty()) {
         return nullptr;
     }
-    try {
+    SX_TRY {
         std::string tmp(icallName);
         return LookupOrResolveCanonicalICall(tmp);
-    } catch (...) {
+    } SX_CATCH_ALL {
         return nullptr;
     }
 }
@@ -628,23 +647,26 @@ HookTier ResolveMethodTier(const SmartMethodMeta&  meta,
 
     switch (opts.tier) {
         case HookTier::Auto:
-            // 1. InternalCall -> 0 HW slots, 0 .text patches!
-            if (meta.isInternalCall) {
-                return HookTier::ICall;
-            }
-            // 2. Virtual / Interface -> VTableHook with subclass propagation (0 HW slots, 0 .text patches!).
-            //    NEVER silently route arbitrary non-virtual AOT methods to VTableHook!
+            // 1. Virtual / Interface -> VTableHook with inherited-slot propagation (0 HW slots, 0 .text patches!).
+            //    NEVER silently route non-virtual AOT methods (including non-virtual [MethodImpl(InternalCall)]
+            //    thunks whose AOT C# callers emit direct BL/CALL instructions bypassing MethodInfo::methodPointer)
+            //    to pointer-only swaps when native hooking is enabled!
             if (meta.isVirtual || meta.isInterface) {
                 return HookTier::VTable;
             }
-            // 3. Non-JB iOS Cold / OneShot -> Titanox NX Page engine (0 HW slots!).
+#if !SX_ENABLE_HOOKS
+            if (meta.isInternalCall) {
+                return HookTier::ICall;
+            }
+#endif
+            // 2. Non-JB iOS Cold / OneShot -> Titanox NX Page engine (0 HW slots!).
             if constexpr (kIsNonJbIos) {
                 if (opts.freq == HookFreq::Cold || opts.freq == HookFreq::OneShot) {
                     return HookTier::PageFault;
                 }
                 return HookTier::Hardware;
             } else {
-                // 4. Hot / Normal native fallback (MinHook on Windows, Dobby on Linux/Android/JB-iOS).
+                // 3. Hot / Normal native fallback (MinHook on Windows, Dobby on Linux/Android/JB-iOS).
                 return HookTier::Inline;
             }
 
@@ -819,9 +841,9 @@ bool InstallICallBacking(void* rawCtx, void* stubDetour, void** originalOut) noe
     if (ctx->method != nullptr) {
         ok = ctx->hook.Install(ctx->method, stubDetour);
     } else if (!ctx->icallName.empty()) {
-        try {
+        SX_TRY {
             ok = ctx->hook.Install(ctx->icallName, stubDetour, EngineHint::Auto, true);
-        } catch (...) {
+        } SX_CATCH_ALL {
             ok = false;
         }
     }
@@ -982,6 +1004,11 @@ void* GetSmartStateOriginalRaw(const SmartHookState* state) noexcept {
                     return p;
                 }
             }
+            if (OriginalSlot slotRef = state->chainHandle.OriginalSlotRef()) {
+                if (void* p = Hook::Detail::ResolveOriginalSlow(slotRef); p != nullptr) {
+                    return p;
+                }
+            }
             return state->prePublishedOrig.load(std::memory_order_acquire);
         }
         case SmartHookState::Kind::RawVTable: {
@@ -999,6 +1026,9 @@ void* GetSmartStateOriginalRaw(const SmartHookState* state) noexcept {
         case SmartHookState::Kind::RawNative: {
             if (state->nativeOrigSlot) {
                 if (void* p = state->nativeOrigSlot->load(std::memory_order_acquire); p != nullptr) {
+                    return p;
+                }
+                if (void* p = Hook::Detail::ResolveOriginalSlow(state->nativeOrigSlot); p != nullptr) {
                     return p;
                 }
             }
@@ -1236,25 +1266,28 @@ Status SmartHookHandle::InstallICall(std::string_view        icallName,
             if constexpr (!kIsNonJbIos) {
                 state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
                 return Status::Unsupported;
+            } else {
+                engine = EngineHint::Page;
+                break;
             }
-            engine = EngineHint::Page;
-            break;
 
         case HookTier::Hardware:
             if constexpr (!kIsNonJbIos) {
                 state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
                 return Status::Unsupported;
+            } else {
+                engine = EngineHint::Hardware;
+                break;
             }
-            engine = EngineHint::Hardware;
-            break;
 
         case HookTier::Inline:
             if constexpr (kIsNonJbIos) {
                 state_ = Detail::MakeFailedSmartState(Status::Unsupported, opts.tier);
                 return Status::Unsupported;
+            } else {
+                engine = EngineHint::Auto;
+                break;
             }
-            engine = EngineHint::Auto;
-            break;
 
         default:
             state_ = Detail::MakeFailedSmartState(Status::InvalidArgument, opts.tier);

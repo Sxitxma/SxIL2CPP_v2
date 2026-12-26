@@ -17,21 +17,27 @@
 #include "../Core/Types.hpp"
 
 #include <atomic>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
+#define SX_MIRROR_TRY       SX_TRY
+#define SX_MIRROR_CATCH_ALL SX_CATCH_ALL
+
 namespace Sx {
 
-// Forward declaration from Core/CacheRegistry.hpp (keeps Mirror.hpp free of <functional>).
+// Forward declarations from Core/CacheRegistry.hpp & Core/Initializer.hpp
+// (keeps Mirror.hpp free of <functional> & <mutex>).
 using ShutdownHookFn = void (*)();
 void RegisterShutdownHook(ShutdownHookFn fn) noexcept;
+[[nodiscard]] bool IsInitialized() noexcept;
 
 namespace Detail {
 
@@ -153,11 +159,27 @@ public:
 
     void ResetAll() noexcept {
         MirrorSpinGuard lock(lock_);
+        epoch_.fetch_add(1u, std::memory_order_acq_rel);
         for (MirrorCacheNode* cur = head_; cur != nullptr; cur = cur->next) {
             if (cur->resetFn) {
                 cur->resetFn(cur->owner);
             }
         }
+    }
+
+    [[nodiscard]] uint64_t CurrentEpoch() const noexcept {
+        return epoch_.load(std::memory_order_acquire);
+    }
+
+    template <typename Fn>
+    bool CommitIfEpoch(uint64_t expectedEpoch, Fn&& publishFn) noexcept {
+        MirrorSpinGuard lock(lock_);
+        if (destroyed_ || !::Sx::IsInitialized() ||
+            epoch_.load(std::memory_order_relaxed) != expectedEpoch) {
+            return false;
+        }
+        publishFn();
+        return true;
     }
 
 private:
@@ -167,11 +189,12 @@ private:
         Instance().ResetAll();
     }
 
-    MirrorSpinLock   lock_{};
-    MirrorCacheNode* head_                   = nullptr;
-    MirrorCacheNode* tail_                   = nullptr;
-    bool             shutdownHookRegistered_ = false;
-    bool             destroyed_              = false;
+    MirrorSpinLock        lock_{};
+    MirrorCacheNode*      head_                   = nullptr;
+    MirrorCacheNode*      tail_                   = nullptr;
+    std::atomic<uint64_t> epoch_{1u};
+    bool                  shutdownHookRegistered_ = false;
+    bool                  destroyed_              = false;
 };
 
 inline constexpr uint8_t kMirrorUnresolved = 0u;
@@ -179,7 +202,7 @@ inline constexpr uint8_t kMirrorResolved   = 1u;
 inline constexpr uint8_t kMirrorFailed     = 2u;
 
 [[nodiscard]] inline bool IsRuntimeReadyForMirror() noexcept {
-    return GetExports().il2cpp_domain_get != nullptr;
+    return ::Sx::IsInitialized() && GetExports().il2cpp_domain_get != nullptr;
 }
 
 template <typename RawPtrType>
@@ -200,21 +223,100 @@ template <typename RawPtrType>
     }
 }
 
-// Preserves pointer indirection for C++ ByRef (T&) args in direct calls while delegating
-// handles, GC roots, strings, and values to Core/Marshal.hpp's MarshalDirectArg.
-template <typename DeclaredArg, size_t N, typename PassedArg>
-[[nodiscard]] inline auto MarshalMirrorDirectArg(PassedArg&& arg, MarshalScope<N>& storage) noexcept {
+// Self-contained ByRef (T&, ManagedHandle&, and std::string& out/ref writeback) direct-call argument stager.
+// - Mutable ManagedHandle& (e.g. String&, Object&, PlayerMirror&): stages RawPtrType on stack,
+//   passes RawPtrType* to native methodPointer, and writes back into caller's handle via Commit().
+// - Mutable std::string&: stages temp Il2CppString* on stack, passes Il2CppString**, and writes back UTF-8 via Commit().
+// - Non-handle lvalue references (e.g. int32_t&, Vector3&, const Vector3&): passes std::addressof(arg).
+// - All other types: delegates to Core/Marshal.hpp's MarshalDirectArg.
+template <typename DeclaredArg, size_t N, typename Enable = void>
+struct MirrorDirectArgStage {
     using Decayed = std::decay_t<DeclaredArg>;
-    if constexpr (std::is_lvalue_reference_v<DeclaredArg> &&
-                  !ManagedHandle<Decayed> &&
-                  !IsGcSmartHandleV<Decayed> &&
-                  !IsStringLikeArgV<DeclaredArg>) {
-        (void)storage;
-        return Detail::AddressOf(arg);
-    } else {
-        return MarshalDirectArg(std::forward<PassedArg>(arg), storage);
+    static constexpr bool kIsValueByRef =
+        std::is_lvalue_reference_v<DeclaredArg> &&
+        !ManagedHandle<Decayed> &&
+        !IsGcSmartHandleV<Decayed> &&
+        !IsStringLikeArgV<DeclaredArg>;
+
+    static auto MarshalImpl(DeclaredArg arg, MarshalScope<N>& storage) noexcept {
+        if constexpr (kIsValueByRef) {
+            (void)storage;
+            return std::addressof(arg);
+        } else {
+            return MarshalDirectArg(std::forward<DeclaredArg>(arg), storage);
+        }
     }
-}
+
+    using NativeArgT = decltype(MarshalImpl(std::declval<DeclaredArg>(), std::declval<MarshalScope<N>&>()));
+    NativeArgT value;
+
+    MirrorDirectArgStage(DeclaredArg arg, MarshalScope<N>& storage) noexcept
+        : value(MarshalImpl(std::forward<DeclaredArg>(arg), storage)) {}
+
+    [[nodiscard]] NativeArgT Get() noexcept { return value; }
+    constexpr void Commit() noexcept {}
+};
+
+template <typename DeclaredArg, size_t N>
+struct MirrorDirectArgStage<
+    DeclaredArg,
+    N,
+    std::enable_if_t<std::is_lvalue_reference_v<DeclaredArg> &&
+                     !std::is_const_v<std::remove_reference_t<DeclaredArg>> &&
+                     ManagedHandle<std::decay_t<DeclaredArg>>>> {
+    using HandleT = std::decay_t<DeclaredArg>;
+    using RawPtrT = decltype(std::declval<const HandleT&>().Raw());
+
+    HandleT* target  = nullptr;
+    RawPtrT  rawSlot = nullptr;
+
+    MirrorDirectArgStage(DeclaredArg arg, MarshalScope<N>&) noexcept
+        : target(std::addressof(arg)), rawSlot(arg.Raw()) {}
+
+    MirrorDirectArgStage(const MirrorDirectArgStage&)            = delete;
+    MirrorDirectArgStage& operator=(const MirrorDirectArgStage&) = delete;
+
+    MirrorDirectArgStage(MirrorDirectArgStage&& other) noexcept
+        : target(std::exchange(other.target, nullptr)), rawSlot(other.rawSlot) {}
+
+    MirrorDirectArgStage& operator=(MirrorDirectArgStage&&) = delete;
+
+    [[nodiscard]] RawPtrT* Get() noexcept { return &rawSlot; }
+
+    void Commit() noexcept {
+        if (target) {
+            using NonConstPointee = std::remove_const_t<std::remove_pointer_t<RawPtrT>>;
+            *target = FromRawHandle<HandleT>(
+                reinterpret_cast<void*>(const_cast<NonConstPointee*>(rawSlot)));
+        }
+    }
+};
+
+template <size_t N>
+struct MirrorDirectArgStage<std::string&, N, void> {
+    std::string*  target  = nullptr;
+    Il2CppString* rawSlot = nullptr;
+
+    MirrorDirectArgStage(std::string& arg, MarshalScope<N>& scope) noexcept
+        : target(std::addressof(arg)),
+          rawSlot(scope.AllocTempString(arg.data(), arg.size())) {}
+
+    MirrorDirectArgStage(const MirrorDirectArgStage&)            = delete;
+    MirrorDirectArgStage& operator=(const MirrorDirectArgStage&) = delete;
+
+    MirrorDirectArgStage(MirrorDirectArgStage&& other) noexcept
+        : target(std::exchange(other.target, nullptr)), rawSlot(other.rawSlot) {}
+
+    MirrorDirectArgStage& operator=(MirrorDirectArgStage&&) = delete;
+
+    [[nodiscard]] Il2CppString** Get() noexcept { return &rawSlot; }
+
+    void Commit() {
+        if (target) {
+            *target = ManagedStringToUtf8(rawSlot);
+        }
+    }
+};
 
 template <typename Signature>
 struct SignatureTag {};
@@ -260,19 +362,27 @@ concept MirrorMethodCallable = IsMirrorCallable<Signature, CallArgs...>::value;
 }
 
 [[nodiscard]] inline Field ResolveFieldWithQuery(Class cls, const FieldQuery& query) {
-    for (Class cur = cls; cur.Valid(); cur = cur.Parent()) {
+    Class cur = cls;
+    for (int depth = 0; cur.Valid() && depth < 64; ++depth) {
         if (Field f = cur.FindField(query); f.Valid()) {
             return f;
         }
+        Class next = cur.Parent();
+        if (!next.Valid() || next == cur) break;
+        cur = next;
     }
     return {};
 }
 
 [[nodiscard]] inline Method ResolveMethodWithQuery(Class cls, const MethodQuery& query) {
-    for (Class cur = cls; cur.Valid(); cur = cur.Parent()) {
+    Class cur = cls;
+    for (int depth = 0; cur.Valid() && depth < 64; ++depth) {
         if (Method m = cur.FindMethod(query); m.Valid()) {
             return m;
         }
+        Class next = cur.Parent();
+        if (!next.Valid() || next == cur) break;
+        cur = next;
     }
     return {};
 }
@@ -308,12 +418,12 @@ public:
         : Base(Detail::CastRawHandle<RawPtrType>(raw)) {}
 
     template <typename O>
-        requires std::same_as<std::remove_cvref_t<O>, Object>
+        requires std::is_same_v<std::remove_cvref_t<O>, Object>
     constexpr explicit Mirror(O obj) noexcept
         : Base(Detail::CastRawHandle<RawPtrType>(obj.Raw())) {}
 
     template <typename B>
-        requires (!std::same_as<Base, Object> && std::same_as<std::remove_cvref_t<B>, Base>)
+        requires (!std::is_same_v<Base, Object> && std::is_same_v<std::remove_cvref_t<B>, Base>)
     constexpr explicit Mirror(B base) noexcept
         : Base(base) {}
 
@@ -349,14 +459,14 @@ public:
     }
 
     template <typename Other>
-        requires requires { { Other::StaticClass() } -> std::same_as<Class>; }
+        requires requires { requires std::is_same_v<decltype(Other::StaticClass()), Class>; }
     [[nodiscard]] bool Is() const noexcept {
         const Class cls = Other::StaticClass();
         return this->Raw() != nullptr && cls.Valid() && AsObject().Is(cls);
     }
 
     template <typename Other>
-        requires (ManagedHandle<Other> && requires { { Other::StaticClass() } -> std::same_as<Class>; })
+        requires (ManagedHandle<Other> && requires { requires std::is_same_v<decltype(Other::StaticClass()), Class>; })
     [[nodiscard]] Other As() const noexcept {
         return Is<Other>()
             ? Detail::FromRawHandle<Other>(reinterpret_cast<void*>(Detail::ToIl2CppObjectRaw(this->Raw())))
@@ -395,10 +505,10 @@ template <typename T>
 concept MirrorHandle =
     ManagedHandle<T> &&
     requires {
-        { std::remove_cvref_t<T>::kIsSxMirror } -> std::convertible_to<bool>;
-        { std::remove_cvref_t<T>::StaticClass() } -> std::same_as<Class>;
+        requires std::is_convertible_v<decltype(std::remove_cvref_t<T>::kIsSxMirror), bool>;
+        requires std::is_same_v<decltype(std::remove_cvref_t<T>::StaticClass()), Class>;
     } &&
-    std::remove_cvref_t<T>::kIsSxMirror;
+    static_cast<bool>(std::remove_cvref_t<T>::kIsSxMirror);
 
 // -----------------------------------------------------------------------------
 // MirrorClassBase & MirrorClass<Derived>: Atomic cached class descriptor
@@ -473,6 +583,8 @@ public:
 
 private:
     void InitResetNode() noexcept {
+        // Ensure MirrorCacheRegistry singleton constructs before (and destroys after) every Mirror static.
+        (void)Detail::MirrorCacheRegistry::Instance();
         resetNode_.owner   = this;
         resetNode_.resetFn = &ResetThunk;
     }
@@ -488,25 +600,37 @@ private:
             return {};
         }
 
-        Detail::MirrorCacheRegistry::Instance().Register(&resetNode_);
+        SX_MIRROR_TRY {
+            auto& reg = Detail::MirrorCacheRegistry::Instance();
+            reg.Register(&resetNode_);
+            const uint64_t ep = reg.CurrentEpoch();
 
-        Class cls{};
-        if (customResolver_) {
-            cls = customResolver_();
-        } else if (query_.has_value()) {
-            cls = Detail::ResolveClassByQuery(imageName_, *query_);
-        } else {
-            cls = Detail::ResolveClassByName(imageName_, className_);
+            Class cls{};
+            if (customResolver_) {
+                cls = customResolver_();
+            } else if (query_.has_value()) {
+                cls = Detail::ResolveClassByQuery(imageName_, *query_);
+            } else {
+                cls = Detail::ResolveClassByName(imageName_, className_);
+            }
+
+            if (cls.Valid()) {
+                if (reg.CommitIfEpoch(ep, [&]() noexcept {
+                        cached_.store(cls.Raw(), std::memory_order_release);
+                        state_.store(Detail::kMirrorResolved, std::memory_order_release);
+                    })) {
+                    return cls;
+                }
+                return {};
+            }
+
+            (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                state_.store(Detail::kMirrorFailed, std::memory_order_release);
+            });
+            return {};
+        } SX_MIRROR_CATCH_ALL {
+            return {};
         }
-
-        if (cls.Valid()) {
-            cached_.store(cls.Raw(), std::memory_order_release);
-            state_.store(Detail::kMirrorResolved, std::memory_order_release);
-            return cls;
-        }
-
-        state_.store(Detail::kMirrorFailed, std::memory_order_release);
-        return {};
     }
 
     std::string                       imageName_;
@@ -536,6 +660,14 @@ public:
 // -----------------------------------------------------------------------------
 template <typename T>
 class MirrorField {
+    static_assert(!std::is_reference_v<T>,
+                  "SxIL2CPP: MirrorField<T> cannot be instantiated with a reference type.");
+    static_assert(!std::is_same_v<std::remove_cvref_t<T>, std::string_view> &&
+                      !std::is_same_v<std::decay_t<T>, const char*> &&
+                      !std::is_same_v<std::decay_t<T>, char*>,
+                  "SxIL2CPP: MirrorField<T> cannot store std::string_view or char* (use std::string, "
+                  "Sx::System::String, or Il2CppString*).");
+
 public:
     static constexpr size_t kUnresolvedOffset = static_cast<size_t>(-1);
     using OwnerClassFn     = Class (*)();
@@ -612,6 +744,7 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept { return Valid(); }
 
     template <typename Obj>
+        requires (!Detail::IsStringLikeArgV<T> && !Detail::IsGcSmartHandleV<T>)
     [[nodiscard]] T* Ptr(const Obj& instance) const noexcept {
         SX_CHECK_NON_NULL(instance, "MirrorField::Ptr instance");
         Il2CppObject* obj = Detail::UnwrapObject(instance);
@@ -671,7 +804,7 @@ public:
                              std::is_same_v<std::remove_cvref_t<Val>, std::string>) {
             Il2CppString* str = Detail::AllocManagedString(value.data(), value.size());
             GcWriteField(obj, reinterpret_cast<void**>(addr), str);
-        } else if constexpr (std::is_pointer_v<DecayedVal>) {
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<DecayedVal>) {
             GcWriteField(obj,
                          reinterpret_cast<void**>(addr),
                          reinterpret_cast<void*>(
@@ -693,6 +826,7 @@ public:
 
 private:
     void InitResetNode() noexcept {
+        (void)Detail::MirrorCacheRegistry::Instance();
         resetNode_.owner   = this;
         resetNode_.resetFn = &ResetThunk;
     }
@@ -708,39 +842,55 @@ private:
             return nullptr;
         }
 
-        Detail::MirrorCacheRegistry::Instance().Register(&resetNode_);
+        SX_MIRROR_TRY {
+            auto& reg = Detail::MirrorCacheRegistry::Instance();
+            reg.Register(&resetNode_);
+            const uint64_t ep = reg.CurrentEpoch();
 
-        Field f{};
-        if (customResolver_) {
-            f = customResolver_();
-        } else {
-            const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
-            if (owner.Valid()) {
-                if (query_.has_value()) {
-                    f = Detail::ResolveFieldWithQuery(owner, *query_);
-                } else {
-                    f = owner.Field(name_, true);
+            Field f{};
+            if (customResolver_) {
+                f = customResolver_();
+            } else {
+                const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
+                if (owner.Valid()) {
+                    if (query_.has_value()) {
+                        f = Detail::ResolveFieldWithQuery(owner, *query_);
+                    } else {
+                        f = owner.Field(name_, true);
+                    }
                 }
             }
-        }
 
-        if (!f.Valid()) {
-            state_.store(Detail::kMirrorFailed, std::memory_order_release);
+            if (!f.Valid()) {
+                (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                    state_.store(Detail::kMirrorFailed, std::memory_order_release);
+                });
+                return nullptr;
+            }
+
+            if (f.IsStatic()) {
+                SX_LOG_ERROR("MirrorField",
+                             "Instance MirrorField resolved to static field '%s'; use MirrorStaticField instead.",
+                             name_.empty() ? "<query>" : name_.c_str());
+                (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                    state_.store(Detail::kMirrorFailed, std::memory_order_release);
+                });
+                return nullptr;
+            }
+
+            const size_t resolvedOff = f.Offset();
+            FieldInfo* resolvedRaw   = f.Raw();
+            if (reg.CommitIfEpoch(ep, [&]() noexcept {
+                    offset_.store(resolvedOff, std::memory_order_release);
+                    field_.store(resolvedRaw, std::memory_order_release);
+                    state_.store(Detail::kMirrorResolved, std::memory_order_release);
+                })) {
+                return resolvedRaw;
+            }
+            return nullptr;
+        } SX_MIRROR_CATCH_ALL {
             return nullptr;
         }
-
-        if (f.IsStatic()) {
-            SX_LOG_ERROR("MirrorField",
-                         "Instance MirrorField resolved to static field '%s'; use MirrorStaticField instead.",
-                         name_.empty() ? "<query>" : name_.c_str());
-            state_.store(Detail::kMirrorFailed, std::memory_order_release);
-            return nullptr;
-        }
-
-        offset_.store(f.Offset(), std::memory_order_release);
-        field_.store(f.Raw(), std::memory_order_release);
-        state_.store(Detail::kMirrorResolved, std::memory_order_release);
-        return f.Raw();
     }
 
     OwnerClassFn                    ownerFn_        = nullptr;
@@ -759,6 +909,14 @@ private:
 // -----------------------------------------------------------------------------
 template <typename T>
 class MirrorStaticField {
+    static_assert(!std::is_reference_v<T>,
+                  "SxIL2CPP: MirrorStaticField<T> cannot be instantiated with a reference type.");
+    static_assert(!std::is_same_v<std::remove_cvref_t<T>, std::string_view> &&
+                      !std::is_same_v<std::decay_t<T>, const char*> &&
+                      !std::is_same_v<std::decay_t<T>, char*>,
+                  "SxIL2CPP: MirrorStaticField<T> cannot store std::string_view or char* (use std::string, "
+                  "Sx::System::String, or Il2CppString*).");
+
 public:
     using OwnerClassFn     = Class (*)();
     using CustomResolverFn = Field (*)();
@@ -831,7 +989,7 @@ public:
     template <typename Val = T>
     bool Set(const Val& value) const noexcept {
         const Field f = RawField();
-        if (!f.Valid()) return false;
+        if (!f.Valid() || f.IsLiteral() || f.HasFieldRva()) return false;
         f.SetStatic(value);
         return true;
     }
@@ -843,6 +1001,7 @@ public:
 
 private:
     void InitResetNode() noexcept {
+        (void)Detail::MirrorCacheRegistry::Instance();
         resetNode_.owner   = this;
         resetNode_.resetFn = &ResetThunk;
     }
@@ -858,38 +1017,53 @@ private:
             return nullptr;
         }
 
-        Detail::MirrorCacheRegistry::Instance().Register(&resetNode_);
+        SX_MIRROR_TRY {
+            auto& reg = Detail::MirrorCacheRegistry::Instance();
+            reg.Register(&resetNode_);
+            const uint64_t ep = reg.CurrentEpoch();
 
-        Field f{};
-        if (customResolver_) {
-            f = customResolver_();
-        } else {
-            const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
-            if (owner.Valid()) {
-                if (query_.has_value()) {
-                    f = Detail::ResolveFieldWithQuery(owner, *query_);
-                } else {
-                    f = owner.Field(name_, true);
+            Field f{};
+            if (customResolver_) {
+                f = customResolver_();
+            } else {
+                const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
+                if (owner.Valid()) {
+                    if (query_.has_value()) {
+                        f = Detail::ResolveFieldWithQuery(owner, *query_);
+                    } else {
+                        f = owner.Field(name_, true);
+                    }
                 }
             }
-        }
 
-        if (!f.Valid()) {
-            state_.store(Detail::kMirrorFailed, std::memory_order_release);
+            if (!f.Valid()) {
+                (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                    state_.store(Detail::kMirrorFailed, std::memory_order_release);
+                });
+                return nullptr;
+            }
+
+            if (!f.IsStatic()) {
+                SX_LOG_ERROR("MirrorStaticField",
+                             "MirrorStaticField resolved to instance field '%s'; use MirrorField instead.",
+                             name_.empty() ? "<query>" : name_.c_str());
+                (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                    state_.store(Detail::kMirrorFailed, std::memory_order_release);
+                });
+                return nullptr;
+            }
+
+            FieldInfo* resolvedRaw = f.Raw();
+            if (reg.CommitIfEpoch(ep, [&]() noexcept {
+                    field_.store(resolvedRaw, std::memory_order_release);
+                    state_.store(Detail::kMirrorResolved, std::memory_order_release);
+                })) {
+                return resolvedRaw;
+            }
+            return nullptr;
+        } SX_MIRROR_CATCH_ALL {
             return nullptr;
         }
-
-        if (!f.IsStatic()) {
-            SX_LOG_ERROR("MirrorStaticField",
-                         "MirrorStaticField resolved to instance field '%s'; use MirrorField instead.",
-                         name_.empty() ? "<query>" : name_.c_str());
-            state_.store(Detail::kMirrorFailed, std::memory_order_release);
-            return nullptr;
-        }
-
-        field_.store(f.Raw(), std::memory_order_release);
-        state_.store(Detail::kMirrorResolved, std::memory_order_release);
-        return f.Raw();
     }
 
     OwnerClassFn                    ownerFn_        = nullptr;
@@ -910,6 +1084,12 @@ class MirrorMethod;
 
 template <typename Ret, typename... Args>
 class MirrorMethod<Ret(Args...)> {
+    static_assert(!std::is_same_v<std::remove_cvref_t<Ret>, std::string_view> &&
+                      !std::is_same_v<std::decay_t<Ret>, const char*> &&
+                      !std::is_same_v<std::decay_t<Ret>, char*>,
+                  "SxIL2CPP: MirrorMethod return type cannot be std::string_view or char* "
+                  "(use std::string, Sx::System::String, or Il2CppString*).");
+
 public:
     using OwnerClassFn     = Class (*)();
     using CustomResolverFn = Method (*)();
@@ -992,9 +1172,9 @@ public:
 
     // Direct zero-boxing instance call (automatically resolves virtual overrides).
     // Falls back to il2cpp_runtime_invoke if methodPointer is unavailable.
+    // Intentionally NOT noexcept: IL2CPP raises managed C# exceptions as C++ Il2CppExceptionWrapper.
     template <typename Obj>
-    Ret CallDirect(const Obj& instance, Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+    Ret CallDirect(const Obj& instance, Args... args) const {
         SX_CHECK_NON_NULL(instance, "MirrorMethod::CallDirect instance");
         const MethodInfo* m = RawMethod().Raw();
         Il2CppObject* instObj = Detail::UnwrapObject(instance);
@@ -1003,15 +1183,24 @@ public:
         }
 
         const uint8_t flags = flags_.load(std::memory_order_acquire);
+        if ((flags & kFlagStatic) != 0u) {
+            SX_LOG_ERROR("MirrorMethod",
+                         "CallDirect invoked on static method '%s'; use CallDirectStatic instead.",
+                         name_.empty() ? "<query>" : name_.c_str());
+            if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
+        }
+
         const MethodInfo* target = m;
         Il2CppMethodPointer ptr = methodPtr_.load(std::memory_order_acquire);
 
-        if ((flags & kFlagVirtual) != 0) {
+        if ((flags & kFlagVirtual) != 0u) {
             const Exports& ex = GetExports();
             if (ex.il2cpp_object_get_virtual_method) {
                 if (const MethodInfo* resolved = ex.il2cpp_object_get_virtual_method(instObj, m)) {
                     target = resolved;
-                    ptr = *reinterpret_cast<const Il2CppMethodPointer*>(resolved);
+                    void* vPtr = nullptr;
+                    std::memcpy(&vPtr, resolved, sizeof(vPtr));
+                    ptr = reinterpret_cast<Il2CppMethodPointer>(SX_SIGN_PAC_FN(vPtr));
                 }
             }
         }
@@ -1020,31 +1209,55 @@ public:
             return Method(target).template RuntimeInvoke<Ret>(instObj, std::forward<Args>(args)...);
         }
 
+        void* nativeThis = instObj;
+        if ((flags & kFlagValueType) != 0u && (flags & kFlagVirtual) == 0u &&
+            !Layout().staticMethodHasDummyThis) {
+            if (void* unboxed = Detail::ObjectUnboxRaw(instObj)) {
+                nativeThis = unboxed;
+            }
+        }
+
         constexpr size_t kStrCount =
             (size_t{0} + ... + (Detail::IsStringLikeArgV<Args> ? size_t{1} : size_t{0}));
         Detail::MarshalScope<kStrCount> scope;
+        std::tuple<Detail::MirrorDirectArgStage<Args, kStrCount>...> staged{
+            Detail::MirrorDirectArgStage<Args, kStrCount>(std::forward<Args>(args), scope)...
+        };
 
         using NativeRet = Detail::DirectReturnTypeT<Ret>;
         using Fn = NativeRet (*)(
             void*,
-            decltype(Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope))...,
+            decltype(std::declval<Detail::MirrorDirectArgStage<Args, kStrCount>&>().Get())...,
             const MethodInfo*);
-        auto fn = reinterpret_cast<Fn>(ptr);
+        auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
 
         if constexpr (std::is_void_v<Ret>) {
-            fn(instObj, Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope)..., target);
+            std::apply([&](auto&... s) {
+                fn(nativeThis, s.Get()..., target);
+                (s.Commit(), ...);
+            }, staged);
             return;
         } else {
-            return Detail::UnwrapDirectReturn<Ret>(
-                fn(instObj, Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope)..., target));
+            return std::apply([&](auto&... s) -> Ret {
+                NativeRet nativeRet = fn(nativeThis, s.Get()..., target);
+                (s.Commit(), ...);
+                return Detail::UnwrapDirectReturn<Ret>(std::move(nativeRet));
+            }, staged);
         }
     }
 
     // Direct zero-boxing static call (respects Unity <2021.2 static dummy `this`).
-    Ret CallDirectStatic(Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+    Ret CallDirectStatic(Args... args) const {
         const MethodInfo* m = RawMethod().Raw();
         if (!m) {
+            if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
+        }
+
+        const uint8_t flags = flags_.load(std::memory_order_acquire);
+        if ((flags & kFlagStatic) == 0u) {
+            SX_LOG_ERROR("MirrorMethod",
+                         "CallDirectStatic invoked on instance method '%s'; use CallDirect instead.",
+                         name_.empty() ? "<query>" : name_.c_str());
             if constexpr (!std::is_void_v<Ret>) return Ret{}; else return;
         }
 
@@ -1056,32 +1269,47 @@ public:
         constexpr size_t kStrCount =
             (size_t{0} + ... + (Detail::IsStringLikeArgV<Args> ? size_t{1} : size_t{0}));
         Detail::MarshalScope<kStrCount> scope;
+        std::tuple<Detail::MirrorDirectArgStage<Args, kStrCount>...> staged{
+            Detail::MirrorDirectArgStage<Args, kStrCount>(std::forward<Args>(args), scope)...
+        };
         using NativeRet = Detail::DirectReturnTypeT<Ret>;
 
         if (Layout().staticMethodHasDummyThis) {
             using Fn = NativeRet (*)(
                 void*,
-                decltype(Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope))...,
+                decltype(std::declval<Detail::MirrorDirectArgStage<Args, kStrCount>&>().Get())...,
                 const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
+            auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
             if constexpr (std::is_void_v<Ret>) {
-                fn(nullptr, Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope)..., m);
+                std::apply([&](auto&... s) {
+                    fn(nullptr, s.Get()..., m);
+                    (s.Commit(), ...);
+                }, staged);
                 return;
             } else {
-                return Detail::UnwrapDirectReturn<Ret>(
-                    fn(nullptr, Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope)..., m));
+                return std::apply([&](auto&... s) -> Ret {
+                    NativeRet nativeRet = fn(nullptr, s.Get()..., m);
+                    (s.Commit(), ...);
+                    return Detail::UnwrapDirectReturn<Ret>(std::move(nativeRet));
+                }, staged);
             }
         } else {
             using Fn = NativeRet (*)(
-                decltype(Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope))...,
+                decltype(std::declval<Detail::MirrorDirectArgStage<Args, kStrCount>&>().Get())...,
                 const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
+            auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
             if constexpr (std::is_void_v<Ret>) {
-                fn(Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope)..., m);
+                std::apply([&](auto&... s) {
+                    fn(s.Get()..., m);
+                    (s.Commit(), ...);
+                }, staged);
                 return;
             } else {
-                return Detail::UnwrapDirectReturn<Ret>(
-                    fn(Detail::MarshalMirrorDirectArg<Args>(std::forward<Args>(args), scope)..., m));
+                return std::apply([&](auto&... s) -> Ret {
+                    NativeRet nativeRet = fn(s.Get()..., m);
+                    (s.Commit(), ...);
+                    return Detail::UnwrapDirectReturn<Ret>(std::move(nativeRet));
+                }, staged);
             }
         }
     }
@@ -1103,13 +1331,11 @@ public:
 
     // Ergonomic default call (direct zero-boxing path with automatic runtime fallback)
     template <typename Obj>
-    Ret Call(const Obj& instance, Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+    Ret Call(const Obj& instance, Args... args) const {
         return CallDirect(instance, std::forward<Args>(args)...);
     }
 
-    Ret CallStatic(Args... args) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<Ret>, std::string>) {
+    Ret CallStatic(Args... args) const {
         return CallDirectStatic(std::forward<Args>(args)...);
     }
 
@@ -1121,10 +1347,12 @@ public:
     }
 
 private:
-    static constexpr uint8_t kFlagStatic  = 1u << 0u;
-    static constexpr uint8_t kFlagVirtual = 1u << 1u;
+    static constexpr uint8_t kFlagStatic    = 1u << 0u;
+    static constexpr uint8_t kFlagVirtual   = 1u << 1u;
+    static constexpr uint8_t kFlagValueType = 1u << 2u;
 
     void InitResetNode() noexcept {
+        (void)Detail::MirrorCacheRegistry::Instance();
         resetNode_.owner   = this;
         resetNode_.resetFn = &ResetThunk;
     }
@@ -1140,47 +1368,64 @@ private:
             return nullptr;
         }
 
-        Detail::MirrorCacheRegistry::Instance().Register(&resetNode_);
+        SX_MIRROR_TRY {
+            auto& reg = Detail::MirrorCacheRegistry::Instance();
+            reg.Register(&resetNode_);
+            const uint64_t ep = reg.CurrentEpoch();
 
-        Method m{};
-        if (customResolver_) {
-            m = customResolver_();
-        } else {
-            const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
-            if (owner.Valid()) {
-                if (query_.has_value()) {
-                    m = Detail::ResolveMethodWithQuery(owner, *query_);
-                } else {
-                    m = owner.Method(name_, argCount_, true);
+            Method m{};
+            if (customResolver_) {
+                m = customResolver_();
+            } else {
+                const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
+                if (owner.Valid()) {
+                    if (query_.has_value()) {
+                        m = Detail::ResolveMethodWithQuery(owner, *query_);
+                    } else {
+                        m = owner.Method(name_, argCount_, true);
+                    }
                 }
             }
-        }
 
-        if (!m.Valid()) {
-            state_.store(Detail::kMirrorFailed, std::memory_order_release);
-            return nullptr;
-        }
+            if (!m.Valid()) {
+                (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                    state_.store(Detail::kMirrorFailed, std::memory_order_release);
+                });
+                return nullptr;
+            }
 
-        uint8_t fl = 0u;
-        if (m.IsStatic()) fl |= kFlagStatic;
-        if (m.IsVirtual()) fl |= kFlagVirtual;
+            uint8_t fl = 0u;
+            if (m.IsStatic()) fl |= kFlagStatic;
+            if (m.IsVirtual()) fl |= kFlagVirtual;
+            if (const Class decl = m.DeclaringClass(); decl.Valid() && decl.IsValueType()) {
+                fl |= kFlagValueType;
+            }
 
 #if SX_DEBUG_CHECKS
-        const auto abiRes = Debug::VerifyDirectCallAbi<Ret(Args...)>(
-            m, (fl & kFlagStatic) != 0 ? Debug::CallMode::Static : Debug::CallMode::Instance);
-        if (!abiRes.Ok()) {
-            SX_LOG_WARN("MirrorMethod",
-                        "ABI mismatch on '%s': %s",
-                        name_.empty() ? "<query>" : name_.c_str(),
-                        abiRes.Err().What());
-        }
+            const auto abiRes = Debug::VerifyDirectCallAbi<Ret(Args...)>(
+                m, (fl & kFlagStatic) != 0 ? Debug::CallMode::Static : Debug::CallMode::Instance);
+            if (!abiRes.Ok()) {
+                SX_LOG_WARN("MirrorMethod",
+                            "ABI mismatch on '%s': %s",
+                            name_.empty() ? "<query>" : name_.c_str(),
+                            abiRes.Err().What());
+            }
 #endif
 
-        methodPtr_.store(m.MethodPointer(), std::memory_order_release);
-        flags_.store(fl, std::memory_order_release);
-        method_.store(m.Raw(), std::memory_order_release);
-        state_.store(Detail::kMirrorResolved, std::memory_order_release);
-        return m.Raw();
+            const Il2CppMethodPointer resolvedPtr = m.MethodPointer();
+            const MethodInfo* resolvedRaw         = m.Raw();
+            if (reg.CommitIfEpoch(ep, [&]() noexcept {
+                    methodPtr_.store(resolvedPtr, std::memory_order_release);
+                    flags_.store(fl, std::memory_order_release);
+                    method_.store(resolvedRaw, std::memory_order_release);
+                    state_.store(Detail::kMirrorResolved, std::memory_order_release);
+                })) {
+                return resolvedRaw;
+            }
+            return nullptr;
+        } SX_MIRROR_CATCH_ALL {
+            return nullptr;
+        }
     }
 
     OwnerClassFn                             ownerFn_        = nullptr;
@@ -1201,6 +1446,14 @@ private:
 // -----------------------------------------------------------------------------
 template <typename T>
 class MirrorProperty {
+    static_assert(!std::is_reference_v<T>,
+                  "SxIL2CPP: MirrorProperty<T> cannot be instantiated with a reference type.");
+    static_assert(!std::is_same_v<std::remove_cvref_t<T>, std::string_view> &&
+                      !std::is_same_v<std::decay_t<T>, const char*> &&
+                      !std::is_same_v<std::decay_t<T>, char*>,
+                  "SxIL2CPP: MirrorProperty<T> cannot store std::string_view or char* "
+                  "(use std::string, Sx::System::String, or Il2CppString*).");
+
 public:
     using OwnerClassFn     = Class (*)();
     using CustomResolverFn = Property (*)();
@@ -1258,8 +1511,7 @@ public:
     }
 
     template <typename Obj>
-    [[nodiscard]] T Get(const Obj& instance) const
-        noexcept(!std::is_same_v<std::remove_cvref_t<T>, std::string>) {
+    [[nodiscard]] T Get(const Obj& instance) const {
         SX_CHECK_NON_NULL(instance, "MirrorProperty::Get instance");
         EnsureResolved();
         const MethodInfo* m = getter_.load(std::memory_order_acquire);
@@ -1267,14 +1519,23 @@ public:
         if (!m || !instObj) return T{};
 
         const uint8_t flags = flags_.load(std::memory_order_acquire);
+        if ((flags & kFlagGetterStatic) != 0u) {
+            SX_LOG_ERROR("MirrorProperty",
+                         "Instance Get invoked on static property '%s'; use GetStatic instead.",
+                         name_.c_str());
+            return T{};
+        }
+
         const MethodInfo* target = m;
         Il2CppMethodPointer ptr = getterPtr_.load(std::memory_order_acquire);
-        if ((flags & kFlagGetterVirtual) != 0) {
+        if ((flags & kFlagGetterVirtual) != 0u) {
             const Exports& ex = GetExports();
             if (ex.il2cpp_object_get_virtual_method) {
                 if (const MethodInfo* resolved = ex.il2cpp_object_get_virtual_method(instObj, m)) {
                     target = resolved;
-                    ptr = *reinterpret_cast<const Il2CppMethodPointer*>(resolved);
+                    void* vPtr = nullptr;
+                    std::memcpy(&vPtr, resolved, sizeof(vPtr));
+                    ptr = reinterpret_cast<Il2CppMethodPointer>(SX_SIGN_PAC_FN(vPtr));
                 }
             }
         }
@@ -1283,14 +1544,22 @@ public:
             return Method(target).template RuntimeInvoke<T>(instObj);
         }
 
+        void* nativeThis = instObj;
+        if ((flags & kFlagGetterValueType) != 0u && (flags & kFlagGetterVirtual) == 0u &&
+            !Layout().staticMethodHasDummyThis) {
+            if (void* unboxed = Detail::ObjectUnboxRaw(instObj)) {
+                nativeThis = unboxed;
+            }
+        }
+
         using NativeRet = Detail::DirectReturnTypeT<T>;
         using Fn = NativeRet (*)(void*, const MethodInfo*);
-        auto fn = reinterpret_cast<Fn>(ptr);
-        return Detail::UnwrapDirectReturn<T>(fn(instObj, target));
+        auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
+        return Detail::UnwrapDirectReturn<T>(fn(nativeThis, target));
     }
 
     template <typename Obj>
-    bool Set(const Obj& instance, const T& value) const noexcept {
+    bool Set(const Obj& instance, const T& value) const {
         SX_CHECK_NON_NULL(instance, "MirrorProperty::Set instance");
         EnsureResolved();
         const MethodInfo* m = setter_.load(std::memory_order_acquire);
@@ -1298,14 +1567,23 @@ public:
         if (!m || !instObj) return false;
 
         const uint8_t flags = flags_.load(std::memory_order_acquire);
+        if ((flags & kFlagSetterStatic) != 0u) {
+            SX_LOG_ERROR("MirrorProperty",
+                         "Instance Set invoked on static property '%s'; use SetStatic instead.",
+                         name_.c_str());
+            return false;
+        }
+
         const MethodInfo* target = m;
         Il2CppMethodPointer ptr = setterPtr_.load(std::memory_order_acquire);
-        if ((flags & kFlagSetterVirtual) != 0) {
+        if ((flags & kFlagSetterVirtual) != 0u) {
             const Exports& ex = GetExports();
             if (ex.il2cpp_object_get_virtual_method) {
                 if (const MethodInfo* resolved = ex.il2cpp_object_get_virtual_method(instObj, m)) {
                     target = resolved;
-                    ptr = *reinterpret_cast<const Il2CppMethodPointer*>(resolved);
+                    void* vPtr = nullptr;
+                    std::memcpy(&vPtr, resolved, sizeof(vPtr));
+                    ptr = reinterpret_cast<Il2CppMethodPointer>(SX_SIGN_PAC_FN(vPtr));
                 }
             }
         }
@@ -1315,19 +1593,34 @@ public:
             return true;
         }
 
+        void* nativeThis = instObj;
+        if ((flags & kFlagSetterValueType) != 0u && (flags & kFlagSetterVirtual) == 0u &&
+            !Layout().staticMethodHasDummyThis) {
+            if (void* unboxed = Detail::ObjectUnboxRaw(instObj)) {
+                nativeThis = unboxed;
+            }
+        }
+
         constexpr size_t kStrCount = Detail::IsStringLikeArgV<T> ? size_t{1} : size_t{0};
         Detail::MarshalScope<kStrCount> scope;
         using Fn = void (*)(void*, decltype(Detail::MarshalDirectArg(value, scope)), const MethodInfo*);
-        auto fn = reinterpret_cast<Fn>(ptr);
-        fn(instObj, Detail::MarshalDirectArg(value, scope), target);
+        auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
+        fn(nativeThis, Detail::MarshalDirectArg(value, scope), target);
         return true;
     }
 
-    [[nodiscard]] T GetStatic() const
-        noexcept(!std::is_same_v<std::remove_cvref_t<T>, std::string>) {
+    [[nodiscard]] T GetStatic() const {
         EnsureResolved();
         const MethodInfo* m = getter_.load(std::memory_order_acquire);
         if (!m) return T{};
+
+        const uint8_t flags = flags_.load(std::memory_order_acquire);
+        if ((flags & kFlagGetterStatic) == 0u) {
+            SX_LOG_ERROR("MirrorProperty",
+                         "GetStatic invoked on instance property '%s'; use Get instead.",
+                         name_.c_str());
+            return T{};
+        }
 
         Il2CppMethodPointer ptr = getterPtr_.load(std::memory_order_acquire);
         if (!ptr) {
@@ -1337,19 +1630,27 @@ public:
         using NativeRet = Detail::DirectReturnTypeT<T>;
         if (Layout().staticMethodHasDummyThis) {
             using Fn = NativeRet (*)(void*, const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
+            auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
             return Detail::UnwrapDirectReturn<T>(fn(nullptr, m));
         } else {
             using Fn = NativeRet (*)(const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
+            auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
             return Detail::UnwrapDirectReturn<T>(fn(m));
         }
     }
 
-    bool SetStatic(const T& value) const noexcept {
+    bool SetStatic(const T& value) const {
         EnsureResolved();
         const MethodInfo* m = setter_.load(std::memory_order_acquire);
         if (!m) return false;
+
+        const uint8_t flags = flags_.load(std::memory_order_acquire);
+        if ((flags & kFlagSetterStatic) == 0u) {
+            SX_LOG_ERROR("MirrorProperty",
+                         "SetStatic invoked on instance property '%s'; use Set instead.",
+                         name_.c_str());
+            return false;
+        }
 
         Il2CppMethodPointer ptr = setterPtr_.load(std::memory_order_acquire);
         if (!ptr) {
@@ -1361,11 +1662,11 @@ public:
         Detail::MarshalScope<kStrCount> scope;
         if (Layout().staticMethodHasDummyThis) {
             using Fn = void (*)(void*, decltype(Detail::MarshalDirectArg(value, scope)), const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
+            auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
             fn(nullptr, Detail::MarshalDirectArg(value, scope), m);
         } else {
             using Fn = void (*)(decltype(Detail::MarshalDirectArg(value, scope)), const MethodInfo*);
-            auto fn = reinterpret_cast<Fn>(ptr);
+            auto fn = reinterpret_cast<Fn>(SX_SIGN_PAC_FN(ptr));
             fn(Detail::MarshalDirectArg(value, scope), m);
         }
         return true;
@@ -1382,10 +1683,15 @@ public:
     }
 
 private:
-    static constexpr uint8_t kFlagGetterVirtual = 1u << 0u;
-    static constexpr uint8_t kFlagSetterVirtual = 1u << 1u;
+    static constexpr uint8_t kFlagGetterVirtual   = 1u << 0u;
+    static constexpr uint8_t kFlagSetterVirtual   = 1u << 1u;
+    static constexpr uint8_t kFlagGetterStatic    = 1u << 2u;
+    static constexpr uint8_t kFlagSetterStatic    = 1u << 3u;
+    static constexpr uint8_t kFlagGetterValueType = 1u << 4u;
+    static constexpr uint8_t kFlagSetterValueType = 1u << 5u;
 
     void InitResetNode() noexcept {
+        (void)Detail::MirrorCacheRegistry::Instance();
         resetNode_.owner   = this;
         resetNode_.resetFn = &ResetThunk;
     }
@@ -1408,54 +1714,85 @@ private:
             return;
         }
 
-        Detail::MirrorCacheRegistry::Instance().Register(&resetNode_);
+        SX_MIRROR_TRY {
+            auto& reg = Detail::MirrorCacheRegistry::Instance();
+            reg.Register(&resetNode_);
+            const uint64_t ep = reg.CurrentEpoch();
 
-        Property p{};
-        if (customResolver_) {
-            p = customResolver_();
-        } else {
-            const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
-            if (owner.Valid()) {
-                p = owner.Property(name_, true);
+            Property p{};
+            if (customResolver_) {
+                p = customResolver_();
+            } else {
+                const Class owner = ownerFn_ ? ownerFn_() : (ownerClass_ ? ownerClass_->Get() : Class{});
+                if (owner.Valid()) {
+                    p = owner.Property(name_, true);
+                }
             }
-        }
 
-        if (!p.Valid()) {
-            state_.store(Detail::kMirrorFailed, std::memory_order_release);
-            return;
-        }
+            if (!p.Valid()) {
+                (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                    state_.store(Detail::kMirrorFailed, std::memory_order_release);
+                });
+                return;
+            }
 
-        const Method gm = p.Getter();
-        const Method sm = p.Setter();
-        uint8_t fl = 0u;
-        if (gm.Valid()) {
-            if (gm.IsVirtual()) fl |= kFlagGetterVirtual;
+            const Method gm = p.Getter();
+            const Method sm = p.Setter();
+            uint8_t fl = 0u;
+            Il2CppMethodPointer gmPtr = nullptr;
+            const MethodInfo*   gmRaw = nullptr;
+            Il2CppMethodPointer smPtr = nullptr;
+            const MethodInfo*   smRaw = nullptr;
+
+            if (gm.Valid()) {
+                if (gm.IsVirtual()) fl |= kFlagGetterVirtual;
+                if (gm.IsStatic()) fl |= kFlagGetterStatic;
+                if (const Class decl = gm.DeclaringClass(); decl.Valid() && decl.IsValueType()) {
+                    fl |= kFlagGetterValueType;
+                }
 #if SX_DEBUG_CHECKS
-            const auto res = Debug::VerifyDirectCallAbi<T()>(
-                gm, gm.IsStatic() ? Debug::CallMode::Static : Debug::CallMode::Instance);
-            if (!res.Ok()) {
-                SX_LOG_WARN("MirrorProperty", "Getter ABI mismatch on '%s': %s", name_.c_str(), res.Err().What());
-            }
+                const auto res = Debug::VerifyDirectCallAbi<T()>(
+                    gm, gm.IsStatic() ? Debug::CallMode::Static : Debug::CallMode::Instance);
+                if (!res.Ok()) {
+                    SX_LOG_WARN("MirrorProperty", "Getter ABI mismatch on '%s': %s", name_.c_str(), res.Err().What());
+                }
 #endif
-            getterPtr_.store(gm.MethodPointer(), std::memory_order_release);
-            getter_.store(gm.Raw(), std::memory_order_release);
-        }
-        if (sm.Valid()) {
-            if (sm.IsVirtual()) fl |= kFlagSetterVirtual;
+                gmPtr = gm.MethodPointer();
+                gmRaw = gm.Raw();
+            }
+            if (sm.Valid()) {
+                if (sm.IsVirtual()) fl |= kFlagSetterVirtual;
+                if (sm.IsStatic()) fl |= kFlagSetterStatic;
+                if (const Class decl = sm.DeclaringClass(); decl.Valid() && decl.IsValueType()) {
+                    fl |= kFlagSetterValueType;
+                }
 #if SX_DEBUG_CHECKS
-            const auto res = Debug::VerifyDirectCallAbi<void(T)>(
-                sm, sm.IsStatic() ? Debug::CallMode::Static : Debug::CallMode::Instance);
-            if (!res.Ok()) {
-                SX_LOG_WARN("MirrorProperty", "Setter ABI mismatch on '%s': %s", name_.c_str(), res.Err().What());
-            }
+                const auto res = Debug::VerifyDirectCallAbi<void(T)>(
+                    sm, sm.IsStatic() ? Debug::CallMode::Static : Debug::CallMode::Instance);
+                if (!res.Ok()) {
+                    SX_LOG_WARN("MirrorProperty", "Setter ABI mismatch on '%s': %s", name_.c_str(), res.Err().What());
+                }
 #endif
-            setterPtr_.store(sm.MethodPointer(), std::memory_order_release);
-            setter_.store(sm.Raw(), std::memory_order_release);
-        }
+                smPtr = sm.MethodPointer();
+                smRaw = sm.Raw();
+            }
 
-        flags_.store(fl, std::memory_order_release);
-        prop_.store(p.Raw(), std::memory_order_release);
-        state_.store(Detail::kMirrorResolved, std::memory_order_release);
+            const PropertyInfo* propRaw = p.Raw();
+            (void)reg.CommitIfEpoch(ep, [&]() noexcept {
+                if (gmRaw) {
+                    getterPtr_.store(gmPtr, std::memory_order_release);
+                    getter_.store(gmRaw, std::memory_order_release);
+                }
+                if (smRaw) {
+                    setterPtr_.store(smPtr, std::memory_order_release);
+                    setter_.store(smRaw, std::memory_order_release);
+                }
+                flags_.store(fl, std::memory_order_release);
+                prop_.store(propRaw, std::memory_order_release);
+                state_.store(Detail::kMirrorResolved, std::memory_order_release);
+            });
+        } SX_MIRROR_CATCH_ALL {
+        }
     }
 
     OwnerClassFn                             ownerFn_        = nullptr;
@@ -1664,3 +2001,6 @@ public:                                                                         
     static bool Set_##CppName(const Type& sx_val_) {                                              \
         return Prop_##CppName().SetStatic(sx_val_);                                               \
     }
+
+#undef SX_MIRROR_TRY
+#undef SX_MIRROR_CATCH_ALL

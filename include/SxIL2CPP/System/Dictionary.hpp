@@ -3,14 +3,18 @@
 #include "Array.hpp"
 #include "TypeMap.hpp"
 #include "../API/Class.hpp"
+#include "../API/Field.hpp"
 #include "../API/Method.hpp"
 #include "../API/Object.hpp"
+#include "../API/Property.hpp"
 #include "../API/Type.hpp"
 #include "../Core/Exports.hpp"
+#include "../Core/GcHandle.hpp"
 #include "../Core/RuntimeLayout.hpp"
 #include "../Core/Types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -32,13 +36,41 @@ namespace Sx::System {
 namespace Detail {
 
 struct CachedDictMethods {
-    const MethodInfo* setItem     = nullptr;
-    const MethodInfo* remove      = nullptr;
-    const MethodInfo* clear       = nullptr;
-    const MethodInfo* containsKey = nullptr;
-    const MethodInfo* tryGetValue = nullptr;
-    const MethodInfo* ctorCap     = nullptr;
-    const MethodInfo* ctorDefault = nullptr;
+    static constexpr size_t kSlotCount = 8u;
+
+    const MethodInfo* setItem       = nullptr;
+    const MethodInfo* remove        = nullptr;
+    const MethodInfo* clear         = nullptr;
+    const MethodInfo* containsKey   = nullptr;
+    const MethodInfo* tryGetValue   = nullptr;
+    const MethodInfo* getEnumerator = nullptr;
+    const MethodInfo* ctorCap       = nullptr;
+    const MethodInfo* ctorDefault   = nullptr;
+
+    void StoreRelaxed(std::array<std::atomic<const MethodInfo*>, kSlotCount>& dst) const noexcept {
+        dst[0].store(setItem, std::memory_order_relaxed);
+        dst[1].store(remove, std::memory_order_relaxed);
+        dst[2].store(clear, std::memory_order_relaxed);
+        dst[3].store(containsKey, std::memory_order_relaxed);
+        dst[4].store(tryGetValue, std::memory_order_relaxed);
+        dst[5].store(getEnumerator, std::memory_order_relaxed);
+        dst[6].store(ctorCap, std::memory_order_relaxed);
+        dst[7].store(ctorDefault, std::memory_order_relaxed);
+    }
+
+    static CachedDictMethods LoadRelaxed(
+        const std::array<std::atomic<const MethodInfo*>, kSlotCount>& src) noexcept {
+        CachedDictMethods m{};
+        m.setItem       = src[0].load(std::memory_order_relaxed);
+        m.remove        = src[1].load(std::memory_order_relaxed);
+        m.clear         = src[2].load(std::memory_order_relaxed);
+        m.containsKey   = src[3].load(std::memory_order_relaxed);
+        m.tryGetValue   = src[4].load(std::memory_order_relaxed);
+        m.getEnumerator = src[5].load(std::memory_order_relaxed);
+        m.ctorCap       = src[6].load(std::memory_order_relaxed);
+        m.ctorDefault   = src[7].load(std::memory_order_relaxed);
+        return m;
+    }
 };
 
 // Lock-free per-Il2CppClass* method cache for Dictionary<K, V>, cleared on Sx::Shutdown().
@@ -69,9 +101,10 @@ public:
     void Clear() noexcept {
         Lock();
         epoch_.fetch_add(1u, std::memory_order_acq_rel);
+        const CachedDictMethods empty{};
         for (size_t i = 0u; i < kCapacity; ++i) {
             slots_[i].key.store(nullptr, std::memory_order_relaxed);
-            slots_[i].methods = {};
+            empty.StoreRelaxed(slots_[i].methods);
         }
         count_ = 0u;
         epoch_.fetch_add(1u, std::memory_order_release);
@@ -80,8 +113,8 @@ public:
 
 private:
     struct Slot {
-        std::atomic<Il2CppClass*> key{nullptr};
-        CachedDictMethods         methods{};
+        std::atomic<Il2CppClass*>                                                 key{nullptr};
+        std::array<std::atomic<const MethodInfo*>, CachedDictMethods::kSlotCount> methods{};
     };
 
     static size_t HashPtr(const void* ptr) noexcept {
@@ -104,12 +137,13 @@ private:
 
     static CachedDictMethods ResolveUncached(Sx::Class cls) {
         CachedDictMethods m{};
-        m.setItem     = cls.Method("set_Item", 2).Raw();
-        m.remove      = cls.Method("Remove", 1).Raw();
-        m.clear       = cls.Method("Clear", 0).Raw();
-        m.containsKey = cls.Method("ContainsKey", 1).Raw();
-        m.tryGetValue = cls.Method("TryGetValue", 2).Raw();
-        m.ctorDefault = cls.Method(".ctor", 0).Raw();
+        m.setItem       = cls.Method("set_Item", 2).Raw();
+        m.remove        = cls.Method("Remove", 1).Raw();
+        m.clear         = cls.Method("Clear", 0).Raw();
+        m.containsKey   = cls.Method("ContainsKey", 1).Raw();
+        m.tryGetValue   = cls.Method("TryGetValue", 2).Raw();
+        m.getEnumerator = cls.Method("GetEnumerator", 0).Raw();
+        m.ctorDefault   = cls.Method(".ctor", 0).Raw();
 
         for (const MethodInfo* rawMethod : cls.MethodsSpan()) {
             const Sx::Method method(rawMethod);
@@ -131,7 +165,7 @@ private:
             const Slot& slot = slots_[idx];
             Il2CppClass* k   = slot.key.load(std::memory_order_acquire);
             if (k == klass) {
-                const CachedDictMethods copy = slot.methods;
+                const CachedDictMethods copy = CachedDictMethods::LoadRelaxed(slot.methods);
                 const uint32_t e2 = epoch_.load(std::memory_order_acquire);
                 if (e1 == e2) {
                     out = copy;
@@ -154,22 +188,37 @@ private:
             shutdownHookRegistered_ = true;
             needHook                = true;
         }
+        const size_t homeIdx = HashPtr(klass) & kMask;
+        bool inserted        = false;
         if (count_ < (kCapacity * 3u) / 4u) {
-            size_t idx = HashPtr(klass) & kMask;
+            size_t idx = homeIdx;
             for (size_t probe = 0u; probe < kMaxProbes; ++probe) {
                 Slot& slot     = slots_[idx];
                 Il2CppClass* k = slot.key.load(std::memory_order_relaxed);
                 if (k == klass) {
+                    inserted = true;
                     break;
                 }
                 if (k == nullptr) {
-                    slot.methods = methods;
+                    methods.StoreRelaxed(slot.methods);
                     slot.key.store(klass, std::memory_order_release);
                     ++count_;
+                    inserted = true;
                     break;
                 }
                 idx = (idx + 1u) & kMask;
             }
+        }
+        if (!inserted) {
+            const size_t victimIdx = (homeIdx + (evictCursor_++ & (kMaxProbes - 1u))) & kMask;
+            Slot& victim           = slots_[victimIdx];
+            const bool wasEmpty    = (victim.key.load(std::memory_order_relaxed) == nullptr);
+            epoch_.fetch_add(1u, std::memory_order_acq_rel);
+            victim.key.store(nullptr, std::memory_order_relaxed);
+            methods.StoreRelaxed(victim.methods);
+            victim.key.store(klass, std::memory_order_release);
+            if (wasEmpty) ++count_;
+            epoch_.fetch_add(1u, std::memory_order_release);
         }
         Unlock();
 
@@ -196,6 +245,7 @@ private:
     std::atomic<uint32_t> epoch_{0u};
     std::atomic_flag      lock_{};
     size_t                count_                  = 0u;
+    size_t                evictCursor_            = 0u;
     bool                  shutdownHookRegistered_ = false;
 };
 
@@ -224,6 +274,9 @@ public:
             : dict_(dict)
             , key_(std::move(key)) {}
 
+        constexpr ValueProxy(const ValueProxy&)     = default;
+        constexpr ValueProxy(ValueProxy&&) noexcept = default;
+
         // Write: exact V
         const ValueProxy& operator=(const V& value) const {
             dict_.Set(key_, value);
@@ -236,13 +289,13 @@ public:
             return *this;
         }
 
-        // Write: ergonomic ManagedArg<Sx::Object> conversion when V == Sx::Object
+        // Write: ergonomic ManagedArg<V> conversion when V == Sx::Object
         // (handles u8"val", "str", primitives, structs, nullptr, etc.)
         template <typename U>
             requires std::is_same_v<V, Sx::Object> &&
                      (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
                      (!std::is_same_v<std::remove_cvref_t<U>, ValueProxy>) &&
-                     requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                     requires(U&& u) { ManagedArg<V>(std::forward<U>(u)); }
         const ValueProxy& operator=(U&& value) const {
             dict_.Set(key_, std::forward<U>(value));
             return *this;
@@ -330,45 +383,67 @@ public:
     template <typename KeyU>
         requires std::is_same_v<K, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<KeyU>, Sx::Object>) &&
-                 requires(KeyU&& u) { ManagedArg<Sx::Object>(std::forward<KeyU>(u)); }
+                 requires(KeyU&& u) { ManagedArg<K>(std::forward<KeyU>(u)); }
     [[nodiscard]] ValueProxy operator[](KeyU&& key) const {
-        return ValueProxy(*this, ManagedArg<Sx::Object>(std::forward<KeyU>(key)).Get());
+        return ValueProxy(*this, ManagedArg<K>(std::forward<KeyU>(key)).Get());
     }
 
-    // Bug-free live entry count: _count - _freeCount
+    // Bug-free live entry count: _count - max(0, _freeCount)
     [[nodiscard]] int32_t Count() const noexcept {
         if (!raw_) return 0;
         const int32_t total = ReadRawCount();
-        const int32_t freed = ReadFreeCount();
-        const int32_t live  = total - freed;
-        return live > 0 ? live : 0;
+        if (total <= 0) return 0;
+        const int32_t rawFreed = ReadFreeCount();
+        const int32_t freed    = rawFreed > 0 ? rawFreed : 0;
+        return total > freed ? (total - freed) : 0;
     }
 
     [[nodiscard]] bool Empty() const noexcept { return Count() == 0; }
 
-    // Safe entry iteration: null-checks entries, bounds by _count (not MaxLength),
-    // and skips deleted/free slots (hashCode < 0).
+    // GC-pinned, CoreFX/Mono-aware entry iteration:
+    // - Pins _entries across user callbacks (BoehmGC runs with GC_all_interior_pointers = 0)
+    // - Honors Layout().dictionary.entryFreeUsesNext (CoreFX next < -1 vs Mono hashCode < 0)
+    // - Validates Entry stride against il2cpp_class_array_element_size when available,
+    //   falling back to managed GetEnumerator() if custom K/V struct layout differs.
     template <typename Fn>
     void ForEach(Fn&& callback) const {
         if (!raw_) return;
-        const Array<Entry> entries = ReadEntries();
-        if (!entries.Valid()) return;
-
-        const Entry* data = entries.Data();
-        if (!data) return;
-
         const int32_t rawCount = ReadRawCount();
         if (rawCount <= 0) return;
 
+        const Array<Entry> rawEntries = ReadEntries();
+        if (!rawEntries.Valid()) return;
+
+        const Exports& ex = GetExports();
+        if (ex.il2cpp_object_get_class && ex.il2cpp_class_array_element_size) {
+            if (Il2CppClass* arrCls = ex.il2cpp_object_get_class(reinterpret_cast<Il2CppObject*>(rawEntries.Raw()))) {
+                const int elemSz = ex.il2cpp_class_array_element_size(arrCls);
+                if (elemSz > 0 && static_cast<size_t>(elemSz) != sizeof(Entry)) {
+                    ForEachViaEnumerator(std::forward<Fn>(callback));
+                    return;
+                }
+            }
+        }
+
+        const Sx::GcPinned<Il2CppArray> pin(rawEntries.Raw());
+        const Array<Entry> entries(pin.Valid() ? pin.Get() : rawEntries.Raw());
+        const Entry* data = entries.Data();
+        if (!data) return;
+
+        const bool freeUsesNext = Layout().dictionary.entryFreeUsesNext;
         const size_t limit = (std::min)(static_cast<size_t>(rawCount), entries.Length());
         for (size_t i = 0; i < limit; ++i) {
-            if (data[i].hashCode < 0) continue;
-            if constexpr (std::is_convertible_v<decltype(callback(data[i].key, data[i].value)), bool>) {
-                if (!callback(data[i].key, data[i].value)) {
+            Entry slot{};
+            std::memcpy(&slot, data + i, sizeof(Entry));
+            if (freeUsesNext ? (slot.next < -1) : (slot.hashCode < 0)) {
+                continue;
+            }
+            if constexpr (std::is_convertible_v<decltype(callback(slot.key, slot.value)), bool>) {
+                if (!callback(slot.key, slot.value)) {
                     break;
                 }
             } else {
-                callback(data[i].key, data[i].value);
+                callback(slot.key, slot.value);
             }
         }
     }
@@ -439,9 +514,9 @@ public:
     template <typename U>
         requires std::is_same_v<V, Sx::Object> &&
                  (!std::is_same_v<std::remove_cvref_t<U>, Sx::Object>) &&
-                 requires(U&& u) { ManagedArg<Sx::Object>(std::forward<U>(u)); }
+                 requires(U&& u) { ManagedArg<V>(std::forward<U>(u)); }
     void Set(const K& key, U&& value) const {
-        Set(key, ManagedArg<Sx::Object>(std::forward<U>(value)).Get());
+        Set(key, ManagedArg<V>(std::forward<U>(value)).Get());
     }
 
     bool Remove(const K& key) const {
@@ -470,25 +545,83 @@ public:
         const Sx::Class dictCls = ToIl2CppClass<Dictionary<K, V>>();
         if (!dictCls.Valid()) return {};
 
+        const Detail::CachedDictMethods cached = Detail::DictMethodCache::Instance().Get(dictCls);
+
         Il2CppObject* obj = ex.il2cpp_object_new(dictCls.Raw());
         if (!obj) return {};
 
-        const Detail::CachedDictMethods cached = Detail::DictMethodCache::Instance().Get(dictCls);
+        const Sx::GcRoot<Il2CppObject> objRoot(obj);
+        Il2CppObject* liveObj = objRoot.Valid() ? objRoot.Get() : obj;
 
         if (capacity > 0 && cached.ctorCap) {
-            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(obj, capacity);
-            return Dictionary<K, V>(obj);
+            Sx::Method(cached.ctorCap).RuntimeInvoke<void>(liveObj, capacity);
+            return Dictionary<K, V>(objRoot.Valid() ? objRoot.Get() : liveObj);
         }
 
         if (cached.ctorDefault) {
-            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(obj);
+            Sx::Method(cached.ctorDefault).RuntimeInvoke<void>(liveObj);
         } else if (ex.il2cpp_runtime_object_init) {
-            ex.il2cpp_runtime_object_init(obj);
+            ex.il2cpp_runtime_object_init(liveObj);
         }
-        return Dictionary<K, V>(obj);
+        return Dictionary<K, V>(objRoot.Valid() ? objRoot.Get() : liveObj);
     }
 
 private:
+    template <typename Fn>
+    void ForEachViaEnumerator(Fn&& callback) const {
+        const Sx::Class cls = AsObject().GetClass();
+        if (!cls.Valid()) return;
+        const auto cached = Detail::DictMethodCache::Instance().Get(cls);
+        if (!cached.getEnumerator) return;
+
+        const Exports& ex = GetExports();
+        if (!ex.il2cpp_runtime_invoke) return;
+
+        Il2CppException* exc = nullptr;
+        Il2CppObject* enumBox = ex.il2cpp_runtime_invoke(cached.getEnumerator, raw_, nullptr, &exc);
+        if (exc || !enumBox) return;
+
+        const Sx::GcRoot<Il2CppObject> enumRoot(enumBox);
+        Il2CppObject* liveBox = enumRoot.Valid() ? enumRoot.Get() : enumBox;
+        const Sx::Class enumCls = Sx::Object(liveBox).GetClass();
+        if (!enumCls.Valid()) return;
+
+        // il2cpp_runtime_invoke ALWAYS expects the boxed Il2CppObject* for value-type
+        // instance methods (its invoker unboxes liveBox + kObjectHeaderSize in place).
+        const Sx::Method moveNext   = enumCls.Method("MoveNext", 0);
+        const Sx::Method getCurrent = enumCls.Method("get_Current", 0);
+        const Sx::Method dispose    = enumCls.Method("Dispose", 0);
+        if (!moveNext.Valid() || !getCurrent.Valid()) return;
+
+        while (moveNext.RuntimeInvoke<bool>(liveBox)) {
+            Il2CppException* curExc = nullptr;
+            Il2CppObject* kvBox = ex.il2cpp_runtime_invoke(getCurrent.Raw(), liveBox, nullptr, &curExc);
+            if (curExc || !kvBox) continue;
+
+            const Sx::GcRoot<Il2CppObject> kvRoot(kvBox);
+            const Sx::Object kvObj(kvRoot.Valid() ? kvRoot.Get() : kvBox);
+            const Sx::Class kvCls = kvObj.GetClass();
+            if (!kvCls.Valid()) continue;
+
+            const Sx::Field fKey = kvCls.Field("key", false).Valid() ? kvCls.Field("key", false) : kvCls.Field("<Key>k__BackingField", false);
+            const Sx::Field fVal = kvCls.Field("value", false).Valid() ? kvCls.Field("value", false) : kvCls.Field("<Value>k__BackingField", false);
+            if (!fKey.Valid() || !fVal.Valid()) break;
+
+            K kVal = fKey.Get<K>(kvObj);
+            V vVal = fVal.Get<V>(kvObj);
+            if constexpr (std::is_convertible_v<decltype(callback(kVal, vVal)), bool>) {
+                if (!callback(kVal, vVal)) {
+                    break;
+                }
+            } else {
+                callback(kVal, vVal);
+            }
+        }
+
+        if (dispose.Valid()) {
+            dispose.RuntimeInvoke<void>(liveBox);
+        }
+    }
     [[nodiscard]] Array<Entry> ReadEntries() const noexcept {
         const size_t off = Layout().dictionary.entries;
         if (off == RuntimeLayout::kInvalidOffset) return {};

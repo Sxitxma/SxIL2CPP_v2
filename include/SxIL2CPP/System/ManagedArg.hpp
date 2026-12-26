@@ -6,6 +6,7 @@
 #include "String.hpp"
 #include "TypeMap.hpp"
 #include "../API/Object.hpp"
+#include "../Core/GcHandle.hpp"
 #include "../Core/Types.hpp"
 
 #include <cstddef>
@@ -17,6 +18,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace Sx::System {
 
@@ -231,25 +233,51 @@ private:
 // -----------------------------------------------------------------------------
 template <typename T>
 inline Array<T>::Array(std::initializer_list<ManagedArg<T>> values) {
+    std::vector<Sx::GcRoot<Il2CppObject>> itemRoots;
+    if constexpr (Detail::IsManagedRefSlotV<T>) {
+        if (values.size() > 1u) {
+            itemRoots.reserve(values.size());
+            for (const auto& item : values) {
+                if (void* p = Detail::ToRawManagedPtr(item.Get())) {
+                    itemRoots.emplace_back(static_cast<Il2CppObject*>(p));
+                }
+            }
+        }
+    }
     Array<T> created = Array<T>::New(values.size());
     if (!created.Valid()) return;
+    const Sx::GcRoot<Il2CppArray> arrRoot(created.Raw());
+    const Array<T> liveArr(arrRoot.Valid() ? arrRoot.Get() : created.Raw());
     size_t idx = 0;
     for (const auto& item : values) {
-        created.Set(idx++, item.Get());
+        liveArr.Set(idx++, item.Get());
     }
-    raw_ = created.Raw();
+    raw_ = arrRoot.Valid() ? arrRoot.Get() : liveArr.Raw();
 }
 
 template <typename T>
 inline List<T>::List(std::initializer_list<ManagedArg<T>> values) {
     int32_t cap = 0;
     if (!Detail::CheckedManagedCapacity(values.size(), cap)) return;
+    std::vector<Sx::GcRoot<Il2CppObject>> itemRoots;
+    if constexpr (Detail::IsManagedRefSlotV<T>) {
+        if (values.size() > 1u) {
+            itemRoots.reserve(values.size());
+            for (const auto& item : values) {
+                if (void* p = Detail::ToRawManagedPtr(item.Get())) {
+                    itemRoots.emplace_back(static_cast<Il2CppObject*>(p));
+                }
+            }
+        }
+    }
     List<T> created = List<T>::New(cap);
     if (!created.Valid()) return;
+    const Sx::GcRoot<Il2CppObject> listRoot(created.Raw());
+    const List<T> liveList(listRoot.Valid() ? listRoot.Get() : created.Raw());
     for (const auto& item : values) {
-        created.Add(item.Get());
+        liveList.Add(item.Get());
     }
-    raw_ = created.Raw();
+    raw_ = listRoot.Valid() ? listRoot.Get() : liveList.Raw();
 }
 
 template <typename K, typename V>
@@ -257,12 +285,32 @@ inline Dictionary<K, V>::Dictionary(
     std::initializer_list<std::pair<ManagedArg<K>, ManagedArg<V>>> values) {
     int32_t cap = 0;
     if (!Detail::CheckedManagedCapacity(values.size(), cap)) return;
+    std::vector<Sx::GcRoot<Il2CppObject>> itemRoots;
+    if constexpr (Detail::IsManagedRefSlotV<K> || Detail::IsManagedRefSlotV<V>) {
+        if (values.size() >= 1u) {
+            itemRoots.reserve(values.size() * 2u);
+            for (const auto& [key, value] : values) {
+                if constexpr (Detail::IsManagedRefSlotV<K>) {
+                    if (void* kp = Detail::ToRawManagedPtr(key.Get())) {
+                        itemRoots.emplace_back(static_cast<Il2CppObject*>(kp));
+                    }
+                }
+                if constexpr (Detail::IsManagedRefSlotV<V>) {
+                    if (void* vp = Detail::ToRawManagedPtr(value.Get())) {
+                        itemRoots.emplace_back(static_cast<Il2CppObject*>(vp));
+                    }
+                }
+            }
+        }
+    }
     Dictionary<K, V> created = Dictionary<K, V>::New(cap);
     if (!created.Valid()) return;
+    const Sx::GcRoot<Il2CppObject> dictRoot(created.Raw());
+    const Dictionary<K, V> liveDict(dictRoot.Valid() ? dictRoot.Get() : created.Raw());
     for (const auto& [key, value] : values) {
-        created.Set(key.Get(), value.Get());
+        liveDict.Set(key.Get(), value.Get());
     }
-    raw_ = created.Raw();
+    raw_ = dictRoot.Valid() ? dictRoot.Get() : liveDict.Raw();
 }
 
 inline ManagedArg<Sx::Object>::ManagedArg(

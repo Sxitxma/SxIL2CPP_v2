@@ -32,7 +32,7 @@ platforms: [windows, linux, android, ios]
 > - **Zero hardcoded offsets**: Reads `_items`, `_size`, and `_version` using 3-tier probed `Layout().list` (survives BeeByte/obfuscated corlib field names — see [RuntimeLayout](../02%20-%20Platform%20&%20Core/RuntimeLayout.md)).
 > - **Non-torn range-for**: `begin()` captures a single consistent `std::span<T>` (`min(Count(), Items().Length())`) and `end()` returns an `EndSentinel`, so iterating `for (auto& x : list)` never dereferences mismatched `_items`/`_size` pairs if another thread resizes the list.
 > - **RAII GC Pinning (`Pin()`)**: `List<T>::Pin()` allocates a `Sx::GcPinned<Il2CppArray>` handle on the backing `_items` array and returns a move-only `PinnedListView<T>`, keeping the buffer pinned and immune to GC collection/relocation across heavy native work.
-> - **Write Barrier & `_version` Bump**: `Set(index, value)` delegates to `Array<T>::Set()` (routing pointers and `ManagedHandle`s through `Sx::GcWriteField`) AND increments `_version` so managed enumerators observe the mutation cleanly.
+> - **Write Barrier & `_version` Bump (`Set` & `ElementProxy`)**: Both `Set(index, value)` and `operator[]` (`ElementProxy` for managed reference slots) delegate to `Array<T>::Set()` (routing VM object pointers and `ManagedHandle`s through `Sx::GcWriteField`) AND increment `_version` so managed enumerators observe the mutation cleanly, while `AsSpan()`/`begin()` expose `const T` for reference elements and `Iterator` retains `Il2CppArray* holdArray_` on the stack (`GC_all_interior_pointers = 0`).
 > - **Lock-Free Method Cache**: `Detail::ListMethodCache` (128-slot seqlock-protected open-addressed table keyed by `Il2CppClass*`) caches `Add`, `Clear`, `RemoveAt`, `Contains`, `.ctor()`, and `.ctor(Int32)`, and clears automatically on `Sx::Shutdown()` via `RegisterShutdownHook` (see [CacheRegistry](../02%20-%20Platform%20&%20Core/CacheRegistry.md)).
 
 ---
@@ -52,8 +52,8 @@ Move-only RAII view holding a `Sx::GcPinned<Il2CppArray>` + `std::span<T>`. Copy
 | `Size()` / `size()` | `[[nodiscard]] size_t Size() const noexcept` / `size()` | Active element count captured at `Pin()` time |
 | `Empty()` | `[[nodiscard]] bool Empty() const noexcept` | `span_.empty()` |
 | `Valid()` / `operator bool()` | `[[nodiscard]] bool Valid() const noexcept` | Returns `root_.Valid()` |
-| `operator[](size_t)` | `[[nodiscard]] T& operator[](size_t index) const noexcept` | Unchecked element access |
-| `At(size_t)` | `[[nodiscard]] T At(size_t index) const noexcept` | Bounds-checked copy (`T{}` if out of bounds) |
+| `operator[](size_t)` | `[[nodiscard]] decltype(auto) operator[](size_t index) const noexcept` | Returns write-barrier `ElementProxy` for managed refs, or unchecked `T&` for value types |
+| `At(size_t)` / `Set(size_t, const T&)` | `[[nodiscard]] T At(size_t index) const noexcept`<br>`void Set(size_t index, const T& value) const noexcept` | Bounds-checked copy (`T{}` if OOB) / GC-barrier-safe write |
 | `Release()` | `void Release() noexcept` | Early-unpins the backing array and empties the span |
 
 ---
@@ -96,7 +96,7 @@ Move-only RAII view holding a `Sx::GcPinned<Il2CppArray>` + `std::span<T>`. Copy
 | Method / Operator | Signature | Notes |
 |---|---|---|
 | `At(int32_t index)` | `[[nodiscard]] T At(int32_t index) const noexcept` | Bounds-checked read via `AsSpan()` (`T{}` if out of range) |
-| `operator[](int32_t index)` | `[[nodiscard]] T& operator[](int32_t index) const noexcept` | Unchecked reference into `Items()[index]` (do NOT assign managed pointers through this; use `Set`) |
+| `operator[](int32_t index)` | `[[nodiscard]] decltype(auto) operator[](int32_t index) const noexcept` | Returns write-barrier + `_version`-bumping `ElementProxy` for managed reference slots, or `T&` for value types |
 | `Set(int32_t index, const T& value)` | `void Set(int32_t index, const T& value) const noexcept` | Bounds-checked write via `Array::Set` (GC write barrier) + increments `_version` |
 | `Add(const T& value)` | `void Add(const T& value) const` | Calls cached managed `List<T>.Add(T)` |
 | `push_back(const T& value)` | `void push_back(const T& value) const` | STL-style alias for `Add(value)` |
@@ -166,7 +166,7 @@ auto onTagsUpdated = Sx::ManagedCallback::CreateAction<Sx::List<Sx::String>>(
 > **Pitfalls & Gotchas**
 > - **`Pin()` pins the backing array, not future resizes**: If managed code calls `Add()` and triggers a capacity resize while you hold `PinnedListView<T>`, your pinned view safely continues iterating the **pre-resize** array snapshot without UAF, while the `List<T>` moves to a new backing array.
 > - **Don't hold `PinnedListView<T>` indefinitely**: Pinning blocks GC relocation of the backing buffer. Release it (or let it go out of scope) as soon as the scan completes.
-> - **Never assign managed handles via `list[i] = str`**: Use `list.Set(i, str)` so the GC write barrier (`Sx::GcWriteField`) and `_version` bump both execute.
+> - **GC-safe subscripting (`ElementProxy`)**: For managed handles and VM object pointers, `list[i] = str` returns an `ElementProxy` that calls `list.Set(i, str)` so both `Sx::GcWriteField` and `_version` bump execute automatically.
 
 > [!TIP]
 > **Performance Tip**

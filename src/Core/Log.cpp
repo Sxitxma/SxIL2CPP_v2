@@ -61,7 +61,7 @@ uint64_t NowMs() noexcept {
         std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
 }
 
-const char* LevelToString(Level level) noexcept {
+[[maybe_unused]] const char* LevelToString(Level level) noexcept {
     switch (level) {
         case Level::Trace: return "TRACE";
         case Level::Debug: return "DEBUG";
@@ -133,11 +133,13 @@ void DefaultSink(Level level, std::string_view tag, std::string_view message) no
     }
 #else
     char stackBuf[2048];
+    const int tagLen = static_cast<int>((tag.size() < sizeof(stackBuf)) ? tag.size() : sizeof(stackBuf));
+    const int msgLen = static_cast<int>((message.size() < sizeof(stackBuf)) ? message.size() : sizeof(stackBuf));
     const int n = std::snprintf(
         stackBuf, sizeof(stackBuf), "[SxIL2CPP][%s][%.*s] %.*s\n",
         LevelToString(level),
-        static_cast<int>(tag.size()), tag.data() ? tag.data() : "",
-        static_cast<int>(message.size()), message.data() ? message.data() : "");
+        tagLen, tag.data() ? tag.data() : "",
+        msgLen, message.data() ? message.data() : "");
 
     if (n > 0) {
         if (static_cast<size_t>(n) >= sizeof(stackBuf)) {
@@ -248,14 +250,26 @@ void Write(Level level, std::string_view tag, std::string_view message) noexcept
         }
     }
 
+    auto invokeSinkSafe = [&](const SinkSlot& slot) noexcept {
+        if (slot.fn == nullptr) return;
+#if defined(__cpp_exceptions) || (defined(_MSC_VER) && defined(_CPPUNWIND))
+        try {
+            slot.fn(level, tag, message, slot.userData);
+        } catch (...) {
+        }
+#else
+        slot.fn(level, tag, message, slot.userData);
+#endif
+    };
+
     if (primary.fn != nullptr) {
-        primary.fn(level, tag, message, primary.userData);
+        invokeSinkSafe(primary);
     } else {
         DefaultSink(level, tag, message);
     }
 
     for (size_t i = 0; i < extraCount; ++i) {
-        extra[i].fn(level, tag, message, extra[i].userData);
+        invokeSinkSafe(extra[i]);
     }
 #endif
 }

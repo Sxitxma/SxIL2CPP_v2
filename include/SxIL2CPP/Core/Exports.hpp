@@ -5,8 +5,11 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
+#include <cstring>
+#include <new>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 // -----------------------------------------------------------------------------
 // Master X-Macro List of IL2CPP Runtime Exports
@@ -215,7 +218,182 @@
 
 namespace Sx {
 
-using CustomExportResolver = std::function<void*(std::string_view symbolName)>;
+// <functional>-free copyable callable wrapper for custom symbol resolution.
+class CustomExportResolver {
+public:
+    using PlainFn = void* (*)(std::string_view);
+
+    static constexpr size_t kInlineSize  = 32u;
+    static constexpr size_t kInlineAlign = alignof(std::max_align_t);
+
+    constexpr CustomExportResolver() noexcept = default;
+    constexpr CustomExportResolver(std::nullptr_t) noexcept {}
+    constexpr CustomExportResolver(PlainFn fn) noexcept : plainFn_(fn) {}
+
+    template <typename Fn,
+              typename Decayed = std::decay_t<Fn>,
+              typename = std::enable_if_t<
+                  !std::is_same_v<Decayed, CustomExportResolver> &&
+                  !std::is_same_v<Decayed, std::nullptr_t> &&
+                  !std::is_same_v<Decayed, PlainFn> &&
+                  std::is_copy_constructible_v<Decayed> &&
+                  std::is_invocable_r_v<void*, Decayed&, std::string_view>>>
+    CustomExportResolver(Fn&& fn) {
+        if constexpr (std::is_convertible_v<Decayed, PlainFn>) {
+            plainFn_ = static_cast<PlainFn>(fn);
+        } else {
+            if constexpr (std::is_constructible_v<bool, const Decayed&>) {
+                if (!static_cast<bool>(fn)) {
+                    return;
+                }
+            }
+            if constexpr (sizeof(Decayed) <= kInlineSize &&
+                          alignof(Decayed) <= kInlineAlign &&
+                          std::is_nothrow_move_constructible_v<Decayed>) {
+                ::new (static_cast<void*>(storage_)) Decayed(std::forward<Fn>(fn));
+                ops_ = &InlineOps<Decayed>::kOps;
+            } else {
+                auto* heapObj = new Decayed(std::forward<Fn>(fn));
+                std::memcpy(storage_, &heapObj, sizeof(heapObj));
+                ops_ = &HeapOps<Decayed>::kOps;
+            }
+        }
+    }
+
+    CustomExportResolver(const CustomExportResolver& other) {
+        plainFn_ = other.plainFn_;
+        if (other.ops_) {
+            other.ops_->clone(storage_, other.storage_);
+            ops_ = other.ops_;
+        }
+    }
+
+    CustomExportResolver& operator=(const CustomExportResolver& other) {
+        if (this != &other) {
+            CustomExportResolver tmp(other);
+            *this = std::move(tmp);
+        }
+        return *this;
+    }
+
+    CustomExportResolver(CustomExportResolver&& other) noexcept {
+        MoveFrom(other);
+    }
+
+    CustomExportResolver& operator=(CustomExportResolver&& other) noexcept {
+        if (this != &other) {
+            Reset();
+            MoveFrom(other);
+        }
+        return *this;
+    }
+
+    CustomExportResolver& operator=(std::nullptr_t) noexcept {
+        Reset();
+        return *this;
+    }
+
+    ~CustomExportResolver() noexcept {
+        Reset();
+    }
+
+    void Reset() noexcept {
+        if (ops_) {
+            ops_->destroy(storage_);
+            ops_ = nullptr;
+        }
+        plainFn_ = nullptr;
+    }
+
+    [[nodiscard]] bool Valid() const noexcept {
+        return plainFn_ != nullptr || ops_ != nullptr;
+    }
+    [[nodiscard]] explicit operator bool() const noexcept { return Valid(); }
+
+    [[nodiscard]] void* operator()(std::string_view symbolName) const noexcept {
+        if (plainFn_) {
+            SX_TRY {
+                return plainFn_(symbolName);
+            } SX_CATCH_ALL {
+                return nullptr;
+            }
+        }
+        if (ops_) {
+            SX_TRY {
+                return ops_->invoke(storage_, symbolName);
+            } SX_CATCH_ALL {
+                return nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+private:
+    struct Ops {
+        void* (*invoke)(const void* storage, std::string_view sym);
+        void  (*destroy)(void* storage) noexcept;
+        void  (*move)(void* dst, void* src) noexcept;
+        void  (*clone)(void* dst, const void* src);
+    };
+
+    template <typename F>
+    struct InlineOps {
+        static void* Invoke(const void* storage, std::string_view sym) {
+            return (*std::launder(reinterpret_cast<F*>(const_cast<void*>(storage))))(sym);
+        }
+        static void Destroy(void* storage) noexcept {
+            std::launder(reinterpret_cast<F*>(storage))->~F();
+        }
+        static void Move(void* dst, void* src) noexcept {
+            F* srcObj = std::launder(reinterpret_cast<F*>(src));
+            ::new (dst) F(std::move(*srcObj));
+            srcObj->~F();
+        }
+        static void Clone(void* dst, const void* src) {
+            const F* srcObj = std::launder(reinterpret_cast<const F*>(src));
+            ::new (dst) F(*srcObj);
+        }
+        static inline constexpr Ops kOps{&Invoke, &Destroy, &Move, &Clone};
+    };
+
+    template <typename F>
+    struct HeapOps {
+        static void* Invoke(const void* storage, std::string_view sym) {
+            F* obj = nullptr;
+            std::memcpy(&obj, storage, sizeof(obj));
+            return (*obj)(sym);
+        }
+        static void Destroy(void* storage) noexcept {
+            F* obj = nullptr;
+            std::memcpy(&obj, storage, sizeof(obj));
+            delete obj;
+        }
+        static void Move(void* dst, void* src) noexcept {
+            std::memcpy(dst, src, sizeof(F*));
+            F* nullObj = nullptr;
+            std::memcpy(src, &nullObj, sizeof(F*));
+        }
+        static void Clone(void* dst, const void* src) {
+            const F* srcObj = nullptr;
+            std::memcpy(&srcObj, src, sizeof(srcObj));
+            auto* copy = new F(*srcObj);
+            std::memcpy(dst, &copy, sizeof(copy));
+        }
+        static inline constexpr Ops kOps{&Invoke, &Destroy, &Move, &Clone};
+    };
+
+    void MoveFrom(CustomExportResolver& other) noexcept {
+        plainFn_ = std::exchange(other.plainFn_, nullptr);
+        if (other.ops_) {
+            ops_ = std::exchange(other.ops_, nullptr);
+            ops_->move(storage_, other.storage_);
+        }
+    }
+
+    PlainFn    plainFn_ = nullptr;
+    const Ops* ops_     = nullptr;
+    alignas(kInlineAlign) unsigned char storage_[kInlineSize]{};
+};
 
 struct Exports {
 #define SX_DECLARE_EXPORT_FIELD(ret, name, params) ret (*name) params = nullptr;
@@ -225,6 +403,9 @@ struct Exports {
 
 // Access the resolved export table (populated by Sx::Init()).
 [[nodiscard]] const Exports& GetExports() noexcept;
+
+// Monotonic generation counter incremented whenever exports are resolved or reset.
+[[nodiscard]] uint32_t GetExportEpoch() noexcept;
 
 // Internal lifecycle helpers invoked by Sx::Init() / Sx::Shutdown().
 [[nodiscard]] bool ResolveExports(const Platform::ModuleHandle& mod,

@@ -180,6 +180,22 @@ bool PathExistsDirPosix(const std::string& p) noexcept {
     return ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+std::string ResolveAndroidAppDataRoot(const std::string& pkg) {
+    if (pkg.empty()) {
+        return {};
+    }
+    const std::string legacyRoot = "/data/data/" + pkg;
+    if (PathExistsDirPosix(legacyRoot)) {
+        return legacyRoot;
+    }
+    const unsigned int userId = static_cast<unsigned int>(::getuid()) / 100000u;
+    const std::string  userRoot = "/data/user/" + std::to_string(userId) + "/" + pkg;
+    if (PathExistsDirPosix(userRoot)) {
+        return userRoot;
+    }
+    return {};
+}
+
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_IOS
 
 std::string GetEnvString(const char* name) {
@@ -298,12 +314,11 @@ std::string WritableDir() {
 
 #elif SX_PLATFORM_ANDROID
     if (const std::string pkg = ReadAndroidPackageName(); !pkg.empty()) {
-        const std::string appRoot = "/data/data/" + pkg;
-        if (PathExistsDirPosix(appRoot)) {
+        if (const std::string appRoot = ResolveAndroidAppDataRoot(pkg); !appRoot.empty()) {
             return appRoot + "/files";
         }
     }
-    return "/data/local/tmp";
+    return "/data/local/tmp/SxIL2CPP";
 
 #elif SX_PLATFORM_IOS
     if (std::string home = GetEnvString("HOME"); !home.empty()) {
@@ -334,12 +349,11 @@ std::string CacheDir() {
 
 #elif SX_PLATFORM_ANDROID
     if (const std::string pkg = ReadAndroidPackageName(); !pkg.empty()) {
-        const std::string appRoot = "/data/data/" + pkg;
-        if (PathExistsDirPosix(appRoot)) {
+        if (const std::string appRoot = ResolveAndroidAppDataRoot(pkg); !appRoot.empty()) {
             return appRoot + "/cache";
         }
     }
-    return "/data/local/tmp";
+    return "/data/local/tmp/SxIL2CPP";
 
 #elif SX_PLATFORM_IOS
     if (std::string home = GetEnvString("HOME"); !home.empty()) {

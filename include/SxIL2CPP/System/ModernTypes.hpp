@@ -6,6 +6,7 @@
     #define SX_ENABLE_COROUTINES 0
 #endif
 
+#include "Nullable.hpp"
 #include "TypeMap.hpp"
 #include "../API/Class.hpp"
 #include "../API/Exception.hpp"
@@ -14,6 +15,7 @@
 #include "../API/Object.hpp"
 #include "../Core/Exports.hpp"
 #include "../Core/GcHandle.hpp"
+#include "../Core/Marshal.hpp"
 #include "../Core/Types.hpp"
 
 #include <array>
@@ -31,8 +33,20 @@
 #include <type_traits>
 #include <utility>
 
-#if defined(SX_ENABLE_COROUTINES) && SX_ENABLE_COROUTINES
-    #include <coroutine>
+#if SX_ENABLE_COROUTINES
+    #if __has_include(<coroutine>)
+        #include <coroutine>
+        #define SX_SYSTEM_HAS_COROUTINE_HEADER 1
+        #define SX_SYSTEM_CORO_NS ::std
+    #elif __has_include(<experimental/coroutine>)
+        #include <experimental/coroutine>
+        #define SX_SYSTEM_HAS_COROUTINE_HEADER 1
+        #define SX_SYSTEM_CORO_NS ::std::experimental
+    #else
+        #define SX_SYSTEM_HAS_COROUTINE_HEADER 0
+    #endif
+#else
+    #define SX_SYSTEM_HAS_COROUTINE_HEADER 0
 #endif
 
 namespace Sx {
@@ -44,6 +58,37 @@ void RegisterShutdownHook(ShutdownHookFn fn) noexcept;
 } // namespace Sx
 
 namespace Sx::System {
+
+namespace Detail {
+
+[[nodiscard]] constexpr int64_t SaturatingAddInt64(int64_t a, int64_t b) noexcept {
+    const uint64_t ua  = static_cast<uint64_t>(a);
+    const uint64_t ub  = static_cast<uint64_t>(b);
+    const uint64_t sum = ua + ub;
+    if (((ua ^ sum) & (ub ^ sum) & 0x8000000000000000ULL) != 0ULL) {
+        return a >= 0 ? (std::numeric_limits<int64_t>::max)() : (std::numeric_limits<int64_t>::min)();
+    }
+    return static_cast<int64_t>(sum);
+}
+
+[[nodiscard]] constexpr int64_t SaturatingSubInt64(int64_t a, int64_t b) noexcept {
+    const uint64_t ua   = static_cast<uint64_t>(a);
+    const uint64_t ub   = static_cast<uint64_t>(b);
+    const uint64_t diff = ua - ub;
+    if (((ua ^ ub) & (ua ^ diff) & 0x8000000000000000ULL) != 0ULL) {
+        return a >= 0 ? (std::numeric_limits<int64_t>::max)() : (std::numeric_limits<int64_t>::min)();
+    }
+    return static_cast<int64_t>(diff);
+}
+
+[[nodiscard]] constexpr int64_t SaturatingNegInt64(int64_t a) noexcept {
+    if (a == (std::numeric_limits<int64_t>::min)()) {
+        return (std::numeric_limits<int64_t>::max)();
+    }
+    return -a;
+}
+
+} // namespace Detail
 
 // -----------------------------------------------------------------------------
 // TimeSpan (8 bytes, exact layout of System.TimeSpan)
@@ -100,11 +145,23 @@ struct TimeSpan {
         return static_cast<double>(ticks) / static_cast<double>(kTicksPerDay);
     }
 
-    [[nodiscard]] constexpr TimeSpan operator-() const noexcept { return TimeSpan(-ticks); }
-    [[nodiscard]] constexpr TimeSpan operator+(const TimeSpan& rhs) const noexcept { return TimeSpan(ticks + rhs.ticks); }
-    [[nodiscard]] constexpr TimeSpan operator-(const TimeSpan& rhs) const noexcept { return TimeSpan(ticks - rhs.ticks); }
-    constexpr TimeSpan& operator+=(const TimeSpan& rhs) noexcept { ticks += rhs.ticks; return *this; }
-    constexpr TimeSpan& operator-=(const TimeSpan& rhs) noexcept { ticks -= rhs.ticks; return *this; }
+    [[nodiscard]] constexpr TimeSpan operator-() const noexcept {
+        return TimeSpan(Detail::SaturatingNegInt64(ticks));
+    }
+    [[nodiscard]] constexpr TimeSpan operator+(const TimeSpan& rhs) const noexcept {
+        return TimeSpan(Detail::SaturatingAddInt64(ticks, rhs.ticks));
+    }
+    [[nodiscard]] constexpr TimeSpan operator-(const TimeSpan& rhs) const noexcept {
+        return TimeSpan(Detail::SaturatingSubInt64(ticks, rhs.ticks));
+    }
+    constexpr TimeSpan& operator+=(const TimeSpan& rhs) noexcept {
+        ticks = Detail::SaturatingAddInt64(ticks, rhs.ticks);
+        return *this;
+    }
+    constexpr TimeSpan& operator-=(const TimeSpan& rhs) noexcept {
+        ticks = Detail::SaturatingSubInt64(ticks, rhs.ticks);
+        return *this;
+    }
 
     [[nodiscard]] constexpr bool operator==(const TimeSpan& rhs) const noexcept = default;
     [[nodiscard]] constexpr auto operator<=>(const TimeSpan& rhs) const noexcept = default;
@@ -189,15 +246,15 @@ struct DateTime {
     }
 
     [[nodiscard]] constexpr DateTime operator+(const TimeSpan& span) const noexcept {
-        return DateTime(Ticks() + span.ticks, Kind());
+        return DateTime(Detail::SaturatingAddInt64(Ticks(), span.ticks), Kind());
     }
 
     [[nodiscard]] constexpr DateTime operator-(const TimeSpan& span) const noexcept {
-        return DateTime(Ticks() - span.ticks, Kind());
+        return DateTime(Detail::SaturatingSubInt64(Ticks(), span.ticks), Kind());
     }
 
     [[nodiscard]] constexpr TimeSpan operator-(const DateTime& rhs) const noexcept {
-        return TimeSpan(Ticks() - rhs.Ticks());
+        return TimeSpan(Detail::SaturatingSubInt64(Ticks(), rhs.Ticks()));
     }
 
     [[nodiscard]] constexpr bool operator==(const DateTime& rhs) const noexcept {
@@ -792,21 +849,67 @@ namespace Detail {
 
 // Per-Il2CppClass* lock-free cache for AsyncOperation & Task<T> methods (cleared on Shutdown)
 struct CachedAsyncOpMethods {
+    static constexpr size_t kSlotCount = 6u;
+
     const MethodInfo* getIsDone               = nullptr;
     const MethodInfo* getProgress             = nullptr;
     const MethodInfo* getAllowSceneActivation = nullptr;
     const MethodInfo* setAllowSceneActivation = nullptr;
     const MethodInfo* getPriority             = nullptr;
     const MethodInfo* setPriority             = nullptr;
+
+    void StoreRelaxed(std::array<std::atomic<const MethodInfo*>, kSlotCount>& dst) const noexcept {
+        dst[0].store(getIsDone, std::memory_order_relaxed);
+        dst[1].store(getProgress, std::memory_order_relaxed);
+        dst[2].store(getAllowSceneActivation, std::memory_order_relaxed);
+        dst[3].store(setAllowSceneActivation, std::memory_order_relaxed);
+        dst[4].store(getPriority, std::memory_order_relaxed);
+        dst[5].store(setPriority, std::memory_order_relaxed);
+    }
+
+    static CachedAsyncOpMethods LoadRelaxed(
+        const std::array<std::atomic<const MethodInfo*>, kSlotCount>& src) noexcept {
+        CachedAsyncOpMethods m{};
+        m.getIsDone               = src[0].load(std::memory_order_relaxed);
+        m.getProgress             = src[1].load(std::memory_order_relaxed);
+        m.getAllowSceneActivation = src[2].load(std::memory_order_relaxed);
+        m.setAllowSceneActivation = src[3].load(std::memory_order_relaxed);
+        m.getPriority             = src[4].load(std::memory_order_relaxed);
+        m.setPriority             = src[5].load(std::memory_order_relaxed);
+        return m;
+    }
 };
 
 struct CachedTaskMethods {
+    static constexpr size_t kSlotCount = 6u;
+
     const MethodInfo* getIsCompleted             = nullptr;
     const MethodInfo* getIsCompletedSuccessfully = nullptr;
     const MethodInfo* getIsFaulted               = nullptr;
     const MethodInfo* getIsCanceled              = nullptr;
     const MethodInfo* getException               = nullptr;
     const MethodInfo* getResult                  = nullptr;
+
+    void StoreRelaxed(std::array<std::atomic<const MethodInfo*>, kSlotCount>& dst) const noexcept {
+        dst[0].store(getIsCompleted, std::memory_order_relaxed);
+        dst[1].store(getIsCompletedSuccessfully, std::memory_order_relaxed);
+        dst[2].store(getIsFaulted, std::memory_order_relaxed);
+        dst[3].store(getIsCanceled, std::memory_order_relaxed);
+        dst[4].store(getException, std::memory_order_relaxed);
+        dst[5].store(getResult, std::memory_order_relaxed);
+    }
+
+    static CachedTaskMethods LoadRelaxed(
+        const std::array<std::atomic<const MethodInfo*>, kSlotCount>& src) noexcept {
+        CachedTaskMethods m{};
+        m.getIsCompleted             = src[0].load(std::memory_order_relaxed);
+        m.getIsCompletedSuccessfully = src[1].load(std::memory_order_relaxed);
+        m.getIsFaulted               = src[2].load(std::memory_order_relaxed);
+        m.getIsCanceled              = src[3].load(std::memory_order_relaxed);
+        m.getException               = src[4].load(std::memory_order_relaxed);
+        m.getResult                  = src[5].load(std::memory_order_relaxed);
+        return m;
+    }
 };
 
 template <typename CachedT, typename ResolverFn>
@@ -833,9 +936,10 @@ public:
     void Clear() noexcept {
         Lock();
         epoch_.fetch_add(1u, std::memory_order_acq_rel);
+        const CachedT empty{};
         for (size_t i = 0u; i < kCapacity; ++i) {
             slots_[i].key.store(nullptr, std::memory_order_relaxed);
-            slots_[i].methods = {};
+            empty.StoreRelaxed(slots_[i].methods);
         }
         count_ = 0u;
         epoch_.fetch_add(1u, std::memory_order_release);
@@ -844,8 +948,8 @@ public:
 
 private:
     struct Slot {
-        std::atomic<Il2CppClass*> key{nullptr};
-        CachedT                   methods{};
+        std::atomic<Il2CppClass*>                                      key{nullptr};
+        std::array<std::atomic<const MethodInfo*>, CachedT::kSlotCount> methods{};
     };
 
     static size_t HashPtr(const void* ptr) noexcept {
@@ -854,10 +958,14 @@ private:
         x ^= x >> 33;
         x *= static_cast<uintptr_t>(0xff51afd7ed558ccdULL);
         x ^= x >> 33;
+        x *= static_cast<uintptr_t>(0xc4ceb9fe1a85ec53ULL);
+        x ^= x >> 33;
 #else
         x ^= x >> 16;
         x *= static_cast<uintptr_t>(0x7feb352du);
         x ^= x >> 15;
+        x *= static_cast<uintptr_t>(0x846ca68bu);
+        x ^= x >> 16;
 #endif
         return static_cast<size_t>(x);
     }
@@ -870,7 +978,7 @@ private:
             const Slot& s  = slots_[idx];
             Il2CppClass* k = s.key.load(std::memory_order_acquire);
             if (k == klass) {
-                const CachedT copy = s.methods;
+                const CachedT copy = CachedT::LoadRelaxed(s.methods);
                 if (e1 == epoch_.load(std::memory_order_acquire)) {
                     out = copy;
                     return true;
@@ -890,20 +998,38 @@ private:
             hookRegistered_ = true;
             needHook        = true;
         }
+        const size_t homeIdx = HashPtr(klass) & kMask;
+        bool inserted        = false;
         if (count_ < (kCapacity * 3u) / 4u) {
-            size_t idx = HashPtr(klass) & kMask;
+            size_t idx = homeIdx;
             for (size_t p = 0u; p < kMaxProbes; ++p) {
                 Slot& s        = slots_[idx];
                 Il2CppClass* k = s.key.load(std::memory_order_relaxed);
-                if (k == klass) break;
+                if (k == klass) {
+                    inserted = true;
+                    break;
+                }
                 if (k == nullptr) {
-                    s.methods = methods;
+                    methods.StoreRelaxed(s.methods);
                     s.key.store(klass, std::memory_order_release);
                     ++count_;
+                    inserted = true;
                     break;
                 }
                 idx = (idx + 1u) & kMask;
             }
+        }
+        if (!inserted) {
+            // Seqlock-protected slot replacement prevents permanent cache miss degradation.
+            const size_t victimIdx = (homeIdx + (evictCursor_++ & (kMaxProbes - 1u))) & kMask;
+            Slot& victim = slots_[victimIdx];
+            const bool wasEmpty = (victim.key.load(std::memory_order_relaxed) == nullptr);
+            epoch_.fetch_add(1u, std::memory_order_acq_rel);
+            victim.key.store(nullptr, std::memory_order_relaxed);
+            methods.StoreRelaxed(victim.methods);
+            victim.key.store(klass, std::memory_order_release);
+            if (wasEmpty) ++count_;
+            epoch_.fetch_add(1u, std::memory_order_release);
         }
         Unlock();
         if (needHook) {
@@ -925,6 +1051,7 @@ private:
     std::atomic<uint32_t> epoch_{0u};
     std::atomic_flag      lock_{};
     size_t                count_          = 0u;
+    size_t                evictCursor_    = 0u;
     bool                  hookRegistered_ = false;
 };
 
@@ -1024,7 +1151,7 @@ public:
         if (m.Valid()) m.RuntimeInvoke<void>(raw_, priority);
     }
 
-#if defined(SX_ENABLE_COROUTINES) && SX_ENABLE_COROUTINES
+#if SX_SYSTEM_HAS_COROUTINE_HEADER
     struct Awaiter {
         Il2CppObject*            raw  = nullptr;
         Sx::GcRoot<Il2CppObject> root{};
@@ -1040,7 +1167,7 @@ public:
         }
 
         template <typename Promise>
-        bool await_suspend(std::coroutine_handle<Promise> h) {
+        bool await_suspend(SX_SYSTEM_CORO_NS::coroutine_handle<Promise> h) {
             if (raw) {
                 root.Reset(raw);
             }
@@ -1050,7 +1177,9 @@ public:
                 return !cur || AsyncOperation(cur).IsDone();
             };
             if constexpr (requires(Promise& p) {
-                              { p.SuspendUntilPoll(poll, static_cast<void*>(this), nullptr) } -> std::convertible_to<bool>;
+                              requires std::is_convertible_v<
+                                  decltype(p.SuspendUntilPoll(poll, static_cast<void*>(this), nullptr)),
+                                  bool>;
                           }) {
                 return h.promise().SuspendUntilPoll(poll, this, nullptr);
             } else {
@@ -1171,7 +1300,7 @@ public:
         return out;
     }
 
-#if defined(SX_ENABLE_COROUTINES) && SX_ENABLE_COROUTINES
+#if SX_SYSTEM_HAS_COROUTINE_HEADER
     struct Awaiter {
         Il2CppObject*            raw  = nullptr;
         Sx::GcRoot<Il2CppObject> root{};
@@ -1187,7 +1316,7 @@ public:
         }
 
         template <typename Promise>
-        bool await_suspend(std::coroutine_handle<Promise> h) {
+        bool await_suspend(SX_SYSTEM_CORO_NS::coroutine_handle<Promise> h) {
             if (raw) {
                 root.Reset(raw);
             }
@@ -1197,7 +1326,9 @@ public:
                 return !cur || Task<T>(cur).IsCompleted();
             };
             if constexpr (requires(Promise& p) {
-                              { p.SuspendUntilPoll(poll, static_cast<void*>(this), nullptr) } -> std::convertible_to<bool>;
+                              requires std::is_convertible_v<
+                                  decltype(p.SuspendUntilPoll(poll, static_cast<void*>(this), nullptr)),
+                                  bool>;
                           }) {
                 return h.promise().SuspendUntilPoll(poll, this, nullptr);
             } else {
@@ -1349,6 +1480,17 @@ struct TypeMapTraits<Task<T>> {
     }
 };
 
+template <typename T>
+struct TypeMapTraits<Nullable<T>> {
+    [[nodiscard]] static Sx::Class Resolve() {
+        const Sx::Class defCls  = Detail::FindClassAcrossImages("System", "Nullable`1", true);
+        const Sx::Class elemCls = ToIl2CppClass<T>();
+        if (!defCls.Valid() || !elemCls.Valid()) return {};
+        const Sx::Class args[1] = { elemCls };
+        return defCls.Inflate(args);
+    }
+};
+
 // -----------------------------------------------------------------------------
 // ABI Layout & Handle Guarantees
 // -----------------------------------------------------------------------------
@@ -1389,3 +1531,74 @@ struct tuple_element<I, Sx::System::ValueTuple<Ts...>> {
 };
 
 } // namespace std
+
+// ECMA-335 / IL2CPP Nullable<T> boxing & unboxing customization for Core/Marshal.hpp & API/Object.hpp.
+// In IL2CPP, a boxed non-null Nullable<T> is a boxed T (payload == sizeof(T)), and boxed null is nullptr.
+namespace Sx::Detail {
+
+template <typename T>
+struct NullableTraits<::Sx::System::Nullable<T>> {
+    static constexpr bool kIsNullable = true;
+    using ValueType                   = T;
+
+    [[nodiscard]] static bool HasValue(const ::Sx::System::Nullable<T>& v) noexcept {
+        return v.HasValue();
+    }
+
+    [[nodiscard]] static T GetValue(const ::Sx::System::Nullable<T>& v) noexcept {
+        return v.Value();
+    }
+
+    [[nodiscard]] static ::Sx::System::Nullable<T> Unbox(Il2CppObject* retObj) noexcept {
+        if (!retObj) return {};
+        const Exports& ex = GetExports();
+        if (!ex.il2cpp_object_unbox) return {};
+        void* unboxed = ex.il2cpp_object_unbox(retObj);
+        if (!unboxed) return {};
+
+        if (ex.il2cpp_object_get_class) {
+            if (Il2CppClass* objCls = ex.il2cpp_object_get_class(retObj)) {
+                if (ex.il2cpp_class_get_name) {
+                    const char* cn = ex.il2cpp_class_get_name(objCls);
+                    if (cn && std::strncmp(cn, "Nullable`1", 10) == 0) {
+                        return ::Sx::System::Nullable<T>::ReadFrom(unboxed);
+                    }
+                }
+                if (ex.il2cpp_class_value_size) {
+                    uint32_t align = 0u;
+                    const int32_t sz = ex.il2cpp_class_value_size(objCls, &align);
+                    if (sz > 0 && static_cast<size_t>(sz) < sizeof(T)) {
+                        return {};
+                    }
+                }
+            }
+        }
+
+        T val{};
+        std::memcpy(&val, unboxed, sizeof(T));
+        return ::Sx::System::Nullable<T>(val);
+    }
+
+    [[nodiscard]] static Il2CppObject* Box(Il2CppClass* klass, const ::Sx::System::Nullable<T>& v) noexcept {
+        if (!v.HasValue()) return nullptr;
+        const Exports& ex = GetExports();
+        if (!ex.il2cpp_value_box) return nullptr;
+
+        T inner = v.Value();
+        const ::Sx::Class elemCls = ::Sx::System::ToIl2CppClass<T>();
+        if (elemCls.Valid()) {
+            return ex.il2cpp_value_box(elemCls.Raw(), &inner);
+        }
+        if (!klass) return nullptr;
+        alignas(alignof(T)) uint8_t buf[sizeof(T) + alignof(T)]{};
+        v.WriteTo(buf);
+        return ex.il2cpp_value_box(klass, buf);
+    }
+};
+
+} // namespace Sx::Detail
+
+#ifdef SX_SYSTEM_CORO_NS
+    #undef SX_SYSTEM_CORO_NS
+#endif
+#undef SX_SYSTEM_HAS_COROUTINE_HEADER

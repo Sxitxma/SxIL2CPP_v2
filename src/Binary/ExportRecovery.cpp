@@ -127,7 +127,8 @@ bool HasExportAlready(const std::vector<RecoveredExport>& exports, std::string_v
     return false;
 }
 
-// Built-in engine/runtime string anchor heuristics for Stage 3 stripped recovery.
+// Built-in unambiguous engine/runtime diagnostic string anchor heuristics for Stage 3 stripped recovery.
+// Each built-in anchor requires exact NUL-terminated string matching AND unique single-function attribution.
 struct BuiltinAnchor {
     std::string_view exportName;
     std::string_view anchorString;
@@ -135,18 +136,118 @@ struct BuiltinAnchor {
 };
 
 constexpr BuiltinAnchor kBuiltinStringAnchors[] = {
-    {"il2cpp_domain_get",            "il2cpp_domain_get",                 false},
-    {"il2cpp_class_from_name",       "il2cpp_class_from_name",            false},
-    {"il2cpp_runtime_invoke",        "il2cpp_runtime_invoke",             false},
-    {"il2cpp_thread_attach",         "il2cpp_thread_attach",              false},
-    {"il2cpp_resolve_icall",         "il2cpp_resolve_icall",              false},
-    {"il2cpp_get_corlib",            "il2cpp_get_corlib",                 false},
-    {"il2cpp_string_new",            "il2cpp_string_new",                 false},
-    {"il2cpp_runtime_invoke",        "Method must be non-null",           false},
-    {"il2cpp_resolve_icall",         "Unable to find method ",            false},
-    {"il2cpp_get_corlib",            "mscorlib.dll",                      false},
-    {"il2cpp_domain_get_assemblies", "il2cpp_domain_get_assemblies",      false},
+    {"il2cpp_resolve_icall", "Unable to find method ", false},
 };
+
+inline void* MakeCallableCodePtr(uintptr_t va) noexcept {
+    if (va == 0u) return nullptr;
+    return SX_SIGN_PAC_FN(reinterpret_cast<void*>(va));
+}
+
+// Finds exact NUL-terminated C-strings in readable data segments (bounded at start by NUL or segment start,
+// and terminated immediately by NUL) so substring collisions never misattribute exports.
+std::vector<uintptr_t> FindExactCStringAddresses(const ImageView& view, std::string_view exact) {
+    std::vector<uintptr_t> addrs;
+    if (!view.Valid() || exact.empty()) return addrs;
+
+    constexpr size_t     kChunk    = 256u * 1024u;
+    constexpr size_t     kPageSize = 4096u;
+    const size_t         needLen   = exact.size() + 1u; // include trailing '\0'
+    const size_t         overlap   = needLen;
+    std::vector<uint8_t> buf(kChunk);
+
+    auto scanSpan = [&](const uint8_t* data, size_t len, uintptr_t spanVa, bool atSegStart) {
+        if (len < needLen) return;
+        const std::string_view sv(reinterpret_cast<const char*>(data), len);
+        size_t                 pos = sv.find(exact);
+        while (pos != std::string_view::npos) {
+            const bool hasTrailingNul = (pos + exact.size() < len) && (data[pos + exact.size()] == 0u);
+            const bool atBoundary     = (pos == 0u) ? atSegStart : (data[pos - 1u] == 0u);
+            if (hasTrailingNul && atBoundary) {
+                addrs.push_back(spanVa + pos);
+            }
+            pos = sv.find(exact, pos + 1u);
+        }
+    };
+
+    for (const SegmentView& seg : view.Segments()) {
+        if (!seg.readable || seg.executable || seg.size < needLen) continue;
+
+        size_t offset = 0u;
+        while (offset < seg.size) {
+            const size_t    toRead = (std::min)(kChunk, seg.size - offset);
+            const uintptr_t va     = seg.base + offset;
+
+            if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(va), buf.data(), toRead)) {
+                scanSpan(buf.data(), toRead, va, offset == 0u);
+            } else {
+                size_t pageOff  = 0u;
+                size_t runStart = 0u;
+                size_t runLen   = 0u;
+                while (pageOff < toRead) {
+                    const size_t pageLen = (std::min)(kPageSize, toRead - pageOff);
+                    if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(va + pageOff),
+                                                       buf.data() + runLen,
+                                                       pageLen)) {
+                        if (runLen == 0u) runStart = pageOff;
+                        runLen += pageLen;
+                    } else if (runLen > 0u) {
+                        scanSpan(buf.data(), runLen, va + runStart, (offset == 0u && runStart == 0u));
+                        runLen = 0u;
+                    }
+                    pageOff += pageLen;
+                }
+                if (runLen > 0u) {
+                    scanSpan(buf.data(), runLen, va + runStart, (offset == 0u && runStart == 0u));
+                }
+            }
+
+            if (offset + toRead >= seg.size) break;
+            offset += (toRead > overlap) ? (toRead - overlap) : toRead;
+        }
+    }
+
+    std::sort(addrs.begin(), addrs.end());
+    addrs.erase(std::unique(addrs.begin(), addrs.end()), addrs.end());
+    return addrs;
+}
+
+// Finds the exact first outgoing call target after `afterVa` within `(afterVa, winEnd)`
+// in instruction-address (`fromVa`) order using binary narrowing over FindCalleesOf.
+uintptr_t FindFirstCalleeInWindow(const ImageView&  targetView,
+                                  const XRefEngine& xrefs,
+                                  uintptr_t         afterVa,
+                                  uintptr_t         winEnd) {
+    if (winEnd <= afterVa + 1u) return 0u;
+    const uintptr_t startVa = afterVa + 1u;
+
+    std::vector<uintptr_t> initial = xrefs.FindCalleesOf(FunctionRange{startVa, winEnd});
+    if (initial.empty()) return 0u;
+
+    uintptr_t lo = startVa + 1u;
+    uintptr_t hi = winEnd;
+    while (lo < hi) {
+        const uintptr_t mid = lo + (hi - lo) / 2u;
+        if (!xrefs.FindCalleesOf(FunctionRange{startVa, mid}).empty()) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+
+    const std::vector<uintptr_t> firstSite = xrefs.FindCalleesOf(FunctionRange{startVa, lo});
+    for (uintptr_t callee : firstSite) {
+        if (IsExecutableInTarget(targetView, callee)) {
+            return callee;
+        }
+    }
+    for (uintptr_t callee : initial) {
+        if (IsExecutableInTarget(targetView, callee)) {
+            return callee;
+        }
+    }
+    return 0u;
+}
 
 bool IsPlausibleCodeEntry(const ImageView& targetView, uintptr_t va) noexcept {
     const uintptr_t clean = Platform::StripThumbBit(SX_STRIP_PAC(va));
@@ -221,7 +322,11 @@ ExportResolver& ExportResolver::operator=(ExportResolver&& other) noexcept {
 
 void* ExportResolver::Resolve(std::string_view symbolName) const noexcept {
     if (!state_ || symbolName.empty()) return nullptr;
+#if defined(__cpp_lib_generic_unordered_lookup) && __cpp_lib_generic_unordered_lookup >= 201811L
     const auto it = state_->table.find(symbolName);
+#else
+    const auto it = state_->table.find(std::string(symbolName));
+#endif
     return (it != state_->table.end()) ? it->second : nullptr;
 }
 
@@ -288,24 +393,38 @@ size_t ExportRecovery::Stage1_ExportTable(const Platform::ModuleHandle& mod,
                 return true;
             }
 
-            // Learn prefix/suffix from unmistakable long canonical anchors
+            // Learn prefix/suffix from unmistakable longest-matching canonical anchors.
+            // Ensure no longer canonical export in kCanonicalNames shares `anchor` as a prefix
+            // (e.g. "il2cpp_runtime_invoke_convert_args" vs "il2cpp_runtime_invoke").
             static constexpr std::string_view kUniqueAnchors[] = {
                 "il2cpp_domain_get_assemblies",
+                "il2cpp_runtime_invoke_convert_args",
+                "il2cpp_assembly_get_image",
                 "il2cpp_class_from_name",
                 "il2cpp_runtime_invoke",
-                "il2cpp_assembly_get_image",
                 "il2cpp_thread_attach",
                 "il2cpp_get_corlib",
             };
             const std::string_view tail = name.substr(pos);
             for (std::string_view anchor : kUniqueAnchors) {
-                if (tail.starts_with(anchor)) {
-                    c->learnedPrefix.assign(name.substr(0u, pos));
-                    c->learnedSuffix.assign(tail.substr(anchor.size()));
-                    c->affixLocked = true;
-                    c->resolved.emplace(std::string(anchor), addr);
-                    return true;
+                if (!tail.starts_with(anchor)) continue;
+
+                bool collidesWithLongerCanonical = false;
+                for (std::string_view canon : kCanonicalNames) {
+                    if (canon.size() > anchor.size() &&
+                        canon.starts_with(anchor) &&
+                        tail.starts_with(canon)) {
+                        collidesWithLongerCanonical = true;
+                        break;
+                    }
                 }
+                if (collidesWithLongerCanonical) continue;
+
+                c->learnedPrefix.assign(name.substr(0u, pos));
+                c->learnedSuffix.assign(tail.substr(anchor.size()));
+                c->affixLocked = true;
+                c->resolved.emplace(std::string(anchor), addr);
+                return true;
             }
 
             if (c->pendingObf.size() < 2048u) {
@@ -335,7 +454,7 @@ size_t ExportRecovery::Stage1_ExportTable(const Platform::ModuleHandle& mod,
         if (!HasExportAlready(outExports, kv.first)) {
             outExports.push_back(RecoveredExport{
                 kv.first,
-                kv.second,
+                SX_SIGN_PAC_FN(kv.second),
                 RecoveryStage::Stage1_ExportEnum,
                 false,
             });
@@ -358,7 +477,7 @@ size_t ExportRecovery::Stage2_UnityEngineTable(const ImageView&              tar
         if (HasExportAlready(outExports, name)) return;
         outExports.push_back(RecoveredExport{
             name,
-            reinterpret_cast<void*>(fnVa),
+            MakeCallableCodePtr(fnVa),
             RecoveryStage::Stage2_UnityEngineTable,
             false,
         });
@@ -367,9 +486,52 @@ size_t ExportRecovery::Stage2_UnityEngineTable(const ImageView&              tar
 
     // Strategy 2A: Probe pointer-aligned {const char* name, void* fnPtr} and
     //              {const char* name, void** fnSlot} tables in UnityPlayer's data segments.
-    constexpr size_t     kPtrSize = sizeof(uintptr_t);
-    constexpr size_t     kChunk   = 256u * 1024u;
-    std::vector<uint8_t> buf;
+    constexpr size_t     kPtrSize  = sizeof(uintptr_t);
+    constexpr size_t     kChunk    = 256u * 1024u;
+    constexpr size_t     kPageSize = 4096u;
+    std::vector<uint8_t> buf(kChunk);
+
+    auto probePointerTableSpan = [&](const uint8_t* spanData, size_t spanLen) {
+        const size_t ptrCount = spanLen / kPtrSize;
+        for (size_t i = 0u; i + 1u < ptrCount; ++i) {
+            uintptr_t p0 = 0u;
+            uintptr_t p1 = 0u;
+            std::memcpy(&p0, spanData + i * kPtrSize, kPtrSize);
+            std::memcpy(&p1, spanData + (i + 1u) * kPtrSize, kPtrSize);
+
+            if (p0 < 0x1000u || p1 < 0x1000u) continue;
+            if (!playerView.Contains(p0)) continue;
+
+            // Quick prefix filter ("il2cpp_") before reading full C-string
+            char prefix[7]{};
+            if (!Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(p0), prefix, sizeof(prefix))) {
+                continue;
+            }
+            if (std::memcmp(prefix, "il2cpp_", 7u) != 0) continue;
+
+            if (!ReadCStringNoFault(p0, nameBuf) || !IsCanonicalIl2CppExport(nameBuf)) {
+                continue;
+            }
+
+            // Case 1: Direct { const char* name, void* fnPtr } entry pointing into targetView exec
+            if (IsExecutableInTarget(targetView, p1)) {
+                recordRecovered(nameBuf, p1);
+                ++i; // Skip paired value slot
+                continue;
+            }
+
+            // Case 2: Indirect { const char* name, void** globalSlot } entry into playerView data
+            if (const SegmentView* slotSeg = playerView.FindSegmentContaining(p1);
+                slotSeg && slotSeg->readable && !slotSeg->executable) {
+                uintptr_t indirectFn = 0u;
+                if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(p1), indirectFn) &&
+                    IsExecutableInTarget(targetView, indirectFn)) {
+                    recordRecovered(nameBuf, indirectFn);
+                    ++i;
+                }
+            }
+        }
+    };
 
     for (const SegmentView& seg : playerView.Segments()) {
         if (!seg.readable || seg.executable || seg.size < kPtrSize * 2u) continue;
@@ -377,51 +539,30 @@ size_t ExportRecovery::Stage2_UnityEngineTable(const ImageView&              tar
         size_t offset = 0u;
         while (offset + kPtrSize * 2u <= seg.size) {
             const size_t toRead = (std::min)(kChunk, seg.size - offset);
-            buf.resize(toRead);
-            if (!Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(seg.base + offset),
-                                                buf.data(),
-                                                toRead)) {
-                offset += 4096u;
-                continue;
-            }
-
-            const size_t ptrCount = toRead / kPtrSize;
-            for (size_t i = 0u; i + 1u < ptrCount; ++i) {
-                uintptr_t p0 = 0u;
-                uintptr_t p1 = 0u;
-                std::memcpy(&p0, buf.data() + i * kPtrSize, kPtrSize);
-                std::memcpy(&p1, buf.data() + (i + 1u) * kPtrSize, kPtrSize);
-
-                if (p0 < 0x1000u || p1 < 0x1000u) continue;
-                if (!playerView.Contains(p0)) continue;
-
-                // Quick prefix filter ("il2cpp_") before reading full C-string
-                char prefix[7]{};
-                if (!Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(p0), prefix, sizeof(prefix))) {
-                    continue;
-                }
-                if (std::memcmp(prefix, "il2cpp_", 7u) != 0) continue;
-
-                if (!ReadCStringNoFault(p0, nameBuf) || !IsCanonicalIl2CppExport(nameBuf)) {
-                    continue;
-                }
-
-                // Case 1: Direct { const char* name, void* fnPtr } entry pointing into targetView exec
-                if (IsExecutableInTarget(targetView, p1)) {
-                    recordRecovered(nameBuf, p1);
-                    ++i; // Skip paired value slot
-                    continue;
-                }
-
-                // Case 2: Indirect { const char* name, void** globalSlot } entry into playerView data
-                if (const SegmentView* slotSeg = playerView.FindSegmentContaining(p1);
-                    slotSeg && slotSeg->readable && !slotSeg->executable) {
-                    uintptr_t indirectFn = 0u;
-                    if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(p1), indirectFn) &&
-                        IsExecutableInTarget(targetView, indirectFn)) {
-                        recordRecovered(nameBuf, indirectFn);
-                        ++i;
+            if (Platform::SafeMem::ReadNoFault(reinterpret_cast<const void*>(seg.base + offset),
+                                               buf.data(),
+                                               toRead)) {
+                probePointerTableSpan(buf.data(), toRead);
+            } else {
+                // Page-granularity coalesced fallback so an unmapped tail page never skips
+                // up to 252 KiB of valid readable UnityPlayer .data pages before it.
+                size_t pageOff = 0u;
+                size_t runLen  = 0u;
+                while (pageOff < toRead) {
+                    const size_t pageLen = (std::min)(kPageSize, toRead - pageOff);
+                    if (Platform::SafeMem::ReadNoFault(
+                            reinterpret_cast<const void*>(seg.base + offset + pageOff),
+                            buf.data() + runLen,
+                            pageLen)) {
+                        runLen += pageLen;
+                    } else if (runLen > 0u) {
+                        probePointerTableSpan(buf.data(), runLen);
+                        runLen = 0u;
                     }
+                    pageOff += pageLen;
+                }
+                if (runLen > 0u) {
+                    probePointerTableSpan(buf.data(), runLen);
                 }
             }
 
@@ -509,64 +650,93 @@ size_t ExportRecovery::Stage3_StringAnchorXRef(const ImageView&                 
 
     size_t added = 0u;
 
-    auto applyRule = [&](std::string_view exportName, std::string_view anchorStr, bool resolveCallee) {
+    auto applyRule = [&](std::string_view exportName,
+                         std::string_view anchorStr,
+                         bool             resolveCallee,
+                         bool             requireExactUnique) {
         if (exportName.empty() || anchorStr.empty()) return;
         if (HasExportAlready(outExports, exportName)) return;
 
-        const std::vector<XRef> refs = xrefs->FindXRefsToString(anchorStr, nullptr);
+        std::vector<XRef> refs;
+        if (requireExactUnique) {
+            const std::vector<uintptr_t> exactStrs = FindExactCStringAddresses(targetView, anchorStr);
+            for (uintptr_t strVa : exactStrs) {
+                const std::vector<XRef> hits = xrefs->FindDataRefsTo(strVa);
+                refs.insert(refs.end(), hits.begin(), hits.end());
+            }
+        } else {
+            refs = xrefs->FindXRefsToString(anchorStr, nullptr);
+        }
+        if (refs.empty()) return;
+
+        uintptr_t resolvedVa = 0u;
         for (const XRef& ref : refs) {
             uintptr_t candidateVa = 0u;
 
             if (resolveCallee) {
                 const FunctionRange fn = fnIdx->FindContaining(ref.fromVa);
-                const uintptr_t     winEnd =
-                    fn.Valid() ? (std::min)(fn.end, ref.fromVa + 64u) : (ref.fromVa + 64u);
-                const std::vector<uintptr_t> callees =
-                    xrefs->FindCalleesOf(FunctionRange{ref.fromVa, winEnd});
-                for (uintptr_t callee : callees) {
-                    if (IsExecutableInTarget(targetView, callee)) {
-                        candidateVa = callee;
-                        break;
-                    }
-                }
+                const uintptr_t     maxWin =
+                    (ref.fromVa <= (std::numeric_limits<uintptr_t>::max)() - 64u)
+                        ? (ref.fromVa + 64u)
+                        : (std::numeric_limits<uintptr_t>::max)();
+                const uintptr_t winEnd = fn.Valid() ? (std::min)(fn.end, maxWin) : maxWin;
+                candidateVa            = FindFirstCalleeInWindow(targetView, *xrefs, ref.fromVa, winEnd);
             } else {
+                // Never fall back to mid-function `ref.fromVa` when unwind boundaries are unavailable!
                 if (ref.fromFuncVa != 0u) {
                     candidateVa = ref.fromFuncVa;
                 } else {
                     const FunctionRange fn = fnIdx->FindContaining(ref.fromVa);
-                    candidateVa            = fn.Valid() ? fn.start : ref.fromVa;
+                    candidateVa            = fn.Valid() ? fn.start : 0u;
                 }
             }
 
-            if (candidateVa != 0u && IsExecutableInTarget(targetView, candidateVa)) {
-                outExports.push_back(RecoveredExport{
-                    std::string(exportName),
-                    reinterpret_cast<void*>(candidateVa),
-                    RecoveryStage::Stage3_StringAnchorXRef,
-                    false,
-                });
-                ++added;
+            if (candidateVa == 0u || !IsExecutableInTarget(targetView, candidateVa)) {
+                continue;
+            }
+
+            if (!requireExactUnique) {
+                resolvedVa = candidateVa;
+                break;
+            }
+            if (resolvedVa == 0u) {
+                resolvedVa = candidateVa;
+            } else if (resolvedVa != candidateVa) {
+                // Built-in anchor is referenced by multiple distinct functions -> ambiguous, reject!
                 return;
             }
+        }
+
+        if (resolvedVa != 0u) {
+            outExports.push_back(RecoveredExport{
+                std::string(exportName),
+                MakeCallableCodePtr(resolvedVa),
+                RecoveryStage::Stage3_StringAnchorXRef,
+                false,
+            });
+            ++added;
         }
     };
 
     // Caller-supplied rules run first (highest priority)
     for (const StringAnchorRule& rule : extraRules) {
-        applyRule(rule.exportName, rule.anchorString, rule.resolveCallee);
+        applyRule(rule.exportName, rule.anchorString, rule.resolveCallee, false);
     }
 
-    // Built-in engine error/string anchors
+    // Built-in engine error/string anchors (strictly exact NUL-terminated + unique function)
     for (const BuiltinAnchor& rule : kBuiltinStringAnchors) {
-        applyRule(rule.exportName, rule.anchorString, rule.resolveCallee);
+        applyRule(rule.exportName, rule.anchorString, rule.resolveCallee, true);
     }
 
     return added;
 }
 
-bool ExportRecovery::Stage4_VerifyResolved(const ImageView&              targetView,
-                                           std::vector<RecoveredExport>& inOutExports,
-                                           size_t*                       outRejected) {
+namespace {
+
+bool VerifyResolvedImpl(const ImageView&              targetView,
+                        const FunctionIndex*          prebuiltFnIdx,
+                        std::vector<RecoveredExport>& inOutExports,
+                        size_t*                       outRejected) {
     size_t rejected = 0u;
 
     // 1. Deduplicate by export name, preferring higher-confidence recovery stage.
@@ -587,9 +757,11 @@ bool ExportRecovery::Stage4_VerifyResolved(const ImageView&              targetV
     }
 
     // 2. Validate executable-segment membership, readable code entry sanity, and collision guard.
-    FunctionIndex verifyFnIdx;
-    if (targetView.Valid()) {
-        verifyFnIdx = FunctionIndex::Build(targetView, false);
+    FunctionIndex        localFnIdx;
+    const FunctionIndex* verifyFnIdx = prebuiltFnIdx;
+    if (!verifyFnIdx && targetView.Valid()) {
+        localFnIdx  = FunctionIndex::Build(targetView, false);
+        verifyFnIdx = &localFnIdx;
     }
 
     std::vector<RecoveredExport> candidates;
@@ -619,7 +791,8 @@ bool ExportRecovery::Stage4_VerifyResolved(const ImageView&              targetV
         }
 
         // Guard against heuristic Stage 3 falsely mapping two distinct exports to the same non-thunk body
-        if (e.stage == RecoveryStage::Stage3_StringAnchorXRef && !verifyFnIdx.IsLikelyThunk(va)) {
+        const bool isThunk = verifyFnIdx ? verifyFnIdx->IsLikelyThunk(va) : false;
+        if (e.stage == RecoveryStage::Stage3_StringAnchorXRef && !isThunk) {
             if (!claimedStage3NonThunkAddrs.insert(va).second) {
                 ++rejected;
                 continue;
@@ -637,6 +810,14 @@ bool ExportRecovery::Stage4_VerifyResolved(const ImageView&              targetV
     return !inOutExports.empty();
 }
 
+} // namespace
+
+bool ExportRecovery::Stage4_VerifyResolved(const ImageView&              targetView,
+                                           std::vector<RecoveredExport>& inOutExports,
+                                           size_t*                       outRejected) {
+    return VerifyResolvedImpl(targetView, nullptr, inOutExports, outRejected);
+}
+
 RecoveryReport ExportRecovery::Recover(const RecoveryOptions& opts) {
     RecoveryReport report{};
 
@@ -645,59 +826,94 @@ RecoveryReport ExportRecovery::Recover(const RecoveryOptions& opts) {
         targetMod = Platform::GetLoadedModule(opts.targetModuleName);
     }
 
-    ImageView ownedTargetView;
-    const ImageView* targetView = opts.targetImageView;
-    if (!targetView && targetMod.Valid()) {
-        ownedTargetView = ImageView::FromModule(targetMod);
-        if (ownedTargetView.Valid()) {
-            targetView = &ownedTargetView;
-        }
-    }
-
     // Stage 1: Export table enumeration + obfuscated affix learner
     if (opts.enableStage1ExportEnum && targetMod.Valid()) {
         report.stage1Count = Stage1_ExportTable(targetMod, opts.allowObfuscatedAffixes, report.exports);
     }
 
-    // Stage 2: UnityPlayer.dll / libunity.so / UnityFramework table probing
-    if (opts.enableStage2UnityTable && targetView != nullptr && targetView->Valid()) {
-        ImageView ownedPlayerView;
-        const ImageView* playerView = opts.playerImageView;
-        if (!playerView) {
-            Platform::ModuleHandle playerMod = opts.unityPlayerModule;
-            if (!playerMod.Valid()) {
-                const std::string_view pName =
-                    opts.unityPlayerName.empty() ? DefaultUnityPlayerName() : opts.unityPlayerName;
-                if (!pName.empty()) {
-                    playerMod = Platform::GetLoadedModule(pName);
-                }
-            }
-            if (playerMod.Valid() && Platform::GetModuleBase(playerMod) != targetView->Base()) {
-                ownedPlayerView = ImageView::FromModule(playerMod);
-                if (ownedPlayerView.Valid()) {
-                    playerView = &ownedPlayerView;
-                }
+    const bool allCanonicalResolved = (report.stage1Count >= CanonicalNameSet().size());
+
+    ImageView        ownedTargetView;
+    const ImageView* targetView = opts.targetImageView;
+    auto ensureTargetView = [&]() -> const ImageView* {
+        if (!targetView && targetMod.Valid()) {
+            ownedTargetView = ImageView::FromModule(targetMod);
+            if (ownedTargetView.Valid()) {
+                targetView = &ownedTargetView;
             }
         }
-        if (playerView != nullptr && playerView->Valid()) {
-            report.stage2Count = Stage2_UnityEngineTable(*targetView, *playerView, report.exports);
+        return targetView;
+    };
+
+    // Stage 2: UnityPlayer.dll / libunity.so / UnityFramework table probing (skip if Stage 1 got everything)
+    if (opts.enableStage2UnityTable && !allCanonicalResolved) {
+        if (const ImageView* tv = ensureTargetView(); tv != nullptr && tv->Valid()) {
+            ImageView        ownedPlayerView;
+            const ImageView* playerView = opts.playerImageView;
+            if (!playerView) {
+                Platform::ModuleHandle playerMod = opts.unityPlayerModule;
+                if (!playerMod.Valid()) {
+                    const std::string_view pName =
+                        opts.unityPlayerName.empty() ? DefaultUnityPlayerName() : opts.unityPlayerName;
+                    if (!pName.empty()) {
+                        playerMod = Platform::GetLoadedModule(pName);
+                    }
+                }
+                if (playerMod.Valid() && Platform::GetModuleBase(playerMod) != tv->Base()) {
+                    ownedPlayerView = ImageView::FromModule(playerMod);
+                    if (ownedPlayerView.Valid()) {
+                        playerView = &ownedPlayerView;
+                    }
+                }
+            }
+            if (playerView != nullptr && playerView->Valid()) {
+                report.stage2Count = Stage2_UnityEngineTable(*tv, *playerView, report.exports);
+            }
         }
     }
 
-    // Stage 3: String-anchor XRef recovery
-    if (opts.enableStage3StringXRef && targetView != nullptr && targetView->Valid()) {
-        const FunctionIndex fnIdx = FunctionIndex::Build(*targetView, false);
-        const XRefEngine    xrefs = XRefEngine::Build(*targetView, &fnIdx);
-        report.stage3Count = Stage3_StringAnchorXRef(
-            *targetView, &fnIdx, &xrefs, opts.extraStringAnchors, report.exports);
+    // Stage 3: String-anchor XRef recovery (only build XRefEngine when unresolved anchor rules remain)
+    FunctionIndex sharedFnIdx;
+    bool          hasSharedFnIdx = false;
+    if (opts.enableStage3StringXRef && !allCanonicalResolved) {
+        bool anyRulePending = false;
+        for (const StringAnchorRule& r : opts.extraStringAnchors) {
+            if (!r.exportName.empty() && !HasExportAlready(report.exports, r.exportName)) {
+                anyRulePending = true;
+                break;
+            }
+        }
+        if (!anyRulePending) {
+            for (const BuiltinAnchor& r : kBuiltinStringAnchors) {
+                if (!HasExportAlready(report.exports, r.exportName)) {
+                    anyRulePending = true;
+                    break;
+                }
+            }
+        }
+
+        if (anyRulePending) {
+            if (const ImageView* tv = ensureTargetView(); tv != nullptr && tv->Valid()) {
+                sharedFnIdx    = FunctionIndex::Build(*tv, false);
+                hasSharedFnIdx = true;
+                const XRefEngine xrefs = XRefEngine::Build(*tv, &sharedFnIdx);
+                report.stage3Count     = Stage3_StringAnchorXRef(
+                    *tv, &sharedFnIdx, &xrefs, opts.extraStringAnchors, report.exports);
+            }
+        }
     }
 
-    // Stage 4: Self-verification
-    if (opts.enableStage4Verify) {
-        const ImageView emptyView{};
-        const ImageView& verifyTarget = targetView ? *targetView : emptyView;
-        report.verified      = Stage4_VerifyResolved(verifyTarget, report.exports, &report.rejectedCount);
+    // Stage 4: Self-verification (reuses sharedFnIdx when already built)
+    if (opts.enableStage4Verify && !report.exports.empty()) {
+        const ImageView  emptyView{};
+        const ImageView* tv           = ensureTargetView();
+        const ImageView& verifyTarget = tv ? *tv : emptyView;
+        report.verified      = VerifyResolvedImpl(
+            verifyTarget, hasSharedFnIdx ? &sharedFnIdx : nullptr, report.exports, &report.rejectedCount);
         report.verifiedCount = report.exports.size();
+    } else if (opts.enableStage4Verify) {
+        report.verified      = false;
+        report.verifiedCount = 0u;
     } else {
         report.verifiedCount = 0u;
         report.verified      = !report.exports.empty();

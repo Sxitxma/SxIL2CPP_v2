@@ -17,10 +17,18 @@ sub sp, sp, #(2 * 8)
 str x30, [sp, #8]
 
 // store data at stack
+#if defined(__APPLE__)
 ldr TMP_REG_0, #closure_tramp_entry_addr
+#else
+ldr TMP_REG_0, closure_tramp_entry_addr
+#endif
 str TMP_REG_0, [sp, #0]
 
+#if defined(__APPLE__)
 ldr TMP_REG_0, #closure_bridge_addr
+#else
+ldr TMP_REG_0, closure_bridge_addr
+#endif
 blr TMP_REG_0
 
 // epilogue: release stack(won't restore lr)

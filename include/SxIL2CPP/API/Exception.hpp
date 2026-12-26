@@ -41,6 +41,11 @@ static_assert(ManagedHandle<Exception>, "Sx::Exception must satisfy Sx::ManagedH
 // -----------------------------------------------------------------------------
 // InvokeResult<R>: Result of TryRuntimeInvoke / TryCall (value or Exception)
 // -----------------------------------------------------------------------------
+#if defined(_MSC_VER)
+    #pragma warning(push)
+    #pragma warning(disable : 4324) // structure padded due to alignas(T) on R (e.g. Nullable<T>)
+#endif
+
 template <typename R>
 class InvokeResult {
 public:
@@ -73,6 +78,10 @@ private:
     R             value_{};
     Sx::Exception exception_{};
 };
+
+#if defined(_MSC_VER)
+    #pragma warning(pop)
+#endif
 
 template <>
 class InvokeResult<void> {

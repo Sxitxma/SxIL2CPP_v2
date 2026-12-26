@@ -1,7 +1,9 @@
 #include "../../include/SxIL2CPP/Platform/DynLib.hpp"
+#include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <thread>
 
@@ -15,6 +17,7 @@
     #include <Windows.h>
 #elif SX_PLATFORM_IOS
     #include <dlfcn.h>
+    #include <mach/vm_prot.h>
     #include <mach-o/dyld.h>
     #include <mach-o/loader.h>
     #include <mach-o/nlist.h>
@@ -98,56 +101,175 @@ bool MatchesModulePath(std::string_view loadedPath, std::string_view query) noex
 bool EnumeratePeExports(uintptr_t base, ExportEnumCallback cb, void* userData) noexcept {
     if (!base || !cb) return false;
 
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    if (dos->e_lfanew <= 0 || dos->e_lfanew > 0x10000000L) return false;
+    IMAGE_DOS_HEADER dos{};
+    if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(base), dos)) return false;
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos.e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) || dos.e_lfanew > 0x10000000L) {
+        return false;
+    }
 
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + static_cast<uintptr_t>(dos->e_lfanew));
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    const uintptr_t lfanew = static_cast<uintptr_t>(dos.e_lfanew);
+    if (lfanew > (~uintptr_t(0) - base)) return false;
+    const uintptr_t ntAddr = base + lfanew;
 
-    const uint32_t sizeOfImage = nt->OptionalHeader.SizeOfImage;
-    if (sizeOfImage == 0u) return false;
+    DWORD ntSig = 0u;
+    if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(ntAddr), ntSig) ||
+        ntSig != IMAGE_NT_SIGNATURE) {
+        return false;
+    }
 
-    if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) return false;
-    const IMAGE_DATA_DIRECTORY& exportDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (sizeof(DWORD) > (~uintptr_t(0) - ntAddr)) return false;
+    IMAGE_FILE_HEADER fileHdr{};
+    if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(ntAddr + sizeof(DWORD)), fileHdr)) {
+        return false;
+    }
+    if (fileHdr.SizeOfOptionalHeader < sizeof(WORD)) return false;
+
+    const uintptr_t optOffset = sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER);
+    if (optOffset > (~uintptr_t(0) - ntAddr)) return false;
+    const uintptr_t optAddr = ntAddr + optOffset;
+    if (static_cast<uintptr_t>(fileHdr.SizeOfOptionalHeader) > (~uintptr_t(0) - optAddr)) {
+        return false;
+    }
+
+    WORD optMagic = 0u;
+    if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(optAddr), optMagic)) {
+        return false;
+    }
+
+    uint32_t             sizeOfImage = 0u;
+    uint32_t             numRvaSizes = 0u;
+    IMAGE_DATA_DIRECTORY exportDir{};
+
+    if (optMagic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        constexpr size_t kMinOpt64 =
+            offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory) +
+            (IMAGE_DIRECTORY_ENTRY_EXPORT + 1u) * sizeof(IMAGE_DATA_DIRECTORY);
+        if (fileHdr.SizeOfOptionalHeader < kMinOpt64) return false;
+
+        IMAGE_OPTIONAL_HEADER64 opt64{};
+        if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(optAddr), &opt64, kMinOpt64)) {
+            return false;
+        }
+        sizeOfImage = opt64.SizeOfImage;
+        numRvaSizes = opt64.NumberOfRvaAndSizes;
+        exportDir   = opt64.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    } else if (optMagic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+        constexpr size_t kMinOpt32 =
+            offsetof(IMAGE_OPTIONAL_HEADER32, DataDirectory) +
+            (IMAGE_DIRECTORY_ENTRY_EXPORT + 1u) * sizeof(IMAGE_DATA_DIRECTORY);
+        if (fileHdr.SizeOfOptionalHeader < kMinOpt32) return false;
+
+        IMAGE_OPTIONAL_HEADER32 opt32{};
+        if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(optAddr), &opt32, kMinOpt32)) {
+            return false;
+        }
+        sizeOfImage = opt32.SizeOfImage;
+        numRvaSizes = opt32.NumberOfRvaAndSizes;
+        exportDir   = opt32.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    } else {
+        return false;
+    }
+
+    if (sizeOfImage == 0u || static_cast<uintptr_t>(sizeOfImage) > (~uintptr_t(0) - base)) {
+        return false;
+    }
+    const uint64_t ntHeaderEnd = static_cast<uint64_t>(dos.e_lfanew) +
+                                 sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) +
+                                 static_cast<uint64_t>(fileHdr.SizeOfOptionalHeader);
+    if (ntHeaderEnd > sizeOfImage) return false;
+
+    if (numRvaSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) return false;
     if (exportDir.VirtualAddress == 0u || exportDir.Size < sizeof(IMAGE_EXPORT_DIRECTORY)) return false;
     if (exportDir.VirtualAddress >= sizeOfImage ||
         exportDir.Size > sizeOfImage - exportDir.VirtualAddress) {
         return false;
     }
 
-    const auto* exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + exportDir.VirtualAddress);
-    if (exp->NumberOfNames == 0u || exp->NumberOfFunctions == 0u) return true;
-    if (exp->AddressOfNames == 0u || exp->AddressOfNameOrdinals == 0u || exp->AddressOfFunctions == 0u) {
+    IMAGE_EXPORT_DIRECTORY exp{};
+    if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(base + exportDir.VirtualAddress), exp)) {
+        return false;
+    }
+    if (exp.NumberOfNames == 0u || exp.NumberOfFunctions == 0u) return true;
+    if (exp.AddressOfNames == 0u || exp.AddressOfNameOrdinals == 0u || exp.AddressOfFunctions == 0u) {
         return false;
     }
 
-    const uint64_t namesBytes = static_cast<uint64_t>(exp->NumberOfNames) * sizeof(uint32_t);
-    const uint64_t ordsBytes  = static_cast<uint64_t>(exp->NumberOfNames) * sizeof(uint16_t);
-    const uint64_t funcsBytes = static_cast<uint64_t>(exp->NumberOfFunctions) * sizeof(uint32_t);
+    const uint64_t namesBytes = static_cast<uint64_t>(exp.NumberOfNames) * sizeof(uint32_t);
+    const uint64_t ordsBytes  = static_cast<uint64_t>(exp.NumberOfNames) * sizeof(uint16_t);
+    const uint64_t funcsBytes = static_cast<uint64_t>(exp.NumberOfFunctions) * sizeof(uint32_t);
 
-    if (exp->AddressOfNames >= sizeOfImage || namesBytes > sizeOfImage - exp->AddressOfNames) return false;
-    if (exp->AddressOfNameOrdinals >= sizeOfImage || ordsBytes > sizeOfImage - exp->AddressOfNameOrdinals) return false;
-    if (exp->AddressOfFunctions >= sizeOfImage || funcsBytes > sizeOfImage - exp->AddressOfFunctions) return false;
+    if (exp.AddressOfNames >= sizeOfImage || namesBytes > sizeOfImage - exp.AddressOfNames) return false;
+    if (exp.AddressOfNameOrdinals >= sizeOfImage || ordsBytes > sizeOfImage - exp.AddressOfNameOrdinals) return false;
+    if (exp.AddressOfFunctions >= sizeOfImage || funcsBytes > sizeOfImage - exp.AddressOfFunctions) return false;
 
-    const auto* names     = reinterpret_cast<const uint32_t*>(base + exp->AddressOfNames);
-    const auto* ordinals  = reinterpret_cast<const uint16_t*>(base + exp->AddressOfNameOrdinals);
-    const auto* functions = reinterpret_cast<const uint32_t*>(base + exp->AddressOfFunctions);
+    const auto* names     = reinterpret_cast<const uint32_t*>(base + exp.AddressOfNames);
+    const auto* ordinals  = reinterpret_cast<const uint16_t*>(base + exp.AddressOfNameOrdinals);
+    const auto* functions = reinterpret_cast<const uint32_t*>(base + exp.AddressOfFunctions);
+
+    if (!SafeMem::IsReadable(names, static_cast<size_t>(namesBytes)) ||
+        !SafeMem::IsReadable(ordinals, static_cast<size_t>(ordsBytes)) ||
+        !SafeMem::IsReadable(functions, static_cast<size_t>(funcsBytes))) {
+        return false;
+    }
+
+    const uintptr_t imageEnd      = base + static_cast<uintptr_t>(sizeOfImage);
+    uintptr_t       readableStart = 0u;
+    uintptr_t       readableEnd   = 0u;
+
+    auto queryReadableEnd = [&](uintptr_t addr) noexcept -> uintptr_t {
+        if (addr >= readableStart && addr < readableEnd) {
+            return readableEnd;
+        }
+        constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                    PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (::VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) {
+            return 0u;
+        }
+        if (mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0 ||
+            (mbi.Protect & kReadMask) == 0) {
+            return 0u;
+        }
+        uintptr_t regStart = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        uintptr_t regEnd   = (mbi.RegionSize > (~uintptr_t(0) - regStart))
+                                 ? ~uintptr_t(0)
+                                 : (regStart + mbi.RegionSize);
+        if (regEnd > imageEnd) regEnd = imageEnd;
+        if (addr < regStart || addr >= regEnd) return 0u;
+
+        readableStart = regStart;
+        readableEnd   = regEnd;
+        return readableEnd;
+    };
 
     const uint32_t expStart = exportDir.VirtualAddress;
     const uint32_t expEnd   = exportDir.VirtualAddress + exportDir.Size;
 
-    for (uint32_t i = 0u; i < exp->NumberOfNames; ++i) {
+    for (uint32_t i = 0u; i < exp.NumberOfNames; ++i) {
         const uint32_t nameRva = names[i];
         if (nameRva == 0u || nameRva >= sizeOfImage) continue;
 
-        const char*  exportName = reinterpret_cast<const char*>(base + nameRva);
-        const size_t maxLen     = static_cast<size_t>(sizeOfImage - nameRva);
-        const void*  nulPtr     = std::memchr(exportName, '\0', maxLen);
+        const uintptr_t nameAddr = base + nameRva;
+        uintptr_t       spanEnd  = queryReadableEnd(nameAddr);
+        if (spanEnd <= nameAddr) continue;
+
+        const char* exportName = reinterpret_cast<const char*>(nameAddr);
+        const void* nulPtr     = std::memchr(exportName, '\0', spanEnd - nameAddr);
+        while (!nulPtr && spanEnd < imageEnd) {
+            const uintptr_t prevEnd = spanEnd;
+            const uintptr_t nextEnd = queryReadableEnd(prevEnd);
+            if (nextEnd <= prevEnd) break;
+            readableStart = nameAddr;
+            readableEnd   = nextEnd;
+            nulPtr        = std::memchr(reinterpret_cast<const char*>(prevEnd), '\0', nextEnd - prevEnd);
+            spanEnd       = nextEnd;
+        }
         if (!nulPtr) continue;
 
         const uint16_t ord = ordinals[i];
-        if (ord >= exp->NumberOfFunctions) continue;
+        if (ord >= exp.NumberOfFunctions) continue;
 
         const uint32_t funcRva = functions[ord];
         if (funcRva == 0u || funcRva >= sizeOfImage) continue;
@@ -189,7 +311,7 @@ struct ElfPathCache {
     }
 
     void Store(uintptr_t base, std::string_view path) noexcept {
-        if (base == 0u || path.empty()) return;
+        if (base == 0u || path.empty() || path.size() >= sizeof(Entry::path)) return;
         Acquire();
         for (size_t i = 0u; i < kSlots; ++i) {
             if (entries[i].base == base) {
@@ -200,15 +322,17 @@ struct ElfPathCache {
         }
         for (size_t i = 0u; i < kSlots; ++i) {
             if (entries[i].base == 0u) {
-                entries[i].base = base;
+                entries[i].base    = base;
+                entries[i].path[0] = '\0';
                 (void)CopyNullTerminated(path, entries[i].path, sizeof(entries[i].path));
                 Release();
                 return;
             }
         }
-        const size_t slot = nextEvict % kSlots;
-        nextEvict         = (nextEvict + 1u) % kSlots;
-        entries[slot].base = base;
+        const size_t slot     = nextEvict % kSlots;
+        nextEvict             = (nextEvict + 1u) % kSlots;
+        entries[slot].base    = base;
+        entries[slot].path[0] = '\0';
         (void)CopyNullTerminated(path, entries[slot].path, sizeof(entries[slot].path));
         Release();
     }
@@ -233,6 +357,33 @@ ElfPathCache& GetElfPathCache() noexcept {
     return cache;
 }
 
+uintptr_t ComputeElfImageBase(const struct dl_phdr_info* info) noexcept {
+    if (!info) return 0u;
+    const uintptr_t loadBias = static_cast<uintptr_t>(info->dlpi_addr);
+    if (info->dlpi_phdr && info->dlpi_phnum > 0) {
+        for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+            const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+            if (ph.p_type == PT_LOAD && ph.p_offset == 0) {
+                const uintptr_t vaddr = static_cast<uintptr_t>(ph.p_vaddr);
+                if (vaddr <= (~uintptr_t(0) - loadBias)) {
+                    return loadBias + vaddr;
+                }
+            }
+        }
+    }
+    return loadBias;
+}
+
+bool ReadSelfExePath(char* outBuf, size_t cap) noexcept {
+    if (!outBuf || cap < 2u) return false;
+    const ssize_t len = ::readlink("/proc/self/exe", outBuf, cap - 1u);
+    if (len <= 0 || static_cast<size_t>(len) >= cap) {
+        return false;
+    }
+    outBuf[len] = '\0';
+    return true;
+}
+
 struct ElfFindCtx {
     std::string_view  name;
     uintptr_t         base  = 0u;
@@ -244,13 +395,22 @@ struct ElfFindCtx {
 
 int FindElfModuleCallback(struct dl_phdr_info* info, size_t /*size*/, void* data) {
     auto* ctx = static_cast<ElfFindCtx*>(data);
-    if (!info || !info->dlpi_name || info->dlpi_name[0] == '\0') return 0;
+    if (!info) return 0;
 
-    const std::string_view dlName(info->dlpi_name);
+    char             exeBuf[1024]{};
+    std::string_view dlName{};
+    if (info->dlpi_name && info->dlpi_name[0] != '\0') {
+        dlName = std::string_view(info->dlpi_name);
+    } else if (ComputeElfImageBase(info) != 0u && ReadSelfExePath(exeBuf, sizeof(exeBuf))) {
+        dlName = std::string_view(exeBuf);
+    }
+    if (dlName.empty()) return 0;
+
     if (MatchesModulePath(dlName, ctx->name)) {
-        ctx->base  = static_cast<uintptr_t>(info->dlpi_addr);
+        ctx->base  = ComputeElfImageBase(info);
         ctx->phdr  = info->dlpi_phdr;
         ctx->phnum = info->dlpi_phnum;
+        if (ctx->base == 0u) return 0;
         (void)CopyNullTerminated(dlName, ctx->fullPath, sizeof(ctx->fullPath));
         ctx->found = true;
         return 1;
@@ -267,12 +427,66 @@ struct ElfPathByBaseCtx {
 
 int FindElfPathByBaseCallback(struct dl_phdr_info* info, size_t /*size*/, void* data) {
     auto* ctx = static_cast<ElfPathByBaseCtx*>(data);
-    if (!info || static_cast<uintptr_t>(info->dlpi_addr) != ctx->targetBase) return 0;
+    if (!info) return 0;
+    const uintptr_t imgBase  = ComputeElfImageBase(info);
+    const uintptr_t loadBias = static_cast<uintptr_t>(info->dlpi_addr);
+    if (imgBase != ctx->targetBase && (loadBias == 0u || loadBias != ctx->targetBase)) {
+        return 0;
+    }
     if (info->dlpi_name && info->dlpi_name[0] != '\0') {
         ctx->found = CopyNullTerminated(info->dlpi_name, ctx->outPath, ctx->outCap);
+    } else {
+        ctx->found = ReadSelfExePath(ctx->outPath, ctx->outCap);
     }
     return 1;
 }
+
+struct ElfLoadSeg {
+    uintptr_t start = 0u;
+    uintptr_t end   = 0u;
+};
+
+struct ElfLoadMap {
+    static constexpr size_t kMaxSegs = 32u;
+    ElfLoadSeg segs[kMaxSegs]{};
+    size_t     count = 0u;
+
+    void Add(uintptr_t start, uintptr_t size) noexcept {
+        if (size == 0u || count >= kMaxSegs) return;
+        if (size > (~uintptr_t(0) - start)) return;
+        segs[count++] = ElfLoadSeg{start, start + size};
+    }
+
+    [[nodiscard]] size_t RemainingBytes(uintptr_t addr) const noexcept {
+        for (size_t i = 0u; i < count; ++i) {
+            if (addr >= segs[i].start && addr < segs[i].end) {
+                return segs[i].end - addr;
+            }
+        }
+        return 0u;
+    }
+
+    [[nodiscard]] uintptr_t ResolveDynPtr(uintptr_t rawVal,
+                                          uintptr_t loadBias,
+                                          bool      dynIsWritable) const noexcept {
+        if (rawVal == 0u) return 0u;
+        const bool directValid = (RemainingBytes(rawVal) > 0u);
+        const bool biasedValid = (loadBias != 0u) &&
+                                 (rawVal <= (~uintptr_t(0) - loadBias)) &&
+                                 (RemainingBytes(loadBias + rawVal) > 0u);
+        if (directValid && !biasedValid) return rawVal;
+        if (biasedValid && !directValid) return loadBias + rawVal;
+        if (directValid && biasedValid) {
+#if SX_PLATFORM_ANDROID
+            (void)dynIsWritable;
+            return loadBias + rawVal;
+#else
+            return dynIsWritable ? rawVal : (loadBias + rawVal);
+#endif
+        }
+        return 0u;
+    }
+};
 
 struct ElfEnumCtx {
     uintptr_t          targetBase = 0u;
@@ -283,112 +497,188 @@ struct ElfEnumCtx {
 
 int EnumerateElfExportsCallback(struct dl_phdr_info* info, size_t /*size*/, void* data) {
     auto* ctx = static_cast<ElfEnumCtx*>(data);
-    if (!info || static_cast<uintptr_t>(info->dlpi_addr) != ctx->targetBase) return 0;
+    if (!info || !info->dlpi_phdr || info->dlpi_phnum == 0) return 0;
 
-    const ElfW(Dyn)* dynamic = nullptr;
+    const uintptr_t imgBase  = ComputeElfImageBase(info);
+    const uintptr_t loadBias = static_cast<uintptr_t>(info->dlpi_addr);
+    if (imgBase != ctx->targetBase && (loadBias == 0u || loadBias != ctx->targetBase)) {
+        return 0;
+    }
+
+    ElfLoadMap       loadMap{};
+    const ElfW(Dyn)* dynamic       = nullptr;
+    size_t           dynamicMaxLen = 0u;
+    bool             dynIsWritable = false;
+
     for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
-        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
-            dynamic = reinterpret_cast<const ElfW(Dyn)*>(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-            break;
+        const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+        const uintptr_t vaddr = static_cast<uintptr_t>(ph.p_vaddr);
+        if (vaddr > (~uintptr_t(0) - loadBias)) continue;
+        const uintptr_t segStart = loadBias + vaddr;
+
+        if (ph.p_type == PT_LOAD) {
+            loadMap.Add(segStart, static_cast<uintptr_t>(ph.p_memsz));
+        } else if (ph.p_type == PT_DYNAMIC && !dynamic) {
+            dynamic       = reinterpret_cast<const ElfW(Dyn)*>(segStart);
+            dynamicMaxLen = static_cast<size_t>(ph.p_memsz);
+            dynIsWritable = ((ph.p_flags & PF_W) != 0);
         }
     }
-    if (!dynamic) return 1;
+    if (!dynamic || loadMap.count == 0u) return 1;
 
-    const ElfW(Sym)* symtab   = nullptr;
-    const char*      strtab   = nullptr;
-    size_t           strsz    = 0u;
-    const uint32_t*  sysvHash = nullptr;
-    const uint32_t*  gnuHash  = nullptr;
+    const size_t dynLoadRemain = loadMap.RemainingBytes(reinterpret_cast<uintptr_t>(dynamic));
+    const size_t dynBudget     = (dynamicMaxLen > 0u && (dynLoadRemain == 0u || dynamicMaxLen < dynLoadRemain))
+                                     ? dynamicMaxLen
+                                     : dynLoadRemain;
+    const size_t maxDynEntries = dynBudget / sizeof(ElfW(Dyn));
+    if (maxDynEntries == 0u || !SafeMem::IsReadable(dynamic, sizeof(ElfW(Dyn)))) {
+        return 1;
+    }
 
-    for (const ElfW(Dyn)* d = dynamic; d->d_tag != DT_NULL; ++d) {
-        switch (d->d_tag) {
+    uintptr_t rawSymtab   = 0u;
+    uintptr_t rawStrtab   = 0u;
+    size_t    strsz       = 0u;
+    size_t    syment      = sizeof(ElfW(Sym));
+    uintptr_t rawSysvHash = 0u;
+    uintptr_t rawGnuHash  = 0u;
+
+    for (size_t i = 0u; i < maxDynEntries; ++i) {
+        ElfW(Dyn) d{};
+        if (!SafeMem::ReadNoFault(dynamic + i, d) || d.d_tag == DT_NULL) {
+            break;
+        }
+        switch (d.d_tag) {
             case DT_SYMTAB:
-                symtab = reinterpret_cast<const ElfW(Sym)*>(d->d_un.d_ptr);
+                rawSymtab = static_cast<uintptr_t>(d.d_un.d_ptr);
                 break;
             case DT_STRTAB:
-                strtab = reinterpret_cast<const char*>(d->d_un.d_ptr);
+                rawStrtab = static_cast<uintptr_t>(d.d_un.d_ptr);
                 break;
             case DT_STRSZ:
-                strsz = static_cast<size_t>(d->d_un.d_val);
+                strsz = static_cast<size_t>(d.d_un.d_val);
+                break;
+            case DT_SYMENT:
+                syment = static_cast<size_t>(d.d_un.d_val);
                 break;
             case DT_HASH:
-                sysvHash = reinterpret_cast<const uint32_t*>(d->d_un.d_ptr);
+                rawSysvHash = static_cast<uintptr_t>(d.d_un.d_ptr);
                 break;
             case DT_GNU_HASH:
-                gnuHash = reinterpret_cast<const uint32_t*>(d->d_un.d_ptr);
+                rawGnuHash = static_cast<uintptr_t>(d.d_un.d_ptr);
                 break;
             default:
                 break;
         }
     }
 
-    if (!symtab || !strtab) return 1;
+    if (syment != sizeof(ElfW(Sym))) return 1;
 
-    const auto fixPtr = [base = static_cast<uintptr_t>(info->dlpi_addr)](const void* p) -> uintptr_t {
-        const auto addr = reinterpret_cast<uintptr_t>(p);
-        return (addr < base) ? (base + addr) : addr;
-    };
-    symtab = reinterpret_cast<const ElfW(Sym)*>(fixPtr(symtab));
-    strtab = reinterpret_cast<const char*>(fixPtr(strtab));
-    if (sysvHash) sysvHash = reinterpret_cast<const uint32_t*>(fixPtr(sysvHash));
-    if (gnuHash)  gnuHash  = reinterpret_cast<const uint32_t*>(fixPtr(gnuHash));
+    const uintptr_t symtabAddr = loadMap.ResolveDynPtr(rawSymtab, loadBias, dynIsWritable);
+    const uintptr_t strtabAddr = loadMap.ResolveDynPtr(rawStrtab, loadBias, dynIsWritable);
+    if (symtabAddr == 0u || strtabAddr == 0u) return 1;
+
+    const size_t symtabRemain = loadMap.RemainingBytes(symtabAddr);
+    const size_t strtabRemain = loadMap.RemainingBytes(strtabAddr);
+    const size_t maxLoadSyms  = symtabRemain / sizeof(ElfW(Sym));
+    if (maxLoadSyms == 0u || strtabRemain == 0u) return 1;
+
+    const size_t effectiveStrSz = (strsz > 0u && strsz < strtabRemain) ? strsz : strtabRemain;
+
+    const uintptr_t sysvAddr = loadMap.ResolveDynPtr(rawSysvHash, loadBias, dynIsWritable);
+    const uintptr_t gnuAddr  = loadMap.ResolveDynPtr(rawGnuHash, loadBias, dynIsWritable);
 
     size_t symCount = 0u;
-    if (sysvHash) {
-        // SysV hash header: [nbucket, nchain, ...] where nchain == number of dynsym entries.
-        symCount = sysvHash[1];
-    } else if (gnuHash) {
+    if (sysvAddr != 0u) {
+        const size_t sysvRemain = loadMap.RemainingBytes(sysvAddr);
+        uint32_t     hdr[2]{};
+        if (sysvRemain >= sizeof(hdr) && SafeMem::ReadNoFault(reinterpret_cast<const void*>(sysvAddr), hdr)) {
+            symCount = static_cast<size_t>(hdr[1]);
+        }
+    }
+    if (symCount == 0u && gnuAddr != 0u) {
         // GNU hash header: [nbuckets, symoffset, bloom_size, bloom_shift].
-        const uint32_t nbuckets  = gnuHash[0];
-        const uint32_t symoffset = gnuHash[1];
-        const uint32_t bloomSize = gnuHash[2];
-        if (nbuckets > 0u) {
-            const auto* buckets = reinterpret_cast<const uint32_t*>(
-                reinterpret_cast<const uint8_t*>(gnuHash + 4) +
-                static_cast<size_t>(bloomSize) * sizeof(ElfW(Addr)));
-            const uint32_t* chains = buckets + nbuckets;
+        const size_t gnuRemain = loadMap.RemainingBytes(gnuAddr);
+        uint32_t     ghdr[4]{};
+        if (gnuRemain >= sizeof(ghdr) && SafeMem::ReadNoFault(reinterpret_cast<const void*>(gnuAddr), ghdr)) {
+            const uint32_t nbuckets  = ghdr[0];
+            const uint32_t symoffset = ghdr[1];
+            const uint32_t bloomSize = ghdr[2];
 
-            uint32_t maxSym   = 0u;
-            bool     foundAny = false;
-            for (uint32_t i = 0u; i < nbuckets; ++i) {
-                if (buckets[i] >= symoffset && (!foundAny || buckets[i] > maxSym)) {
-                    maxSym   = buckets[i];
-                    foundAny = true;
+            const uint64_t bloomBytes   = static_cast<uint64_t>(bloomSize) * sizeof(ElfW(Addr));
+            const uint64_t bucketsBytes = static_cast<uint64_t>(nbuckets) * sizeof(uint32_t);
+            const uint64_t chainsOff    = sizeof(ghdr) + bloomBytes + bucketsBytes;
+
+            if (nbuckets > 0u && chainsOff <= gnuRemain &&
+                SafeMem::IsReadable(reinterpret_cast<const void*>(gnuAddr), static_cast<size_t>(chainsOff))) {
+                const auto* buckets = reinterpret_cast<const uint32_t*>(
+                    gnuAddr + sizeof(ghdr) + static_cast<size_t>(bloomBytes));
+                const auto*  chains       = buckets + nbuckets;
+                const size_t maxChainSyms = (gnuRemain - static_cast<size_t>(chainsOff)) / sizeof(uint32_t);
+
+                uint32_t maxSym   = 0u;
+                bool     foundAny = false;
+                for (uint32_t i = 0u; i < nbuckets; ++i) {
+                    if (buckets[i] >= symoffset && (!foundAny || buckets[i] > maxSym)) {
+                        maxSym   = buckets[i];
+                        foundAny = true;
+                    }
                 }
-            }
-            if (foundAny) {
-                uint32_t idx = maxSym;
-                constexpr uint32_t kMaxChainWalk = 1u << 20;
-                uint32_t walked = 0u;
-                while ((chains[idx - symoffset] & 1u) == 0u && walked < kMaxChainWalk) {
-                    ++idx;
-                    ++walked;
+                if (foundAny && static_cast<size_t>(maxSym) < maxLoadSyms) {
+                    size_t           idx           = static_cast<size_t>(maxSym);
+                    constexpr size_t kMaxChainWalk = size_t{1u} << 20u;
+                    size_t           walked        = 0u;
+                    bool             validEnd      = false;
+
+                    while (walked < kMaxChainWalk &&
+                           idx < maxLoadSyms &&
+                           idx >= static_cast<size_t>(symoffset) &&
+                           (idx - static_cast<size_t>(symoffset)) < maxChainSyms) {
+                        uint32_t chainVal = 0u;
+                        if (!SafeMem::ReadNoFault(chains + (idx - static_cast<size_t>(symoffset)), chainVal)) {
+                            break;
+                        }
+                        if ((chainVal & 1u) != 0u) {
+                            validEnd = true;
+                            break;
+                        }
+                        ++idx;
+                        ++walked;
+                    }
+                    symCount = validEnd ? (idx + 1u) : idx;
                 }
-                symCount = static_cast<size_t>(idx) + 1u;
             }
         }
+    }
+
+    if (symCount > maxLoadSyms) {
+        symCount = maxLoadSyms;
+    }
+
+    const auto* symtab = reinterpret_cast<const ElfW(Sym)*>(symtabAddr);
+    const auto* strtab = reinterpret_cast<const char*>(strtabAddr);
+    if (symCount > 0u &&
+        (!SafeMem::IsReadable(symtab, symCount * sizeof(ElfW(Sym))) ||
+         !SafeMem::IsReadable(strtab, effectiveStrSz))) {
+        return 1;
     }
 
     ctx->walked = true;
     for (size_t i = 0u; i < symCount; ++i) {
         const ElfW(Sym)& sym = symtab[i];
         if (sym.st_value == 0 || sym.st_shndx == SHN_UNDEF || sym.st_name == 0) continue;
+        if (sym.st_name >= effectiveStrSz) continue;
 
         const char* symName = strtab + sym.st_name;
-        size_t      nameLen = 0u;
-        if (strsz > 0u) {
-            if (sym.st_name >= strsz) continue;
-            const void* nulPtr = std::memchr(symName, '\0', strsz - sym.st_name);
-            if (!nulPtr) continue;
-            nameLen = static_cast<size_t>(static_cast<const char*>(nulPtr) - symName);
-        } else {
-            nameLen = std::strlen(symName);
-        }
+        const void* nulPtr  = std::memchr(symName, '\0', effectiveStrSz - sym.st_name);
+        if (!nulPtr) continue;
+        const size_t nameLen = static_cast<size_t>(static_cast<const char*>(nulPtr) - symName);
+        if (nameLen == 0u) continue;
 
-        const uintptr_t symAddr = (sym.st_shndx == SHN_ABS)
-                                      ? static_cast<uintptr_t>(sym.st_value)
-                                      : (static_cast<uintptr_t>(info->dlpi_addr) +
-                                         static_cast<uintptr_t>(sym.st_value));
+        const uintptr_t symVal = static_cast<uintptr_t>(sym.st_value);
+        if (sym.st_shndx != SHN_ABS && symVal > (~uintptr_t(0) - loadBias)) continue;
+        const uintptr_t symAddr = (sym.st_shndx == SHN_ABS) ? symVal : (loadBias + symVal);
+        if (sym.st_shndx != SHN_ABS && loadMap.RemainingBytes(symAddr) == 0u) continue;
+
         if (!ctx->cb(std::string_view(symName, nameLen), reinterpret_cast<void*>(symAddr), ctx->userData)) {
             return 1;
         }
@@ -423,40 +713,76 @@ bool MatchExactCallback(std::string_view name, void* addr, void* ud) noexcept {
 
 #elif SX_PLATFORM_IOS
 
+struct MachOSegRange {
+    uintptr_t start    = 0u;
+    uintptr_t end      = 0u;
+    vm_prot_t initprot = 0;
+};
+
 struct MachOExportViews {
+    static constexpr size_t kMaxSegs = 32u;
+
     uintptr_t                        base        = 0u;
-    intptr_t                         slide       = 0;
+    uintptr_t                        slide       = 0u;
     const struct segment_command_64* linkeditSeg = nullptr;
     const struct symtab_command*     symtabCmd   = nullptr;
     uint32_t                         exportsOff  = 0u;
     uint32_t                         exportsSize = 0u;
+    MachOSegRange                    segs[kMaxSegs]{};
+    size_t                           segCount    = 0u;
 };
+
+void* FinalizeMachOSymbolAddress(const MachOExportViews& v, uintptr_t rawAddr, bool allowAbsolute) noexcept {
+    if (rawAddr == 0u) return nullptr;
+    for (size_t i = 0u; i < v.segCount; ++i) {
+        if (rawAddr >= v.segs[i].start && rawAddr < v.segs[i].end) {
+            void* ptr = reinterpret_cast<void*>(rawAddr);
+            return ((v.segs[i].initprot & VM_PROT_EXECUTE) != 0) ? SX_SIGN_PAC_FN(ptr) : ptr;
+        }
+    }
+    return allowAbsolute ? reinterpret_cast<void*>(rawAddr) : nullptr;
+}
 
 bool ParseMachOExportViews(uintptr_t base, MachOExportViews& out) noexcept {
     out = MachOExportViews{};
     if (base == 0u) return false;
 
-    const auto* header = reinterpret_cast<const struct mach_header_64*>(base);
-    if (header->magic != MH_MAGIC_64) return false;
-    if (header->sizeofcmds == 0u || header->sizeofcmds > (16u << 20)) return false;
+    struct mach_header_64 hdr{};
+    if (!SafeMem::ReadNoFault(reinterpret_cast<const void*>(base), hdr)) {
+        return false;
+    }
+    if (hdr.magic != MH_MAGIC_64) return false;
+    if (hdr.sizeofcmds == 0u || hdr.sizeofcmds > (16u << 20)) return false;
+    if (sizeof(struct mach_header_64) > (~uintptr_t(0) - base)) return false;
+    const uintptr_t cmdsAddr = base + sizeof(struct mach_header_64);
+    if (static_cast<uintptr_t>(hdr.sizeofcmds) > (~uintptr_t(0) - cmdsAddr)) return false;
+    if (!SafeMem::IsReadable(reinterpret_cast<const void*>(cmdsAddr), hdr.sizeofcmds)) {
+        return false;
+    }
 
-    const uint8_t* cmdsStart = reinterpret_cast<const uint8_t*>(header + 1);
-    const uint8_t* cmdsEnd   = cmdsStart + header->sizeofcmds;
+    const uint8_t* cmdsStart = reinterpret_cast<const uint8_t*>(cmdsAddr);
+    const uint8_t* cmdsEnd   = cmdsStart + hdr.sizeofcmds;
     const uint8_t* cmdPtr    = cmdsStart;
 
-    const struct segment_command_64* textSeg = nullptr;
+    const struct segment_command_64* rawSegs[MachOExportViews::kMaxSegs]{};
+    size_t                           rawSegCount = 0u;
+    const struct segment_command_64* textSeg     = nullptr;
 
-    for (uint32_t i = 0u; i < header->ncmds; ++i) {
-        if (cmdPtr + sizeof(struct load_command) > cmdsEnd) {
+    for (uint32_t i = 0u; i < hdr.ncmds; ++i) {
+        if (static_cast<size_t>(cmdsEnd - cmdPtr) < sizeof(struct load_command)) {
             return false;
         }
         const auto* lc = reinterpret_cast<const struct load_command*>(cmdPtr);
-        if (lc->cmdsize < sizeof(struct load_command) || cmdPtr + lc->cmdsize > cmdsEnd) {
+        if (lc->cmdsize < sizeof(struct load_command) ||
+            lc->cmdsize > static_cast<size_t>(cmdsEnd - cmdPtr)) {
             return false;
         }
 
         if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
             const auto* seg = reinterpret_cast<const struct segment_command_64*>(cmdPtr);
+            if (rawSegCount < MachOExportViews::kMaxSegs && seg->vmsize > 0u) {
+                rawSegs[rawSegCount++] = seg;
+            }
             if (std::strncmp(seg->segname, "__LINKEDIT", 16) == 0) {
                 out.linkeditSeg = seg;
             } else if (std::strncmp(seg->segname, "__TEXT", 16) == 0) {
@@ -487,22 +813,41 @@ bool ParseMachOExportViews(uintptr_t base, MachOExportViews& out) noexcept {
     }
 
     out.base  = base;
-    out.slide = static_cast<intptr_t>(base) - static_cast<intptr_t>(textSeg->vmaddr);
+    out.slide = base - static_cast<uintptr_t>(textSeg->vmaddr);
+
+    for (size_t i = 0u; i < rawSegCount; ++i) {
+        const uintptr_t segStart = static_cast<uintptr_t>(rawSegs[i]->vmaddr) + out.slide;
+        const uintptr_t segSize  = static_cast<uintptr_t>(rawSegs[i]->vmsize);
+        if (segSize > 0u && segSize <= (~uintptr_t(0) - segStart)) {
+            out.segs[out.segCount++] = MachOSegRange{segStart, segStart + segSize, rawSegs[i]->initprot};
+        }
+    }
     return true;
 }
 
 const uint8_t* ResolveLinkeditSlice(const MachOExportViews& v, uint64_t fileOff, uint64_t byteSize) noexcept {
-    if (!v.linkeditSeg || byteSize == 0u) return nullptr;
+    if (!v.linkeditSeg || byteSize == 0u || byteSize > static_cast<uint64_t>(~size_t(0))) return nullptr;
     if (fileOff < v.linkeditSeg->fileoff) return nullptr;
 
     const uint64_t relOff        = fileOff - v.linkeditSeg->fileoff;
-    const uint64_t linkeditLimit = v.linkeditSeg->filesize > 0u ? v.linkeditSeg->filesize : v.linkeditSeg->vmsize;
+    const uint64_t linkeditLimit = v.linkeditSeg->filesize > 0u
+                                       ? ((v.linkeditSeg->vmsize > 0u && v.linkeditSeg->vmsize < v.linkeditSeg->filesize)
+                                              ? v.linkeditSeg->vmsize
+                                              : v.linkeditSeg->filesize)
+                                       : v.linkeditSeg->vmsize;
     if (relOff > linkeditLimit || byteSize > linkeditLimit - relOff) {
         return nullptr;
     }
 
-    const uintptr_t linkeditVm = static_cast<uintptr_t>(v.slide + static_cast<intptr_t>(v.linkeditSeg->vmaddr));
-    return reinterpret_cast<const uint8_t*>(linkeditVm + static_cast<uintptr_t>(relOff));
+    const uintptr_t linkeditVm = static_cast<uintptr_t>(v.linkeditSeg->vmaddr) + v.slide;
+    const uintptr_t relPtr     = static_cast<uintptr_t>(relOff);
+    if (relPtr > (~uintptr_t(0) - linkeditVm)) return nullptr;
+
+    const auto* slice = reinterpret_cast<const uint8_t*>(linkeditVm + relPtr);
+    if (!SafeMem::IsReadable(slice, static_cast<size_t>(byteSize))) {
+        return nullptr;
+    }
+    return slice;
 }
 
 bool ReadUleb128(const uint8_t*& p, const uint8_t* end, uint64_t& out) noexcept {
@@ -510,7 +855,7 @@ bool ReadUleb128(const uint8_t*& p, const uint8_t* end, uint64_t& out) noexcept 
     unsigned shift  = 0u;
     while (p < end) {
         const uint8_t byte = *p++;
-        if (shift >= 64u) return false;
+        if (shift >= 64u || (shift == 63u && (byte & 0x7Eu) != 0u)) return false;
         result |= static_cast<uint64_t>(byte & 0x7Fu) << shift;
         if ((byte & 0x80u) == 0u) {
             out = result;
@@ -521,7 +866,9 @@ bool ReadUleb128(const uint8_t*& p, const uint8_t* end, uint64_t& out) noexcept 
     return false;
 }
 
-void* DecodeExportTerminalAddress(uintptr_t base, const uint8_t* termStart, const uint8_t* termEnd) noexcept {
+void* DecodeExportTerminalAddress(const MachOExportViews& v,
+                                  const uint8_t*          termStart,
+                                  const uint8_t*          termEnd) noexcept {
     const uint8_t* p     = termStart;
     uint64_t       flags = 0u;
     if (!ReadUleb128(p, termEnd, flags)) return nullptr;
@@ -542,18 +889,20 @@ void* DecodeExportTerminalAddress(uintptr_t base, const uint8_t* termStart, cons
 
     const uint64_t kind = flags & kKindMask;
     if (kind == kKindRegular) {
-        return reinterpret_cast<void*>(base + static_cast<uintptr_t>(symbolOffset));
+        const uintptr_t off = static_cast<uintptr_t>(symbolOffset);
+        if (off > (~uintptr_t(0) - v.base)) return nullptr;
+        return FinalizeMachOSymbolAddress(v, v.base + off, false);
     }
     if (kind == kKindAbsolute) {
-        return reinterpret_cast<void*>(static_cast<uintptr_t>(symbolOffset));
+        return FinalizeMachOSymbolAddress(v, static_cast<uintptr_t>(symbolOffset), true);
     }
     return nullptr;
 }
 
-void* FindInExportTrieExactImpl(uintptr_t        base,
-                                const uint8_t*   trieStart,
-                                size_t           trieSize,
-                                std::string_view target) noexcept {
+void* FindInExportTrieExactImpl(const MachOExportViews& v,
+                                const uint8_t*          trieStart,
+                                size_t                  trieSize,
+                                std::string_view        target) noexcept {
     const uint8_t* trieEnd  = trieStart + trieSize;
     const uint8_t* node     = trieStart;
     size_t         matched  = 0u;
@@ -571,7 +920,7 @@ void* FindInExportTrieExactImpl(uintptr_t        base,
 
         if (matched == target.size()) {
             if (terminalSize == 0u) return nullptr;
-            return DecodeExportTerminalAddress(base, termStart, termEnd);
+            return DecodeExportTerminalAddress(v, termStart, termEnd);
         }
 
         p = termEnd;
@@ -621,12 +970,12 @@ void* FindInExportTrieExact(const MachOExportViews& v, std::string_view symbolNa
         prefixed[0] = '_';
         std::memcpy(prefixed + 1, symbolName.data(), symbolName.size());
         prefixed[symbolName.size() + 1u] = '\0';
-        if (void* p = FindInExportTrieExactImpl(v.base, trieStart, v.exportsSize,
+        if (void* p = FindInExportTrieExactImpl(v, trieStart, v.exportsSize,
                                                 std::string_view(prefixed, symbolName.size() + 1u))) {
             return p;
         }
     }
-    return FindInExportTrieExactImpl(v.base, trieStart, v.exportsSize, symbolName);
+    return FindInExportTrieExactImpl(v, trieStart, v.exportsSize, symbolName);
 }
 
 bool EnumerateExportTrie(const MachOExportViews& v,
@@ -673,7 +1022,7 @@ bool EnumerateExportTrie(const MachOExportViews& v,
             nameBuf[prefixLen] = '\0';
             const size_t stripOff = (prefixLen > 0u && nameBuf[0] == '_') ? 1u : 0u;
             if (prefixLen > stripOff) {
-                if (void* addr = DecodeExportTerminalAddress(v.base, termStart, termEnd)) {
+                if (void* addr = DecodeExportTerminalAddress(v, termStart, termEnd)) {
                     ++outEmitted;
                     if (!cb(std::string_view(nameBuf + stripOff, prefixLen - stripOff), addr, userData)) {
                         outStopped = true;
@@ -777,7 +1126,10 @@ bool EnumerateMachOSymtab(const MachOExportViews& v,
         const size_t stripOff = (fullLen > 0u && symName[0] == '_') ? 1u : 0u;
         if (fullLen <= stripOff) continue;
 
-        void* addr = reinterpret_cast<void*>(static_cast<uintptr_t>(v.slide + static_cast<intptr_t>(sym.n_value)));
+        const uintptr_t rawAddr = static_cast<uintptr_t>(sym.n_value) + v.slide;
+        void*           addr    = FinalizeMachOSymbolAddress(v, rawAddr, false);
+        if (!addr) continue;
+
         if (!cb(std::string_view(symName + stripOff, fullLen - stripOff), addr, userData)) {
             return true;
         }
@@ -932,16 +1284,19 @@ void* GetSymbol(const ModuleHandle& mod, std::string_view symbolName) noexcept {
     }
 
 #if SX_PLATFORM_WINDOWS
-    if (!mod.native) return nullptr;
-    return reinterpret_cast<void*>(
-        ::GetProcAddress(static_cast<HMODULE>(mod.native), symBuf));
+    HMODULE hMod = static_cast<HMODULE>(mod.native);
+    if (!hMod && mod.base != 0u) {
+        hMod = reinterpret_cast<HMODULE>(mod.base);
+    }
+    if (!hMod) return nullptr;
+    return reinterpret_cast<void*>(::GetProcAddress(hMod, symBuf));
 
 #elif SX_PLATFORM_IOS
     if (mod.native) {
-        if (void* p = dlsym(mod.native, symBuf)) return p;
+        return dlsym(mod.native, symBuf);
     }
     if (mod.base != 0u) {
-        // Direct Mach-O export trie / symtab resolution (works on stripped IPAs & static IL2CPP, 0 refcount leak).
+        // Direct Mach-O export trie / symtab resolution (PAC-signs executable symbols, 0 refcount leak).
         if (void* p = WalkMachOExportTableExact(mod.base, symbolName)) {
             return p;
         }
@@ -952,18 +1307,18 @@ void* GetSymbol(const ModuleHandle& mod, std::string_view symbolName) noexcept {
                     if (void* h = dlopen(imgName, RTLD_NOLOAD | RTLD_LAZY)) {
                         void* p = dlsym(h, symBuf);
                         dlclose(h);
-                        if (p) return p;
+                        return p;
                     }
                 }
                 break;
             }
         }
     }
-    return dlsym(RTLD_DEFAULT, symBuf);
+    return nullptr;
 
 #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
     if (mod.native) {
-        if (void* p = dlsym(mod.native, symBuf)) return p;
+        return dlsym(mod.native, symBuf);
     }
     if (mod.base != 0u) {
         char fullPath[1024]{};
@@ -983,19 +1338,17 @@ void* GetSymbol(const ModuleHandle& mod, std::string_view symbolName) noexcept {
             if (void* h = dlopen(fullPath, RTLD_NOLOAD | RTLD_LAZY)) {
                 void* p = dlsym(h, symBuf);
                 dlclose(h); // Balance refcount immediately — zero leak.
-                if (p) return p;
+                return p;
             }
         }
 
-        // Direct ELF dynamic symbol lookup fallback (works across Android 7+ linker
-        // namespaces and extractNativeLibs="false" split APKs even if dlopen is denied).
+        // Direct ELF dynamic symbol lookup fallback ONLY when dlopen(RTLD_NOLOAD) failed
+        // (e.g. Android 7+ linker namespaces and extractNativeLibs="false" split APKs).
         ElfExactMatchCtx exactCtx{symbolName, nullptr};
         (void)EnumerateElfExports(mod.base, &MatchExactCallback, &exactCtx);
-        if (exactCtx.result) {
-            return exactCtx.result;
-        }
+        return exactCtx.result;
     }
-    return dlsym(RTLD_DEFAULT, symBuf);
+    return nullptr;
 #endif
 }
 
@@ -1004,7 +1357,7 @@ bool EnumerateExports(ModuleHandle mod, ExportEnumCallback cb, void* userData) n
         return false;
     }
 
-    const uintptr_t base = mod.base != 0u ? mod.base : reinterpret_cast<uintptr_t>(mod.native);
+    const uintptr_t base = GetModuleBase(mod);
     if (base == 0u) {
         return false;
     }
@@ -1042,7 +1395,14 @@ void* FindExportContaining(const ModuleHandle& mod, std::string_view substr) noe
 }
 
 uintptr_t GetModuleBase(const ModuleHandle& mod) noexcept {
-    return mod.base;
+    if (mod.base != 0u) {
+        return mod.base;
+    }
+#if SX_PLATFORM_WINDOWS
+    return reinterpret_cast<uintptr_t>(mod.native) & ~uintptr_t(3u);
+#else
+    return 0u;
+#endif
 }
 
 uint64_t CurrentThreadId() noexcept {

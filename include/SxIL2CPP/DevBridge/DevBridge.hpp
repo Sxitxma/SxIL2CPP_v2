@@ -7,8 +7,19 @@
 #include <string>
 #include <string_view>
 
+#ifndef SX_ENABLE_DEVBRIDGE
+    #define SX_ENABLE_DEVBRIDGE 0
+#endif
+
 #if defined(SX_ENABLE_DEVBRIDGE) && SX_ENABLE_DEVBRIDGE && defined(NDEBUG)
+    #if defined(__clang__)
+        #pragma clang diagnostic push
+        #pragma clang diagnostic ignored "-W#pragma-messages"
+    #endif
     #pragma message("SxIL2CPP WARNING: SX_ENABLE_DEVBRIDGE is enabled in a Release (NDEBUG) build! Do NOT ship DevBridge in production.")
+    #if defined(__clang__)
+        #pragma clang diagnostic pop
+    #endif
 #endif
 
 namespace Sx::DevBridge {

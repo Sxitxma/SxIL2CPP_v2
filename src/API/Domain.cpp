@@ -7,6 +7,7 @@
 #include "../../include/SxIL2CPP/Core/Initializer.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 
 namespace Sx {
@@ -44,8 +45,18 @@ Assembly Domain::OpenAssembly(std::string_view name) const {
 
     const Exports& ex = GetExports();
     if (ex.il2cpp_domain_assembly_open) {
-        std::string nullTerm(name);
-        if (const Il2CppAssembly* asmPtr = ex.il2cpp_domain_assembly_open(raw_, nullTerm.c_str())) {
+        char stackBuf[256];
+        std::string heapBuf;
+        const char* nameCStr = nullptr;
+        if (name.size() < sizeof(stackBuf)) {
+            std::memcpy(stackBuf, name.data(), name.size());
+            stackBuf[name.size()] = '\0';
+            nameCStr = stackBuf;
+        } else {
+            heapBuf.assign(name);
+            nameCStr = heapBuf.c_str();
+        }
+        if (const Il2CppAssembly* asmPtr = ex.il2cpp_domain_assembly_open(raw_, nameCStr)) {
             return Assembly(asmPtr);
         }
     }

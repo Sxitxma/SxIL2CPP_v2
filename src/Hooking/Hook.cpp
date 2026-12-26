@@ -18,13 +18,37 @@
         #endif
         #include "../../third_party/minhook/include/MinHook.h"
     #elif SX_PLATFORM_LINUX || SX_PLATFORM_ANDROID
+        #if defined(__clang__)
+            #pragma clang diagnostic push
+            #pragma clang diagnostic ignored "-Wvariadic-macros"
+        #elif defined(__GNUC__)
+            #pragma GCC diagnostic push
+            #pragma GCC diagnostic ignored "-Wvariadic-macros"
+        #endif
         #include "../../third_party/dobby/include/dobby.h"
+        #if defined(__clang__)
+            #pragma clang diagnostic pop
+        #elif defined(__GNUC__)
+            #pragma GCC diagnostic pop
+        #endif
     #elif SX_PLATFORM_IOS
         #if SX_IOS_JAILBROKEN
             #if SX_IOS_USE_SUBSTRATE
                 #include <dlfcn.h>
             #else
+                #if defined(__clang__)
+                    #pragma clang diagnostic push
+                    #pragma clang diagnostic ignored "-Wvariadic-macros"
+                #elif defined(__GNUC__)
+                    #pragma GCC diagnostic push
+                    #pragma GCC diagnostic ignored "-Wvariadic-macros"
+                #endif
                 #include "../../third_party/dobby/include/dobby.h"
+                #if defined(__clang__)
+                    #pragma clang diagnostic pop
+                #elif defined(__GNUC__)
+                    #pragma GCC diagnostic pop
+                #endif
             #endif
         #else
             #if defined(__clang__)
@@ -66,9 +90,10 @@ struct HookEntry {
     void*                     detour = nullptr;
     Detail::OriginalSlot      originalSlot;
     Detail::QuiescenceSlotPtr quiescenceSlot;
-    EngineHint                engine   = EngineHint::Auto;
-    bool                      enabled  = false;
-    bool                      removing = false;
+    EngineHint                engine               = EngineHint::Auto;
+    bool                      enabled              = false;
+    bool                      removing             = false;
+    bool                      usesGlobalQuiescence = false;
 };
 
 struct HookState {
@@ -237,10 +262,12 @@ Status BackendDisable(HookEntry& entry, PendingLog& pendingLog) {
     if (DobbyDestroy(entry.target) != 0) {
         return Status::BackendFailed;
     }
-    // DobbyDestroy frees the old trampoline; clear the shared slot so no
-    // ScopedHook can dereference a stale trampoline pointer.
+    // DobbyDestroy restores the original prologue at entry.target while keeping
+    // the trampoline mapped. Keep originalSlot pointing to PAC-signed entry.target
+    // until Phase 3 BackendRemove so in-flight detours draining in Phase 2 (and
+    // callers while disabled) invoke the restored original instead of seeing nullptr.
     if (entry.originalSlot) {
-        entry.originalSlot->store(nullptr, std::memory_order_release);
+        entry.originalSlot->store(SX_SIGN_PAC_FN(entry.target), std::memory_order_release);
     }
     return Status::Ok;
 #elif SX_PLATFORM_IOS
@@ -262,7 +289,7 @@ Status BackendDisable(HookEntry& entry, PendingLog& pendingLog) {
             return Status::BackendFailed;
         }
         if (entry.originalSlot) {
-            entry.originalSlot->store(nullptr, std::memory_order_release);
+            entry.originalSlot->store(SX_SIGN_PAC_FN(entry.target), std::memory_order_release);
         }
         return Status::Ok;
         #endif
@@ -394,6 +421,7 @@ Status InstallImpl(std::string_view           name,
             }
         }
 
+        const bool usesGlobalQuiescence = (quiescenceInOut == nullptr);
         Detail::QuiescenceSlotPtr qSlot;
         if (quiescenceInOut && *quiescenceInOut) {
             qSlot = *quiescenceInOut;
@@ -432,8 +460,9 @@ Status InstallImpl(std::string_view           name,
         entry.detour         = detour;
         entry.originalSlot   = origSlot;
         entry.quiescenceSlot = qSlot;
-        entry.engine         = engine;
-        entry.enabled        = true;
+        entry.engine               = engine;
+        entry.enabled              = true;
+        entry.usesGlobalQuiescence = usesGlobalQuiescence;
 
         auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
         (void)inserted;
@@ -462,8 +491,9 @@ Status InstallImpl(std::string_view           name,
         entry.detour         = detour;
         entry.originalSlot   = origSlot;
         entry.quiescenceSlot = qSlot;
-        entry.engine         = engine;
-        entry.enabled        = true;
+        entry.engine               = engine;
+        entry.enabled              = true;
+        entry.usesGlobalQuiescence = usesGlobalQuiescence;
 
         auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
         (void)inserted;
@@ -512,8 +542,9 @@ Status InstallImpl(std::string_view           name,
         entry.detour         = detour;
         entry.originalSlot   = origSlot;
         entry.quiescenceSlot = qSlot;
-        entry.engine         = engine;
-        entry.enabled        = true;
+        entry.engine               = engine;
+        entry.enabled              = true;
+        entry.usesGlobalQuiescence = usesGlobalQuiescence;
 
         auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
         (void)inserted;
@@ -559,8 +590,9 @@ Status InstallImpl(std::string_view           name,
         entry.detour         = detour;
         entry.originalSlot   = origSlot;
         entry.quiescenceSlot = qSlot;
-        entry.engine         = engine;
-        entry.enabled        = true;
+        entry.engine               = engine;
+        entry.enabled              = true;
+        entry.usesGlobalQuiescence = usesGlobalQuiescence;
 
         state.hooks.emplace(key, std::move(entry));
 
@@ -578,8 +610,9 @@ Status InstallImpl(std::string_view           name,
         entry.detour         = detour;
         entry.originalSlot   = origSlot;
         entry.quiescenceSlot = qSlot;
-        entry.engine         = engine;
-        entry.enabled        = true;
+        entry.engine               = engine;
+        entry.enabled              = true;
+        entry.usesGlobalQuiescence = usesGlobalQuiescence;
 
         auto [it, inserted] = state.hooks.emplace(key, std::move(entry));
         (void)inserted;
@@ -764,11 +797,11 @@ void* ResolveOriginalSlow(const OriginalSlot& slot) noexcept {
     if (!slot) {
         return nullptr;
     }
-    try {
+    SX_TRY {
         auto& state = GetState();
         std::lock_guard<std::mutex> lock(state.mutex);
         return slot->load(std::memory_order_acquire);
-    } catch (...) {
+    } SX_CATCH_ALL {
         return slot->load(std::memory_order_acquire);
     }
 }
@@ -829,7 +862,7 @@ size_t ActiveHookCount() noexcept {
 #if !SX_ENABLE_HOOKS
     return 0u;
 #else
-    try {
+    SX_TRY {
         auto& state = GetState();
         std::lock_guard<std::mutex> lock(state.mutex);
         size_t count = 0;
@@ -839,7 +872,7 @@ size_t ActiveHookCount() noexcept {
             }
         }
         return count;
-    } catch (...) {
+    } SX_CATCH_ALL {
         return 0u;
     }
 #endif
@@ -990,6 +1023,7 @@ Status Remove(std::string_view name) {
     const uint32_t timeoutMs = g_quiescenceTimeoutMs.load(std::memory_order_relaxed);
 
     Detail::QuiescenceSlotPtr qSlot;
+    bool       waitGlobal   = false;
     Status     phase1Status = Status::Ok;
     PendingLog phase1Log{};
 
@@ -1001,11 +1035,12 @@ Status Remove(std::string_view name) {
         }
 
         it->second.removing = true;
-        qSlot = it->second.quiescenceSlot;
+        qSlot      = it->second.quiescenceSlot;
+        waitGlobal = it->second.usesGlobalQuiescence;
 
         // Phase 1 (all platforms): disable the hook so no new callers enter the
-        // detour while keeping the entry tracked (and MinHook/Titanox originalSlot
-        // alive) until in-flight detours finish draining below.
+        // detour while keeping the entry tracked (and originalSlot alive) until
+        // in-flight detours finish draining below.
         if (it->second.enabled) {
             const Status dis = BackendDisable(it->second, phase1Log);
             if (dis == Status::Ok) {
@@ -1017,8 +1052,17 @@ Status Remove(std::string_view name) {
     }
     phase1Log.Flush();
 
-    // Phase 2 (unlocked): wait for in-flight detours on this hook to quiesce.
-    if (qSlot && !WaitForQuiescence(*qSlot, timeoutMs)) {
+    // Phase 2 (unlocked): wait for in-flight detours on this hook (plus GlobalQuiescenceSlot
+    // for raw Hook::Install hooks whose detours guard via GlobalQuiescenceSlot()) to quiesce.
+    QuiescenceSlot* waitSlots[2]{};
+    size_t          waitCount = 0u;
+    if (qSlot) {
+        waitSlots[waitCount++] = qSlot.get();
+    }
+    if (waitGlobal) {
+        waitSlots[waitCount++] = &GlobalQuiescenceSlot();
+    }
+    if (waitCount > 0u && !WaitForQuiescenceBatch(waitSlots, waitCount, timeoutMs)) {
         SX_LOG_WARN(kLogTag, "Timed out (%u ms) waiting for hook '%s' to quiesce on Remove",
                     timeoutMs, key.c_str());
     }

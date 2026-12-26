@@ -49,10 +49,13 @@ Critically, **`MarshalScope<N>`** roots temporary `Il2CppString*` allocations on
 
 | Trait | Definition / Matches |
 |---|---|
+| `IsVmManagedObjectPtrV<T>` | `true` strictly for the 7 IL2CPP VM GC-object pointer types (`Il2CppObject*`, `Il2CppString*`, `Il2CppArray*`, `Il2CppThread*`, `Il2CppException*`, `Il2CppReflectionType*`, `Il2CppReflectionMethod*`). |
+| `NullableTraits<T>` | Primary trait specialized by `Sx::System::Nullable<T>` for ECMA-335 boxing/unboxing. |
 | `IsGcRoot<T>` / `IsGcPinned<T>` | Type traits detecting `Sx::GcRoot<U>` and `Sx::GcPinned<U>`. |
 | `IsGcSmartHandleV<T>` | `true` for `GcRoot<U>` or `GcPinned<U>` (cv/ref stripped). |
 | `IsStringLikeArgV<T>` | `true` for `const char*`, `char*`, `std::string_view`, `std::string`. |
-| `DirectReturnType<R>` / `DirectReturnTypeT<R>` | Maps C++ return type `R` to its native `MethodInfo::methodPointer` return ABI: `void` → `void`, `ManagedHandle H` → `decltype(h.Raw())`, `std::string` → `Il2CppString*`, else `R`. |
+| `IsWinSmallStructDirectReturnV<R>` | `true` on Windows `x64`/`x86` for 1-, 2-, 4-, or 8-byte trivially copyable non-handle value structs (`Vector2`, `Color32`, `TimeSpan`, `DateTime`, `Nullable<T> <= 8B`, `ValueTuple`). |
+| `DirectReturnType<R>` / `DirectReturnTypeT<R>` | Maps C++ return type `R` to its native `MethodInfo::methodPointer` return ABI: `void` → `void`, `ManagedHandle H` → `decltype(h.Raw())`, `std::string` → `Il2CppString*`, `IsWinSmallStructDirectReturnV<R>` → `uint8_t`..`uint64_t` (avoiding Windows C++ hidden `sret` register shifts on structs with constructors!), else `R`. |
 
 ### 2. Handle Unwrapping & Wrapping
 
@@ -86,8 +89,8 @@ struct MarshalScope<0> {
 };
 ```
 
-- When `Capacity > 0`, every `AllocTempString` call stores the newly allocated `Il2CppString*` in `roots[count++]` (`GcRoot<Il2CppString>`) so subsequent argument allocations cannot trigger BDWGC collection of earlier string arguments.
-- When `Capacity == 0`, occupies zero GC handles and zero runtime work.
+- When `Capacity >= 2`, `AllocTempString` roots the first `Capacity - 1` temporary `Il2CppString*` allocations in `roots[count++]` (`GcRoot<Il2CppString>`) so subsequent argument allocations cannot trigger BDWGC collection of earlier string arguments.
+- When `Capacity == 0` or `Capacity == 1`, occupies zero GC handles and zero handle round-trips.
 
 ### 5. Argument Marshaling & Return Unwrapping
 
@@ -95,8 +98,9 @@ struct MarshalScope<0> {
 |---|---|---|
 | `MarshalRuntimeArg(arg, scope)` | `il2cpp_runtime_invoke` (`void* params[]`) | `ManagedHandle` → `ToRawHandle`; `GcRoot`/`GcPinned` → `.Get()`; `nullptr` → `nullptr`; string-like → `scope.AllocTempString`; raw pointer → pointer as `void*`; value types → `&arg`. |
 | `MarshalDirectArg(arg, scope)` | Direct `MethodInfo::methodPointer` calls | `ManagedHandle` → `arg.Raw()`; `GcRoot`/`GcPinned` → `arg.Get()`; `nullptr` → `(void*)nullptr`; string-like → `scope.AllocTempString`; value types & raw pointers → forwarded by value. |
-| `UnwrapDirectReturn<R>(rawRet)` | Direct native calls | `ManagedHandle` → `FromRawHandle<R>`; `std::string` → `ManagedStringToUtf8`; other types → forwarded unchanged. |
-| `UnwrapRuntimeReturn<R>(retObj)` | `il2cpp_runtime_invoke` | `void` → returns; `ManagedHandle` → `FromRawHandle<R>`; `std::string` → `ManagedStringToUtf8`; pointer → `reinterpret_cast<R>`; value types → unboxes via `il2cpp_object_unbox` + `std::memcpy`. |
+| `DirectCallParamStage<ParamT, N>` | `BoundMethod::CallDirect*` signature-aware staging | Stages `ByRef` mutable `ManagedHandle&` (`&rawSlot` → `RawPtr*`) and mutable `std::string&` (`&rawSlot` → `Il2CppString**`) with explicit `Commit()` invoked only on normal non-throwing return, passes non-handle `T&`/`const T&` as `&arg`, and delegates by-value parameters to `MarshalDirectArg`. |
+| `UnwrapDirectReturn<R>(rawRet)` | Direct native calls | `ManagedHandle` → `FromRawHandle<R>`; `std::string` → `ManagedStringToUtf8`; `IsWinSmallStructDirectReturnV<R>` → `std::memcpy(static_cast<void*>(&out), ...)` from integer register return; other types → forwarded unchanged. |
+| `UnwrapRuntimeReturn<R>(retObj)` | `il2cpp_runtime_invoke` | `void` → returns; `NullableTraits` → `Unbox`; `ManagedHandle` → `FromRawHandle<R>`; `std::string` → `ManagedStringToUtf8`; `IsVmManagedObjectPtrV` → `reinterpret_cast<R>`; value types → unboxes via `il2cpp_object_unbox` + `std::memcpy`. |
 
 ---
 
@@ -123,8 +127,8 @@ bool SendSystemNotice(Il2CppObject* chatObj) {
 ## Pitfalls & Best Practices
 
 > [!WARNING]
-> **Passing `ManagedHandle&` to a C# `ref`/`out` Parameter**
-> `MarshalDirectArg` passes `ManagedHandle` arguments by **value** (`arg.Raw()`). If a managed method takes a `ref` or `out` reference parameter (e.g., `out string result`), declare the parameter in `BoundMethod` as `Il2CppString**` or `Sx::String*` and pass `&outHandle` — [VerifyDirectCallAbi](DebugChecks.md) specifically checks and enforces this rule!
+> **Raw `MarshalDirectArg` vs. Signature-Staged `BoundMethod` / `MirrorMethod` on C# `ref`/`out`**
+> Raw `MarshalDirectArg` (used by `Method::Invoke`) passes `ManagedHandle` arguments by **value** (`arg.Raw()`), so raw `Method::Invoke` requires `Il2CppString**` / `T*` for `ByRef` parameters. By contrast, `BoundMethod` and `MirrorMethod` use `DirectCallParamStage` / `MirrorDirectArgStage` to stage mutable `ManagedHandle&` and `std::string&` as `&rawSlot` automatically and call `Commit()` only when the callee returns normally — [VerifyDirectCallAbi](DebugChecks.md) enforces both modes accurately!
 
 > [!NOTE]
 > **Prefer Public APIs Over Calling `Sx::Detail::*` Directly**

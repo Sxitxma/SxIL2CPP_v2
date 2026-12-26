@@ -22,6 +22,7 @@
 #include "../../include/SxIL2CPP/Core/UnityDispatcher.hpp"
 #include "../../include/SxIL2CPP/Inspector/ObjectInspector.hpp"
 #include "../../include/SxIL2CPP/Platform/Paths.hpp"
+#include "../../include/SxIL2CPP/Platform/SafeMem.hpp"
 #include "../../include/SxIL2CPP/Unity/Engine.hpp"
 
 #if SX_ENABLE_HOOKS
@@ -46,10 +47,12 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -74,6 +77,7 @@
     #include <netinet/in.h>
     #include <poll.h>
     #include <sys/socket.h>
+    #include <sys/stat.h>
     #include <unistd.h>
 #endif
 
@@ -102,6 +106,10 @@ void CloseSocket(SocketFd s) noexcept {
     if (s != kInvalidSocket) {
         ::closesocket(s);
     }
+}
+
+bool SetCloExec(SocketFd) noexcept {
+    return true;
 }
 
 bool SetNonBlocking(SocketFd s) noexcept {
@@ -139,7 +147,15 @@ void CloseSocket(SocketFd s) noexcept {
     }
 }
 
+bool SetCloExec(SocketFd s) noexcept {
+    if (s == kInvalidSocket) return false;
+    const int fdFlags = ::fcntl(s, F_GETFD, 0);
+    if (fdFlags < 0) return false;
+    return ::fcntl(s, F_SETFD, fdFlags | FD_CLOEXEC) == 0;
+}
+
 bool SetNonBlocking(SocketFd s) noexcept {
+    (void)SetCloExec(s);
     const int flags = ::fcntl(s, F_GETFL, 0);
     if (flags < 0) return false;
     if (::fcntl(s, F_SETFL, flags | O_NONBLOCK) != 0) return false;
@@ -183,6 +199,23 @@ std::FILE* OpenFileSafe(const char* path, const char* mode) noexcept {
     return fp;
 #else
     return std::fopen(path, mode);
+#endif
+}
+
+bool QueryFileSize64(std::FILE* fp, uint64_t& outSize) noexcept {
+    outSize = 0u;
+    if (!fp) return false;
+#if SX_PLATFORM_WINDOWS
+    if (::_fseeki64(fp, 0, SEEK_END) != 0) return false;
+    const __int64 sz = ::_ftelli64(fp);
+    if (::_fseeki64(fp, 0, SEEK_SET) != 0 || sz < 0) return false;
+    outSize = static_cast<uint64_t>(sz);
+    return true;
+#else
+    struct stat st{};
+    if (::fstat(::fileno(fp), &st) != 0 || st.st_size < 0) return false;
+    outSize = static_cast<uint64_t>(st.st_size);
+    return true;
 #endif
 }
 
@@ -349,16 +382,59 @@ std::string_view TrimAscii(std::string_view sv) noexcept {
     return sv;
 }
 
+bool IsIpv4LoopbackLiteral(std::string_view addr) noexcept {
+    if (addr.size() < 7u || addr.substr(0u, 4u) != "127.") {
+        return false;
+    }
+    int      dots     = 1;
+    uint32_t octet    = 0u;
+    bool     hasDigit = false;
+    for (size_t i = 4u; i < addr.size(); ++i) {
+        const char c = addr[i];
+        if (c >= '0' && c <= '9') {
+            octet = octet * 10u + static_cast<uint32_t>(c - '0');
+            if (octet > 255u) return false;
+            hasDigit = true;
+        } else if (c == '.') {
+            if (!hasDigit || dots >= 3) return false;
+            ++dots;
+            octet    = 0u;
+            hasDigit = false;
+        } else {
+            return false;
+        }
+    }
+    return dots == 3 && hasDigit;
+}
+
+std::string_view StripBrackets(std::string_view sv) noexcept {
+    if (sv.size() >= 2u && sv.front() == '[' && sv.back() == ']') {
+        return sv.substr(1u, sv.size() - 2u);
+    }
+    return sv;
+}
+
 bool IsLoopbackAddress(std::string_view addr) noexcept {
-    const std::string_view trimmed = TrimAscii(addr);
+    const std::string_view trimmed = StripBrackets(TrimAscii(addr));
     if (trimmed.empty()) return true;
     if (EqualsIgnoreCase(trimmed, "localhost") || trimmed == "127.0.0.1" || trimmed == "::1") {
         return true;
     }
-    if (trimmed.size() > 4u && trimmed.substr(0, 4u) == "127.") {
-        return true;
+    return IsIpv4LoopbackLiteral(trimmed);
+}
+
+std::string FormatEndpointHost(std::string_view bindAddr) {
+    const std::string_view stripped = StripBrackets(TrimAscii(bindAddr));
+    if (stripped.empty() || stripped == "0.0.0.0") {
+        return "127.0.0.1";
     }
-    return false;
+    if (stripped == "::") {
+        return "[::1]";
+    }
+    if (stripped.find(':') != std::string_view::npos) {
+        return "[" + std::string(stripped) + "]";
+    }
+    return std::string(stripped);
 }
 
 std::string GenerateRandomHexToken(size_t numBytes = 16u) {
@@ -370,7 +446,8 @@ std::string GenerateRandomHexToken(size_t numBytes = 16u) {
     using BCryptGenRandomFn = long(__stdcall*)(void*, unsigned char*, unsigned long, unsigned long);
     HMODULE hBcrypt = ::LoadLibraryA("bcrypt.dll");
     if (hBcrypt) {
-        auto fn = reinterpret_cast<BCryptGenRandomFn>(::GetProcAddress(hBcrypt, "BCryptGenRandom"));
+        auto fn = reinterpret_cast<BCryptGenRandomFn>(
+            reinterpret_cast<void*>(::GetProcAddress(hBcrypt, "BCryptGenRandom")));
         if (fn && fn(nullptr, bytes.data(), static_cast<unsigned long>(bytes.size()), 0x00000002u) == 0) {
             filled = true;
         }
@@ -439,9 +516,9 @@ struct JsonValue {
     int64_t                                        intVal    = 0;
     uint64_t                                       uintVal   = 0;
     double                                         doubleVal = 0.0;
-    std::string                                    strVal;
-    std::vector<JsonValue>                         arrVal;
-    std::vector<std::pair<std::string, JsonValue>> objVal;
+    std::string                                    strVal{};
+    std::vector<JsonValue>                         arrVal{};
+    std::vector<std::pair<std::string, JsonValue>> objVal{};
 
     [[nodiscard]] bool IsNull()   const noexcept { return kind == Kind::Null; }
     [[nodiscard]] bool IsBool()   const noexcept { return kind == Kind::Bool; }
@@ -683,6 +760,9 @@ private:
                                 err = "Unpaired surrogate";
                                 return false;
                             }
+                        } else if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
+                            err = "Unpaired low surrogate";
+                            return false;
                         } else {
                             AppendUtf8(out, u1);
                         }
@@ -802,13 +882,13 @@ private:
     size_t           pos_ = 0;
 };
 
-std::string FormatHexPtr(const void* p) {
+[[maybe_unused]] std::string FormatHexPtr(const void* p) {
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "0x%" PRIxPTR, reinterpret_cast<uintptr_t>(p));
     return buf;
 }
 
-std::string FormatHexU64(uint64_t v) {
+[[maybe_unused]] std::string FormatHexU64(uint64_t v) {
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "0x%" PRIx64, v);
     return buf;
@@ -820,6 +900,8 @@ std::string FormatHexU64(uint64_t v) {
 class HandleTable {
 public:
     void Configure(uint32_t maxCapacity) {
+        std::optional<ThreadGuard> tg;
+        if (IsInitialized()) tg.emplace();
         std::lock_guard lock(mutex_);
         maxCapacity_ = (std::max)(uint32_t{16u}, (std::min)(maxCapacity, uint32_t{2048u}));
         while (entries_.size() > maxCapacity_) {
@@ -829,6 +911,7 @@ public:
 
     std::string Issue(Il2CppObject* obj) {
         if (!obj || !IsInitialized()) return {};
+        ThreadGuard     tg;
         std::lock_guard lock(mutex_);
 
         // Deduplicate against currently live entries & prune dead ones lazily
@@ -860,9 +943,10 @@ public:
 
     Il2CppObject* Resolve(std::string_view handleId) {
         uint64_t id = 0;
-        if (!ParseHandleId(handleId, id)) {
+        if (!ParseHandleId(handleId, id) || !IsInitialized()) {
             return nullptr;
         }
+        ThreadGuard     tg;
         std::lock_guard lock(mutex_);
         for (auto it = entries_.begin(); it != entries_.end(); ++it) {
             if (it->id == id) {
@@ -879,6 +963,8 @@ public:
 
     std::vector<std::pair<std::string, Il2CppObject*>> ListLive() {
         std::vector<std::pair<std::string, Il2CppObject*>> out;
+        if (!IsInitialized()) return out;
+        ThreadGuard     tg;
         std::lock_guard lock(mutex_);
         for (auto it = entries_.begin(); it != entries_.end(); ) {
             Il2CppObject* ptr = it->weakRef.Get();
@@ -902,6 +988,8 @@ public:
     }
 
     void Clear() {
+        std::optional<ThreadGuard> tg;
+        if (IsInitialized()) tg.emplace();
         std::lock_guard lock(mutex_);
         entries_.clear();
     }
@@ -975,57 +1063,94 @@ std::string SanitizeCppIdent(std::string_view raw, std::string_view fallbackPref
     return out;
 }
 
-std::string MapIl2CppTypeToCpp(const Type& t) {
-    if (!t.Valid()) return "Sx::Object";
-    if (t.IsByRef()) return "void*";
+bool MapIl2CppTypeToCpp(const Type& t, std::string& outCpp, std::string& outUnmappedStructName) {
+    outUnmappedStructName.clear();
+    if (!t.Valid()) {
+        outCpp = "Sx::Object";
+        return true;
+    }
+    if (t.IsByRef()) {
+        outCpp = "void*";
+        return true;
+    }
     switch (t.Kind()) {
-        case TypeEnum::Void:    return "void";
-        case TypeEnum::Boolean: return "bool";
-        case TypeEnum::Char:    return "char16_t";
-        case TypeEnum::I1:      return "int8_t";
-        case TypeEnum::U1:      return "uint8_t";
-        case TypeEnum::I2:      return "int16_t";
-        case TypeEnum::U2:      return "uint16_t";
-        case TypeEnum::I4:      return "int32_t";
-        case TypeEnum::U4:      return "uint32_t";
-        case TypeEnum::I8:      return "int64_t";
-        case TypeEnum::U8:      return "uint64_t";
-        case TypeEnum::R4:      return "float";
-        case TypeEnum::R8:      return "double";
-        case TypeEnum::String:  return "std::string";
-        case TypeEnum::I:       return "intptr_t";
-        case TypeEnum::U:       return "uintptr_t";
+        case TypeEnum::Void:    outCpp = "void"; return true;
+        case TypeEnum::Boolean: outCpp = "bool"; return true;
+        case TypeEnum::Char:    outCpp = "char16_t"; return true;
+        case TypeEnum::I1:      outCpp = "int8_t"; return true;
+        case TypeEnum::U1:      outCpp = "uint8_t"; return true;
+        case TypeEnum::I2:      outCpp = "int16_t"; return true;
+        case TypeEnum::U2:      outCpp = "uint16_t"; return true;
+        case TypeEnum::I4:      outCpp = "int32_t"; return true;
+        case TypeEnum::U4:      outCpp = "uint32_t"; return true;
+        case TypeEnum::I8:      outCpp = "int64_t"; return true;
+        case TypeEnum::U8:      outCpp = "uint64_t"; return true;
+        case TypeEnum::R4:      outCpp = "float"; return true;
+        case TypeEnum::R8:      outCpp = "double"; return true;
+        case TypeEnum::String:  outCpp = "std::string"; return true;
+        case TypeEnum::I:       outCpp = "intptr_t"; return true;
+        case TypeEnum::U:       outCpp = "uintptr_t"; return true;
         case TypeEnum::Ptr:
-        case TypeEnum::FnPtr:   return "void*";
+        case TypeEnum::FnPtr:   outCpp = "void*"; return true;
         case TypeEnum::ValueType:
-        case TypeEnum::Enum: {
+        case TypeEnum::Enum:
+        case TypeEnum::GenericInst: {
             const Class c = t.GetClass();
-            if (c.Valid()) {
-                if (c.IsEnum()) return "int32_t";
+            if (c.Valid() && c.IsValueType()) {
+                if (c.IsEnum()) {
+                    outCpp = "int32_t";
+                    return true;
+                }
                 const std::string fn = c.FullName();
-                if (fn == "UnityEngine.Vector2")    return "Sx::Unity::Vector2";
-                if (fn == "UnityEngine.Vector3")    return "Sx::Unity::Vector3";
-                if (fn == "UnityEngine.Vector4")    return "Sx::Unity::Vector4";
-                if (fn == "UnityEngine.Quaternion") return "Sx::Unity::Quaternion";
-                if (fn == "UnityEngine.Color")      return "Sx::Unity::Color";
-                if (fn == "UnityEngine.Color32")    return "Sx::Unity::Color32";
-                if (fn == "UnityEngine.Rect")       return "Sx::Unity::Rect";
-                if (fn == "UnityEngine.Bounds")     return "Sx::Unity::Bounds";
-                if (fn == "UnityEngine.Matrix4x4")  return "Sx::Unity::Matrix4x4";
+                if (fn == "UnityEngine.Vector2")    { outCpp = "Sx::Unity::Vector2"; return true; }
+                if (fn == "UnityEngine.Vector3")    { outCpp = "Sx::Unity::Vector3"; return true; }
+                if (fn == "UnityEngine.Vector4")    { outCpp = "Sx::Unity::Vector4"; return true; }
+                if (fn == "UnityEngine.Quaternion") { outCpp = "Sx::Unity::Quaternion"; return true; }
+                if (fn == "UnityEngine.Color")      { outCpp = "Sx::Unity::Color"; return true; }
+                if (fn == "UnityEngine.Color32")    { outCpp = "Sx::Unity::Color32"; return true; }
+                if (fn == "UnityEngine.Rect")       { outCpp = "Sx::Unity::Rect"; return true; }
+                if (fn == "UnityEngine.Bounds")     { outCpp = "Sx::Unity::Bounds"; return true; }
+                if (fn == "UnityEngine.Matrix4x4")  { outCpp = "Sx::Unity::Matrix4x4"; return true; }
+                // Never map custom value-type structs to Sx::Object (pointer-sized ABI mismatch!).
+                outUnmappedStructName = fn.empty() ? std::string("ValueType") : fn;
+                outCpp.clear();
+                return false;
             }
-            return "Sx::Object";
+            if (c.Valid()) {
+                const std::string fn = c.FullName();
+                if (fn == "UnityEngine.Transform")  { outCpp = "Sx::Unity::Transform"; return true; }
+                if (fn == "UnityEngine.GameObject") { outCpp = "Sx::Unity::GameObject"; return true; }
+                if (fn == "UnityEngine.Component")  { outCpp = "Sx::Unity::Component"; return true; }
+                if (fn == "UnityEngine.Behaviour")  { outCpp = "Sx::Unity::Behaviour"; return true; }
+                if (fn == "UnityEngine.Camera")     { outCpp = "Sx::Unity::Camera"; return true; }
+            }
+            outCpp = "Sx::Object";
+            return true;
         }
         default: {
             const Class c = t.GetClass();
             if (c.Valid()) {
                 const std::string fn = c.FullName();
-                if (fn == "UnityEngine.Transform")  return "Sx::Unity::Transform";
-                if (fn == "UnityEngine.GameObject") return "Sx::Unity::GameObject";
-                if (fn == "UnityEngine.Component")  return "Sx::Unity::Component";
-                if (fn == "UnityEngine.Behaviour")  return "Sx::Unity::Behaviour";
-                if (fn == "UnityEngine.Camera")     return "Sx::Unity::Camera";
+                if (fn == "UnityEngine.Transform")  { outCpp = "Sx::Unity::Transform"; return true; }
+                if (fn == "UnityEngine.GameObject") { outCpp = "Sx::Unity::GameObject"; return true; }
+                if (fn == "UnityEngine.Component")  { outCpp = "Sx::Unity::Component"; return true; }
+                if (fn == "UnityEngine.Behaviour")  { outCpp = "Sx::Unity::Behaviour"; return true; }
+                if (fn == "UnityEngine.Camera")     { outCpp = "Sx::Unity::Camera"; return true; }
             }
-            return "Sx::Object";
+            outCpp = "Sx::Object";
+            return true;
+        }
+    }
+}
+
+std::string MakeUniqueCppIdent(std::string base, std::unordered_set<std::string>& used) {
+    if (used.insert(base).second) {
+        return base;
+    }
+    for (size_t suffix = 2u; ; ++suffix) {
+        std::string candidate = base + "_" + std::to_string(suffix);
+        if (used.insert(candidate).second) {
+            return candidate;
         }
     }
 }
@@ -1088,6 +1213,9 @@ std::string GenerateMirrorCode(Class cls) {
                     EscapeCppStringLiteral(fullName) + "\");\n");
     }
 
+    std::unordered_set<std::string> usedIdents{
+        cppStruct, "ClassBinding", "StaticClass", "Raw", "Valid", "GetClass", "MirrorBase", "DerivedType"};
+
     // Fields (up to 24)
     const auto fields = cls.Fields();
     size_t fIdx = 0;
@@ -1095,11 +1223,22 @@ std::string GenerateMirrorCode(Class cls) {
         if (fIdx >= 24u) break;
         if (f.IsLiteral()) continue;
         const std::string_view fn = f.Name();
-        const std::string cppType = MapIl2CppTypeToCpp(f.GetType());
         const bool obfField = IsObfuscated(fn);
-        const std::string cppName = obfField
+        const std::string baseCppName = obfField
             ? ("Field_" + std::to_string(fIdx))
             : SanitizeCppIdent(fn, "Field", fIdx);
+        const std::string cppName = MakeUniqueCppIdent(baseCppName, usedIdents);
+
+        std::string cppType;
+        std::string unmappedStruct;
+        if (!MapIl2CppTypeToCpp(f.GetType(), cppType, unmappedStruct)) {
+            code.append("    // Custom value-type struct '" + EscapeCppStringLiteral(unmappedStruct) +
+                        "' for field '" + cppName + "' (+0x" + FormatHexU64(static_cast<uint64_t>(f.Offset())).substr(2) +
+                        "): define matching POD struct before binding SX_MIRROR_FIELD\n");
+            ++fIdx;
+            continue;
+        }
+
         const char* macro = f.IsStatic() ? "SX_MIRROR_STATIC_FIELD" : "SX_MIRROR_FIELD";
 
         code.append("    ");
@@ -1122,20 +1261,39 @@ std::string GenerateMirrorCode(Class cls) {
         const std::string_view mn = m.Name();
         if (mn == ".ctor" || mn == ".cctor") continue;
 
-        const std::string retType = MapIl2CppTypeToCpp(m.ReturnType());
         const bool obfMethod = IsObfuscated(mn);
-        const std::string cppName = obfMethod
+        const std::string baseCppName = obfMethod
             ? ("Method_" + std::to_string(mIdx))
             : SanitizeCppIdent(mn, "Method", mIdx);
-        const char* macro = m.IsStatic() ? "SX_MIRROR_STATIC_METHOD" : "SX_MIRROR_METHOD";
+        const std::string cppName = MakeUniqueCppIdent(baseCppName, usedIdents);
+
+        std::string retType;
+        std::string unmappedStruct;
+        bool hasUnmappedStruct = !MapIl2CppTypeToCpp(m.ReturnType(), retType, unmappedStruct);
 
         std::string paramsTuple = "(";
         const uint32_t pc = m.ParamCount();
-        for (uint32_t p = 0; p < pc; ++p) {
+        for (uint32_t p = 0; p < pc && !hasUnmappedStruct; ++p) {
             if (p > 0u) paramsTuple.append(", ");
-            paramsTuple.append(MapIl2CppTypeToCpp(m.ParamType(p)));
+            std::string pCpp;
+            std::string pUnmapped;
+            if (!MapIl2CppTypeToCpp(m.ParamType(p), pCpp, pUnmapped)) {
+                unmappedStruct    = std::move(pUnmapped);
+                hasUnmappedStruct = true;
+                break;
+            }
+            paramsTuple.append(pCpp);
         }
         paramsTuple.push_back(')');
+
+        if (hasUnmappedStruct) {
+            code.append("    // Skipped method '" + cppName + "': custom by-value struct '" +
+                        EscapeCppStringLiteral(unmappedStruct) + "' requires matching C++ POD layout\n");
+            ++mIdx;
+            continue;
+        }
+
+        const char* macro = m.IsStatic() ? "SX_MIRROR_STATIC_METHOD" : "SX_MIRROR_METHOD";
 
         code.append("    ");
         code.append(macro);
@@ -1188,24 +1346,106 @@ const char* TypeEnumToString(TypeEnum te) noexcept {
     }
 }
 
-std::string ReadManagedStringUtf8(const Exports& ex, Il2CppString* str) {
+bool IsPlausibleBridgeClassPtr(const void* klass) noexcept {
+    if (!klass) return false;
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(klass);
+    if ((addr & (alignof(void*) - 1u)) != 0u) return false;
+    return Platform::SafeMem::IsReadable(klass, 32u * sizeof(void*));
+}
+
+size_t EstimateBridgeFieldSize(const Exports& ex, const Il2CppType* fType) noexcept {
+    if (!fType || !ex.il2cpp_type_get_type) return 1u;
+    if (ex.il2cpp_type_is_byref && ex.il2cpp_type_is_byref(fType)) return sizeof(void*);
+    const auto te = static_cast<TypeEnum>(ex.il2cpp_type_get_type(fType) & 0xFF);
+    switch (te) {
+        case TypeEnum::Boolean:
+        case TypeEnum::I1:
+        case TypeEnum::U1:    return 1u;
+        case TypeEnum::Char:
+        case TypeEnum::I2:
+        case TypeEnum::U2:    return 2u;
+        case TypeEnum::I4:
+        case TypeEnum::U4:
+        case TypeEnum::R4:    return 4u;
+        case TypeEnum::I8:
+        case TypeEnum::U8:
+        case TypeEnum::R8:    return 8u;
+        case TypeEnum::I:
+        case TypeEnum::U:
+        case TypeEnum::Ptr:
+        case TypeEnum::FnPtr:
+        case TypeEnum::String:
+        case TypeEnum::Class:
+        case TypeEnum::Object:
+        case TypeEnum::Array:
+        case TypeEnum::SzArray: return sizeof(void*);
+        case TypeEnum::ValueType:
+        case TypeEnum::Enum:
+        case TypeEnum::GenericInst: {
+            Il2CppClass* cls = ex.il2cpp_class_from_type ? ex.il2cpp_class_from_type(fType) : nullptr;
+            if (cls && ex.il2cpp_class_is_valuetype && ex.il2cpp_class_is_valuetype(cls)) {
+                if (ex.il2cpp_class_value_size) {
+                    uint32_t align = 0u;
+                    const int32_t vsz = ex.il2cpp_class_value_size(cls, &align);
+                    if (vsz > 0) return static_cast<size_t>(vsz);
+                }
+                return 1u;
+            }
+            return sizeof(void*);
+        }
+        default: return 1u;
+    }
+}
+
+std::string ReadManagedStringUtf8(const Exports& ex, Il2CppString* str, bool& outOk) {
+    outOk = false;
     if (!str || !ex.il2cpp_string_length || !ex.il2cpp_string_chars) return {};
+    if (!Platform::SafeMem::IsReadable(str, Layout().objectHeaderSize + sizeof(int32_t))) {
+        return {};
+    }
     const int32_t len = ex.il2cpp_string_length(str);
-    if (len <= 0 || len > 1048576) return {};
+    if (len < 0 || len > 1048576) return {};
+    if (len == 0) {
+        outOk = true;
+        return {};
+    }
     const Il2CppChar* chars = ex.il2cpp_string_chars(str);
     if (!chars) return {};
 
+    const size_t count = static_cast<size_t>(len);
+    Il2CppChar stackBuf[256]{};
+    std::vector<Il2CppChar> heapBuf;
+    Il2CppChar* localChars = stackBuf;
+    if (count > 256u) {
+        heapBuf.resize(count);
+        localChars = heapBuf.data();
+    }
+    if (!Platform::SafeMem::ReadNoFault(chars, localChars, count * sizeof(Il2CppChar))) {
+        return {};
+    }
+
+    outOk = true;
     std::string out;
-    out.reserve(static_cast<size_t>(len));
-    for (int32_t i = 0; i < len; ++i) {
-        const uint32_t u = static_cast<uint32_t>(chars[i]);
-        if (u >= 0xD800u && u <= 0xDBFFu && (i + 1) < len) {
-            const uint32_t lo = static_cast<uint32_t>(chars[i + 1]);
-            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                AppendUtf8(out, 0x10000u + (((u - 0xD800u) << 10u) | (lo - 0xDC00u)));
-                ++i;
-                continue;
+    out.reserve(count);
+    for (size_t i = 0u; i < count; ++i) {
+        const uint32_t u = static_cast<uint32_t>(localChars[i]);
+        if (u >= 0xD800u && u <= 0xDBFFu) {
+            if ((i + 1u) < count) {
+                const uint32_t lo = static_cast<uint32_t>(localChars[i + 1u]);
+                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                    AppendUtf8(out, 0x10000u + (((u - 0xD800u) << 10u) | (lo - 0xDC00u)));
+                    ++i;
+                    continue;
+                }
             }
+            // Replace unpaired high surrogate with U+FFFD so emitted JSON is strictly valid UTF-8.
+            AppendUtf8(out, 0xFFFDu);
+            continue;
+        }
+        if (u >= 0xDC00u && u <= 0xDFFFu) {
+            // Replace unpaired low surrogate with U+FFFD.
+            AppendUtf8(out, 0xFFFDu);
+            continue;
         }
         AppendUtf8(out, u);
     }
@@ -1230,10 +1470,8 @@ TypeEnum ResolveEffectivePrimitiveKind(const Exports& ex, const Il2CppType* fTyp
 }
 
 template <typename T>
-T ReadRaw(const void* p) noexcept {
-    T val{};
-    std::memcpy(&val, p, sizeof(T));
-    return val;
+bool SafeReadVal(const void* p, T& out) noexcept {
+    return Platform::SafeMem::ReadNoFault(p, out);
 }
 
 std::string FormatFieldValueJson(const Exports& ex,
@@ -1251,61 +1489,93 @@ std::string FormatFieldValueJson(const Exports& ex,
     char buf[64]{};
 
     switch (effKind) {
-        case TypeEnum::Boolean:
+        case TypeEnum::Boolean: {
+            uint8_t v = 0u;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            return (ReadRaw<uint8_t>(addr) != 0u) ? "true" : "false";
-        case TypeEnum::I1:
+            return (v != 0u) ? "true" : "false";
+        }
+        case TypeEnum::I1: {
+            int8_t v = 0;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRId8, ReadRaw<int8_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRId8, v);
             return buf;
-        case TypeEnum::U1:
+        }
+        case TypeEnum::U1: {
+            uint8_t v = 0u;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRIu8, ReadRaw<uint8_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRIu8, v);
             return buf;
+        }
         case TypeEnum::Char:
-        case TypeEnum::U2:
+        case TypeEnum::U2: {
+            uint16_t v = 0u;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRIu16, ReadRaw<uint16_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRIu16, v);
             return buf;
-        case TypeEnum::I2:
+        }
+        case TypeEnum::I2: {
+            int16_t v = 0;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRId16, ReadRaw<int16_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRId16, v);
             return buf;
-        case TypeEnum::I4:
+        }
+        case TypeEnum::I4: {
+            int32_t v = 0;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRId32, ReadRaw<int32_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRId32, v);
             return buf;
-        case TypeEnum::U4:
+        }
+        case TypeEnum::U4: {
+            uint32_t v = 0u;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRIu32, ReadRaw<uint32_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRIu32, v);
             return buf;
-        case TypeEnum::I8:
+        }
+        case TypeEnum::I8: {
+            int64_t v = 0;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRId64, ReadRaw<int64_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRId64, v);
             return buf;
-        case TypeEnum::U8:
+        }
+        case TypeEnum::U8: {
+            uint64_t v = 0u;
+            if (!SafeReadVal(addr, v)) return "\"<unreadable>\"";
             outEditable = true;
-            std::snprintf(buf, sizeof(buf), "%" PRIu64, ReadRaw<uint64_t>(addr));
+            std::snprintf(buf, sizeof(buf), "%" PRIu64, v);
             return buf;
+        }
         case TypeEnum::R4: {
+            float f = 0.0f;
+            if (!SafeReadVal(addr, f)) return "\"<unreadable>\"";
             outEditable = true;
-            const float f = ReadRaw<float>(addr);
             if (!std::isfinite(f)) return JsonString(std::isnan(f) ? "NaN" : (f > 0 ? "Infinity" : "-Infinity"));
             std::snprintf(buf, sizeof(buf), "%.7g", static_cast<double>(f));
             return buf;
         }
         case TypeEnum::R8: {
+            double d = 0.0;
+            if (!SafeReadVal(addr, d)) return "\"<unreadable>\"";
             outEditable = true;
-            const double d = ReadRaw<double>(addr);
             if (!std::isfinite(d)) return JsonString(std::isnan(d) ? "NaN" : (d > 0 ? "Infinity" : "-Infinity"));
             std::snprintf(buf, sizeof(buf), "%.12g", d);
             return buf;
         }
         case TypeEnum::String: {
+            Il2CppString* str = nullptr;
+            if (!SafeReadVal(addr, str)) return "\"<unreadable>\"";
             outEditable = true;
-            Il2CppString* str = ReadRaw<Il2CppString*>(addr);
             if (!str) return "null";
-            return JsonString(ReadManagedStringUtf8(ex, str));
+            bool strOk = false;
+            const std::string utf8 = ReadManagedStringUtf8(ex, str, strOk);
+            return strOk ? JsonString(utf8) : "\"<unreadable-string>\"";
         }
         case TypeEnum::Class:
         case TypeEnum::Object:
@@ -1318,11 +1588,18 @@ std::string FormatFieldValueJson(const Exports& ex,
                     return JsonString("<struct " + Class(k).FullName() + ">");
                 }
             }
-            Il2CppObject* refObj = ReadRaw<Il2CppObject*>(addr);
+            Il2CppObject* refObj = nullptr;
+            if (!SafeReadVal(addr, refObj)) return "\"<unreadable>\"";
             if (!refObj) return "null";
-            outChildHandle = handles.Issue(refObj);
+            if (!Platform::SafeMem::IsReadable(refObj, Layout().objectHeaderSize)) {
+                return "\"<unreadable-object>\"";
+            }
             Il2CppClass* objCls = ex.il2cpp_object_get_class ? ex.il2cpp_object_get_class(refObj) : nullptr;
-            const std::string label = objCls ? Class(objCls).FullName() : std::string("Object");
+            if (!IsPlausibleBridgeClassPtr(objCls)) {
+                return "\"<invalid-object>\"";
+            }
+            outChildHandle = handles.Issue(refObj);
+            const std::string label = Class(objCls).FullName();
             return JsonString("<" + label + (outChildHandle.empty() ? "" : (" " + outChildHandle)) + ">");
         }
         case TypeEnum::ValueType: {
@@ -1374,8 +1651,9 @@ bool WriteTypedFieldValue(const Exports& ex,
                 outError = "il2cpp_field_static_set_value unavailable";
                 return false;
             }
-            void* copy = refPtr;
-            ex.il2cpp_field_static_set_value(field, &copy);
+            // In libil2cpp (vm/Field.cpp: Field::StaticSetValue -> SetValueRaw(..., false)),
+            // reference types expect the Il2CppObject* pointer directly (NOT &refPtr void**!).
+            ex.il2cpp_field_static_set_value(field, refPtr);
             return true;
         }
         if (!instAddr || !instance) {
@@ -1482,6 +1760,12 @@ bool WriteTypedFieldValue(const Exports& ex,
         case TypeEnum::Class:
         case TypeEnum::Object:
         case TypeEnum::GenericInst: {
+            Il2CppClass* fieldCls = ex.il2cpp_class_from_type ? ex.il2cpp_class_from_type(fType) : nullptr;
+            if (effKind == TypeEnum::GenericInst &&
+                fieldCls && ex.il2cpp_class_is_valuetype && ex.il2cpp_class_is_valuetype(fieldCls)) {
+                outError = "Generic value-type struct fields are read-only over RPC";
+                return false;
+            }
             if (val.IsNull()) {
                 return writeRef(nullptr);
             }
@@ -1494,8 +1778,7 @@ bool WriteTypedFieldValue(const Exports& ex,
                 outError = "Invalid or expired handle value for reference field";
                 return false;
             }
-            Il2CppClass* fieldCls = ex.il2cpp_class_from_type ? ex.il2cpp_class_from_type(fType) : nullptr;
-            Il2CppClass* valCls   = ex.il2cpp_object_get_class ? ex.il2cpp_object_get_class(targetObj) : nullptr;
+            Il2CppClass* valCls = ex.il2cpp_object_get_class ? ex.il2cpp_object_get_class(targetObj) : nullptr;
             if (fieldCls && valCls && ex.il2cpp_class_is_assignable_from &&
                 !ex.il2cpp_class_is_assignable_from(fieldCls, valCls)) {
                 outError = "Type mismatch: handle object is not assignable to field type";
@@ -1643,7 +1926,8 @@ let token = new URLSearchParams(location.search).get('token') || '';
 document.getElementById('tokInput').value = token;
 let ws = null, rpcId = 1, pending = new Map(), logEntries = [];
 const lvlRank = {trace:0,debug:1,info:2,warn:3,error:4};
-function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function encAttr(s){return encodeURIComponent(String(s??'')).replace(/'/g,'%27')}
 function applyToken(){token=document.getElementById('tokInput').value.trim();connectWs();refreshAll();}
 function showTab(name,btn){document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));document.getElementById('tab-'+name).classList.add('active');document.querySelectorAll('nav button').forEach(b=>b.classList.remove('active'));if(btn)btn.classList.add('active');}
 async function rpc(method,params={}){
@@ -1742,7 +2026,7 @@ async function runQuery(){
 function renderClassList(list){
   document.getElementById('matchCount').textContent = list.length;
   const el = document.getElementById('classList');
-  el.innerHTML = list.map(c=>`<div class="list-item" onclick='inspectClass(${JSON.stringify(c.image)},${JSON.stringify(c.fullName)})'><b>${esc(c.fullName)}</b><br><span style="color:var(--muted);font-size:11px">${esc(c.image)} | F:${c.fieldCount} M:${c.methodCount}</span></div>`).join('') || '<div class="list-item" style="color:var(--muted)">No classes matched.</div>';
+  el.innerHTML = list.map(c=>`<div class="list-item" data-img="${encAttr(c.image)}" data-cls="${encAttr(c.fullName)}" onclick="inspectClass(decodeURIComponent(this.dataset.img),decodeURIComponent(this.dataset.cls))"><b>${esc(c.fullName)}</b><br><span style="color:var(--muted);font-size:11px">${esc(c.image)} | F:${c.fieldCount} M:${c.methodCount}</span></div>`).join('') || '<div class="list-item" style="color:var(--muted)">No classes matched.</div>';
 }
 async function inspectClass(image,fullName){
   try{
@@ -1773,7 +2057,7 @@ async function loadScenes(){
     let h='';
     (r.scenes||[]).forEach(sc=>{
       h+=`<div class="list-item" style="background:#11161d"><b>Scene: ${esc(sc.name)}</b> (${sc.rootCount})</div>`;
-      (sc.roots||[]).forEach(g=>{h+=`<div class="list-item" onclick="inspectObj('${esc(g.handle)}')">${esc(g.name)} <code style="color:var(--acc)">${esc(g.handle)}</code></div>`;});
+      (sc.roots||[]).forEach(g=>{h+=`<div class="list-item" data-h="${encAttr(g.handle)}" onclick="inspectObj(decodeURIComponent(this.dataset.h))">${esc(g.name)} <code style="color:var(--acc)">${esc(g.handle)}</code></div>`;});
     });
     el.innerHTML = h || '<div class="list-item" style="color:var(--muted)">No loaded Unity scenes.</div>';
   }catch(e){el.innerHTML='<div class="list-item lvl-error">'+esc(e.message)+'</div>';}
@@ -1782,7 +2066,7 @@ async function loadHandles(){
   const el=document.getElementById('sceneList');
   try{
     const r=await rpc('handles.list');
-    el.innerHTML = (r.handles||[]).map(x=>`<div class="list-item" onclick="inspectObj('${esc(x.handle)}')"><code>${esc(x.handle)}</code> ${esc(x.class)}</div>`).join('') || '<div class="list-item" style="color:var(--muted)">No active handles.</div>';
+    el.innerHTML = (r.handles||[]).map(x=>`<div class="list-item" data-h="${encAttr(x.handle)}" onclick="inspectObj(decodeURIComponent(this.dataset.h))"><code>${esc(x.handle)}</code> ${esc(x.class)}</div>`).join('') || '<div class="list-item" style="color:var(--muted)">No active handles.</div>';
   }catch(e){el.innerHTML='<div class="list-item lvl-error">'+esc(e.message)+'</div>';}
 }
 async function inspectObj(handle){
@@ -1790,24 +2074,51 @@ async function inspectObj(handle){
   try{
     const o=await rpc('object.inspect',{handle});
     let h=`<div class="row"><b>${esc(o.class)}</b> <code>${esc(o.handle)}</code></div><table><tr><th>Field</th><th>Type</th><th>Value</th><th>Edit</th></tr>`;
-    (o.fields||[]).forEach(f=>{
+    (o.fields||[]).forEach((f,idx)=>{
+      const isNullStr = (f.typeKind==='String' && f.value===null);
       const valStr = typeof f.value==='string'?f.value:JSON.stringify(f.value);
+      const inputVal = isNullStr ? '' : valStr;
+      const nullBtn = (f.editable && f.typeKind==='String')
+        ? ` <button class="btn" data-h="${encAttr(o.handle)}" data-f="${encAttr(f.name)}" data-dc="${encAttr(f.declaringClass||'')}" data-s="${f.isStatic?'1':'0'}" onclick="setObjFieldNullBtn(this)">Null</button>`
+        : '';
       const editCell = f.editable
-        ? `<input id="ef_${esc(f.name)}" value="${esc(valStr)}" style="width:120px"> <button class="btn" onclick="setObjField('${esc(o.handle)}','${esc(f.name)}','${esc(f.typeKind)}')">Set</button>`
-        : (f.childHandle ? `<button class="btn" onclick="inspectObj('${esc(f.childHandle)}')">Open ${esc(f.childHandle)}</button>` : '');
+        ? `<input id="ef_${idx}" value="${esc(inputVal)}" placeholder="${isNullStr?'(null)':''}" data-wasnull="${isNullStr?'1':'0'}" oninput="this.dataset.dirty='1'" style="width:120px"> <button class="btn" data-h="${encAttr(o.handle)}" data-f="${encAttr(f.name)}" data-dc="${encAttr(f.declaringClass||'')}" data-s="${f.isStatic?'1':'0'}" data-k="${encAttr(f.typeKind)}" data-i="${idx}" onclick="setObjFieldBtn(this)">Set</button>${nullBtn}`
+        : (f.childHandle ? `<button class="btn" data-h="${encAttr(f.childHandle)}" onclick="inspectObj(decodeURIComponent(this.dataset.h))">Open ${esc(f.childHandle)}</button>` : '');
       h+=`<tr><td>${esc(f.name)}</td><td><code>${esc(f.type)}</code></td><td><code>${esc(valStr)}</code></td><td>${editCell}</td></tr>`;
     });
     h+='</table><pre>'+esc(o.dumpText||'')+'</pre>';
     el.innerHTML=h;
   }catch(e){el.innerHTML='<span class="lvl-error">'+esc(e.message)+'</span>';}
 }
-async function setObjField(handle,field,kind){
-  const raw=document.getElementById('ef_'+field).value;
+async function setObjFieldNullBtn(btn){
+  const handle=decodeURIComponent(btn.dataset.h),field=decodeURIComponent(btn.dataset.f);
+  const decl=decodeURIComponent(btn.dataset.dc||''),isSt=(btn.dataset.s==='1');
+  const p={handle,field,value:null,static:isSt};
+  if(decl) p.declaringClass=decl;
+  try{await rpc('object.setField',p);await inspectObj(handle);}catch(e){alert(e.message);}
+}
+async function setObjFieldBtn(btn){
+  const handle=decodeURIComponent(btn.dataset.h),field=decodeURIComponent(btn.dataset.f),kind=decodeURIComponent(btn.dataset.k);
+  const decl=decodeURIComponent(btn.dataset.dc||''),isSt=(btn.dataset.s==='1');
+  const inp=document.getElementById('ef_'+btn.dataset.i);
+  const raw=inp.value;
   let val=raw;
-  if(kind==='Boolean') val=(raw==='true'||raw==='1');
-  else if(kind==='Single'||kind==='Double') val=parseFloat(raw);
-  else if(kind!=='String') val=parseInt(raw,10);
-  try{await rpc('object.setField',{handle,field,value:val});await inspectObj(handle);}catch(e){alert(e.message);}
+  if(kind==='String'){
+    if(inp.dataset.wasnull==='1' && inp.dataset.dirty!=='1') val=null;
+  } else if(kind==='Boolean'){
+    val=(raw==='true'||raw==='1');
+  } else if(kind==='Single'||kind==='Double'){
+    if(raw.trim()===''){alert('Invalid float value');return;}
+    val=Number(raw);
+    if(!Number.isFinite(val)){alert('Invalid float value');return;}
+  } else {
+    if(raw.trim()===''){alert('Invalid integer value');return;}
+    val=Number(raw);
+    if(!Number.isInteger(val)){alert('Invalid integer value');return;}
+  }
+  const p={handle,field,value:val,static:isSt};
+  if(decl) p.declaringClass=decl;
+  try{await rpc('object.setField',p);await inspectObj(handle);}catch(e){alert(e.message);}
 }
 function downloadDump(mode){
   const img=document.getElementById('dumpImg').value.trim();
@@ -1864,8 +2175,7 @@ std::string BuildHttpResponse(int statusCode,
                   "HTTP/1.1 %d %.*s\r\n"
                   "Content-Type: %.*s\r\n"
                   "Content-Length: %zu\r\n"
-                  "Connection: %s\r\n"
-                  "Access-Control-Allow-Origin: *\r\n",
+                  "Connection: %s\r\n",
                   statusCode,
                   static_cast<int>(statusText.size()), statusText.data(),
                   static_cast<int>(contentType.size()), contentType.data(),
@@ -2023,6 +2333,7 @@ struct ClientConn {
     bool        closing       = false;
     std::string inBuf;
     std::string outBuf;
+    size_t      outOffset     = 0u;
     std::string wsFragBuf;
     uint8_t     wsFragOpcode  = 0;
 
@@ -2030,6 +2341,39 @@ struct ClientConn {
     std::FILE*  streamFile    = nullptr;
     std::string streamTmpPath;
     uint64_t    streamLeft    = 0;
+
+    [[nodiscard]] size_t PendingOutBytes() const noexcept {
+        return (outBuf.size() > outOffset) ? (outBuf.size() - outOffset) : 0u;
+    }
+
+    [[nodiscard]] const char* PendingOutData() const noexcept {
+        return outBuf.data() + outOffset;
+    }
+
+    void AppendOut(std::string_view sv) {
+        if (sv.empty()) return;
+        if (outOffset > 0u && outOffset == outBuf.size()) {
+            outBuf.clear();
+            outOffset = 0u;
+        }
+        outBuf.append(sv);
+    }
+
+    void ConsumeOut(size_t n) noexcept {
+        outOffset += n;
+        if (outOffset >= outBuf.size()) {
+            outBuf.clear();
+            outOffset = 0u;
+        } else if (outOffset >= 65536u && outOffset * 2u >= outBuf.size()) {
+            outBuf.erase(0u, outOffset);
+            outOffset = 0u;
+        }
+    }
+
+    void ClearOut() noexcept {
+        outBuf.clear();
+        outOffset = 0u;
+    }
 
     void CloseStream() noexcept {
         if (streamFile) {
@@ -2057,6 +2401,7 @@ struct ClientConn {
         , closing(other.closing)
         , inBuf(std::move(other.inBuf))
         , outBuf(std::move(other.outBuf))
+        , outOffset(std::exchange(other.outOffset, 0u))
         , wsFragBuf(std::move(other.wsFragBuf))
         , wsFragOpcode(other.wsFragOpcode)
         , streamFile(std::exchange(other.streamFile, nullptr))
@@ -2071,6 +2416,7 @@ struct ClientConn {
             closing       = other.closing;
             inBuf         = std::move(other.inBuf);
             outBuf        = std::move(other.outBuf);
+            outOffset     = std::exchange(other.outOffset, 0u);
             wsFragBuf     = std::move(other.wsFragBuf);
             wsFragOpcode  = other.wsFragOpcode;
             streamFile    = std::exchange(other.streamFile, nullptr);
@@ -2106,13 +2452,12 @@ struct HttpRequest {
 
 class DevBridgeServer {
 public:
+    // Leak-on-exit heap singleton: avoids std::thread::~thread() std::terminate() and
+    // Windows LdrpLoaderLock worker_.join() / il2cpp_thread_detach deadlocks if the host
+    // unloads or exits without calling Stop() / Sx::Shutdown().
     static DevBridgeServer& Instance() noexcept {
-        static DevBridgeServer inst;
-        return inst;
-    }
-
-    ~DevBridgeServer() {
-        Stop();
+        static DevBridgeServer* inst = new DevBridgeServer();
+        return *inst;
     }
 
     bool Start(const Options& opts) {
@@ -2154,37 +2499,63 @@ public:
         wsaStarted_ = true;
 #endif
 
-        SocketFd listenFd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        const std::string_view strippedBind = StripBrackets(TrimAscii(options_.bindAddress));
+        const std::string bindIp = EqualsIgnoreCase(strippedBind, "localhost")
+            ? std::string("127.0.0.1")
+            : std::string(strippedBind);
+        const bool isIpv6 = (bindIp.find(':') != std::string::npos);
+
+        SocketFd listenFd = ::socket(isIpv6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (listenFd == kInvalidSocket) {
             CleanupWsa();
             SX_LOG_ERROR("DevBridge", "Failed to create listening socket.");
             return false;
         }
+        (void)SetCloExec(listenFd);
 
         int reuse = 1;
         (void)::setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR,
                            reinterpret_cast<const char*>(&reuse), sizeof(reuse));
 
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port   = htons(options_.port);
-
-        const std::string bindIp = EqualsIgnoreCase(options_.bindAddress, "localhost")
-            ? std::string("127.0.0.1")
-            : options_.bindAddress;
-        if (::inet_pton(AF_INET, bindIp.c_str(), &addr.sin_addr) != 1) {
-            CloseSocket(listenFd);
-            CleanupWsa();
-            SX_LOG_ERROR("DevBridge", "Invalid IPv4 bindAddress '%s'.", options_.bindAddress.c_str());
-            return false;
-        }
-
-        if (::bind(listenFd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
-            CloseSocket(listenFd);
-            CleanupWsa();
-            SX_LOG_ERROR("DevBridge", "Failed to bind %s:%u.", bindIp.c_str(),
-                         static_cast<unsigned int>(options_.port));
-            return false;
+        if (isIpv6) {
+            sockaddr_in6 addr6{};
+            addr6.sin6_family = AF_INET6;
+            addr6.sin6_port   = htons(options_.port);
+            if (::inet_pton(AF_INET6, bindIp.c_str(), &addr6.sin6_addr) != 1) {
+                CloseSocket(listenFd);
+                CleanupWsa();
+                SX_LOG_ERROR("DevBridge", "Invalid IPv6 bindAddress '%s'.", options_.bindAddress.c_str());
+                return false;
+            }
+            if (bindIp == "::") {
+                int v6Only = 0;
+                (void)::setsockopt(listenFd, IPPROTO_IPV6, IPV6_V6ONLY,
+                                   reinterpret_cast<const char*>(&v6Only), sizeof(v6Only));
+            }
+            if (::bind(listenFd, reinterpret_cast<const sockaddr*>(&addr6), sizeof(addr6)) != 0) {
+                CloseSocket(listenFd);
+                CleanupWsa();
+                SX_LOG_ERROR("DevBridge", "Failed to bind [%s]:%u.", bindIp.c_str(),
+                             static_cast<unsigned int>(options_.port));
+                return false;
+            }
+        } else {
+            sockaddr_in addr4{};
+            addr4.sin_family = AF_INET;
+            addr4.sin_port   = htons(options_.port);
+            if (::inet_pton(AF_INET, bindIp.c_str(), &addr4.sin_addr) != 1) {
+                CloseSocket(listenFd);
+                CleanupWsa();
+                SX_LOG_ERROR("DevBridge", "Invalid IPv4 bindAddress '%s'.", options_.bindAddress.c_str());
+                return false;
+            }
+            if (::bind(listenFd, reinterpret_cast<const sockaddr*>(&addr4), sizeof(addr4)) != 0) {
+                CloseSocket(listenFd);
+                CleanupWsa();
+                SX_LOG_ERROR("DevBridge", "Failed to bind %s:%u.", bindIp.c_str(),
+                             static_cast<unsigned int>(options_.port));
+                return false;
+            }
         }
 
         if (::listen(listenFd, 16) != 0) {
@@ -2202,14 +2573,17 @@ public:
             return false;
         }
 
-        sockaddr_in boundAddr{};
+        sockaddr_storage boundAddr{};
 #if SX_PLATFORM_WINDOWS
         int addrLen = sizeof(boundAddr);
 #else
         socklen_t addrLen = sizeof(boundAddr);
 #endif
         if (::getsockname(listenFd, reinterpret_cast<sockaddr*>(&boundAddr), &addrLen) == 0) {
-            boundPort_.store(ntohs(boundAddr.sin_port), std::memory_order_release);
+            const uint16_t actualPort = (boundAddr.ss_family == AF_INET6)
+                ? ntohs(reinterpret_cast<const sockaddr_in6*>(&boundAddr)->sin6_port)
+                : ntohs(reinterpret_cast<const sockaddr_in*>(&boundAddr)->sin_port);
+            boundPort_.store(actualPort, std::memory_order_release);
         } else {
             boundPort_.store(options_.port, std::memory_order_release);
         }
@@ -2228,9 +2602,9 @@ public:
         // Register automatic cleanup with CacheRegistry so Sx::Shutdown() stops cleanly
         RegisterShutdownHook(&DevBridge::Stop);
 
-        try {
+        SX_TRY {
             worker_ = std::thread(&DevBridgeServer::EventLoop, this);
-        } catch (...) {
+        } SX_CATCH_ALL {
             if (logSinkToken_ != 0u) {
                 (void)Log::RemoveSink(logSinkToken_);
                 logSinkToken_ = 0u;
@@ -2243,8 +2617,9 @@ public:
             return false;
         }
 
+        const std::string endpointHost = FormatEndpointHost(options_.bindAddress);
         SX_LOG_INFO("DevBridge", "Listening on http://%s:%u (auth=%s)",
-                    bindIp.c_str(),
+                    endpointHost.c_str(),
                     static_cast<unsigned int>(boundPort_.load(std::memory_order_relaxed)),
                     authRequired_ ? "required" : "none");
         return true;
@@ -2276,9 +2651,9 @@ public:
         }
 
         if (toJoin.joinable()) {
-            try {
+            SX_TRY {
                 toJoin.join();
-            } catch (...) {
+            } SX_CATCH_ALL {
             }
         }
 
@@ -2315,7 +2690,7 @@ public:
     std::string EndpointUrl() {
         std::lock_guard lock(lifecycleMutex_);
         if (!running_.load(std::memory_order_acquire)) return {};
-        const std::string host = (options_.bindAddress == "0.0.0.0") ? "127.0.0.1" : options_.bindAddress;
+        const std::string host = FormatEndpointHost(options_.bindAddress);
         return "http://" + host + ":" + std::to_string(boundPort_.load(std::memory_order_relaxed));
     }
 
@@ -2339,11 +2714,29 @@ public:
     }
 
     void BroadcastEvent(std::string_view eventName, std::string_view jsonPayload) {
+        EnqueueBroadcastEvent(eventName, jsonPayload, /*prevalidated=*/false);
+    }
+
+private:
+    void EnqueueBroadcastEvent(std::string_view eventName,
+                               std::string_view jsonPayload,
+                               bool             prevalidated) {
         if (!running_.load(std::memory_order_acquire)) return;
         if (wsClients_.load(std::memory_order_acquire) == 0u) return;
 
+        const std::string_view trimmedPayload = TrimAscii(jsonPayload);
+        if (!prevalidated && !trimmedPayload.empty()) {
+            JsonValue   parsed;
+            std::string err;
+            if (!JsonParser(trimmedPayload).Parse(parsed, err)) {
+                SX_LOG_WARN("DevBridge", "Dropped BroadcastEvent('%.*s'): invalid JSON payload (%s)",
+                            static_cast<int>(eventName.size()), eventName.data(), err.c_str());
+                return;
+            }
+        }
+
         std::string msg;
-        msg.reserve(64u + eventName.size() + jsonPayload.size());
+        msg.reserve(64u + eventName.size() + trimmedPayload.size());
         msg.append("{\"jsonrpc\":\"2.0\",\"method\":\"event.");
         for (char c : eventName) {
             if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-') {
@@ -2351,7 +2744,7 @@ public:
             }
         }
         msg.append("\",\"params\":");
-        msg.append(jsonPayload.empty() ? "null" : jsonPayload);
+        msg.append(trimmedPayload.empty() ? "null" : trimmedPayload);
         msg.push_back('}');
 
         std::lock_guard lock(broadcastMutex_);
@@ -2361,7 +2754,6 @@ public:
         broadcastQueue_.push_back(std::move(msg));
     }
 
-private:
     static const char* LogLevelToStr(Log::Level lv) noexcept {
         switch (lv) {
             case Log::Level::Trace: return "trace";
@@ -2385,7 +2777,7 @@ private:
         payload.append(",\"tag\":");     AppendJsonEscaped(payload, tag);
         payload.append(",\"message\":"); AppendJsonEscaped(payload, message);
         payload.push_back('}');
-        self->BroadcastEvent("log", payload);
+        self->EnqueueBroadcastEvent("log", payload, /*prevalidated=*/true);
     }
 
     void CleanupWsa() noexcept {
@@ -2406,7 +2798,20 @@ private:
         std::vector<PollFd> fds;
         fds.reserve(options_.maxClients + 1u);
 
+        // Attach this persistent worker thread ONCE across its lifetime instead of
+        // repeatedly calling il2cpp_thread_attach / il2cpp_thread_detach on every RPC!
+        std::optional<ThreadGuard> workerThreadGuard;
+
         while (!stopRequested_.load(std::memory_order_acquire)) {
+            if (!workerThreadGuard.has_value() && IsInitialized()) {
+                workerThreadGuard.emplace();
+                if (!workerThreadGuard->Thread()) {
+                    workerThreadGuard.reset();
+                }
+            } else if (workerThreadGuard.has_value() && !IsInitialized()) {
+                workerThreadGuard.reset();
+            }
+
             // Drain pending WS broadcast events into all connected WS clients
             {
                 std::deque<std::string> pendingEvents;
@@ -2418,8 +2823,9 @@ private:
                     for (const std::string& ev : pendingEvents) {
                         const std::string frame = BuildWsFrame(0x1u, ev);
                         for (auto& c : clients) {
-                            if (c.isWebSocket && !c.closing && c.outBuf.size() + frame.size() <= kMaxOutBufBytes) {
-                                c.outBuf.append(frame);
+                            if (c.isWebSocket && !c.closing &&
+                                c.PendingOutBytes() + frame.size() <= kMaxOutBufBytes) {
+                                c.AppendOut(frame);
                             }
                         }
                     }
@@ -2442,8 +2848,11 @@ private:
             for (const auto& c : clients) {
                 PollFd cp{};
                 cp.fd     = c.fd;
-                cp.events = static_cast<short>((!c.closing ? POLLIN : 0) |
-                                               (!c.outBuf.empty() ? POLLOUT : 0));
+                // Enforce backpressure: stop polling POLLIN while outbound queue >= kMaxOutBufBytes.
+                const bool wantRead  = !c.closing && (c.PendingOutBytes() < kMaxOutBufBytes);
+                const bool wantWrite = c.PendingOutBytes() > 0u;
+                cp.events = static_cast<short>((wantRead ? POLLIN : 0) |
+                                               (wantWrite ? POLLOUT : 0));
                 fds.push_back(cp);
                 if (c.isWebSocket) ++wsCount;
             }
@@ -2458,7 +2867,7 @@ private:
             // 1. Accept incoming connections
             if ((fds[0].revents & POLLIN) != 0) {
                 for (;;) {
-                    sockaddr_in peer{};
+                    sockaddr_storage peer{};
 #if SX_PLATFORM_WINDOWS
                     int peerLen = sizeof(peer);
 #else
@@ -2468,15 +2877,16 @@ private:
                     if (cfd == kInvalidSocket) {
                         break;
                     }
+                    // Apply O_NONBLOCK, FD_CLOEXEC, and Darwin SO_NOSIGPIPE BEFORE any send()!
+                    if (!SetNonBlocking(cfd)) {
+                        CloseSocket(cfd);
+                        continue;
+                    }
                     if (clients.size() >= options_.maxClients) {
                         const std::string busy = BuildHttpResponse(
                             503, "Service Unavailable", "application/json",
                             "{\"error\":\"Too many concurrent DevBridge clients\"}", false);
                         (void)SendSocket(cfd, busy.data(), busy.size());
-                        CloseSocket(cfd);
-                        continue;
-                    }
-                    if (!SetNonBlocking(cfd)) {
                         CloseSocket(cfd);
                         continue;
                     }
@@ -2494,12 +2904,12 @@ private:
 
                 if ((rev & (POLLERR | POLLNVAL)) != 0) {
                     c.closing = true;
-                    c.outBuf.clear();
+                    c.ClearOut();
                     c.CloseStream();
                     continue;
                 }
 
-                if ((rev & POLLIN) != 0 && !c.closing) {
+                if ((rev & POLLIN) != 0 && !c.closing && c.PendingOutBytes() < kMaxOutBufBytes) {
                     char tmp[8192];
                     for (;;) {
                         const int n = RecvSocket(c.fd, tmp, sizeof(tmp));
@@ -2529,27 +2939,34 @@ private:
                     }
                 }
 
-                if ((rev & POLLHUP) != 0 && c.outBuf.empty() && !c.streamFile) {
+                if ((rev & POLLHUP) != 0 && c.PendingOutBytes() == 0u && !c.streamFile) {
                     c.closing = true;
                 }
 
                 PumpClientStream(c);
 
-                if (((rev & POLLOUT) != 0 || !c.outBuf.empty()) && !c.outBuf.empty()) {
-                    const int sent = SendSocket(c.fd, c.outBuf.data(), c.outBuf.size());
-                    if (sent > 0) {
-                        c.outBuf.erase(0, static_cast<size_t>(sent));
-                    } else if (sent < 0 && !LastSocketWouldBlock()) {
-                        c.closing = true;
-                        c.outBuf.clear();
-                        c.CloseStream();
+                if (((rev & POLLOUT) != 0 || c.PendingOutBytes() > 0u) && c.PendingOutBytes() > 0u) {
+                    // Drain outbound queue in O(N) using outOffset cursor until socket would block.
+                    while (c.PendingOutBytes() > 0u) {
+                        const int sent = SendSocket(c.fd, c.PendingOutData(), c.PendingOutBytes());
+                        if (sent > 0) {
+                            c.ConsumeOut(static_cast<size_t>(sent));
+                            PumpClientStream(c);
+                        } else if (sent < 0 && LastSocketWouldBlock()) {
+                            break;
+                        } else {
+                            c.closing = true;
+                            c.ClearOut();
+                            c.CloseStream();
+                            break;
+                        }
                     }
                 }
             }
 
             // 3. Remove closed clients whose outbound queues have drained
             for (auto it = clients.begin(); it != clients.end(); ) {
-                if (it->closing && it->outBuf.empty() && !it->streamFile) {
+                if (it->closing && it->PendingOutBytes() == 0u && !it->streamFile) {
                     it = clients.erase(it);
                 } else {
                     ++it;
@@ -2557,18 +2974,19 @@ private:
             }
         }
 
-        // Shutdown: cleanly close all clients & temp dump files on worker exit
+        // Shutdown: cleanly close all clients & temp dump files and detach worker thread
         clients.clear();
+        workerThreadGuard.reset();
         activeClients_.store(0u, std::memory_order_relaxed);
         wsClients_.store(0u, std::memory_order_relaxed);
     }
 
     void PumpClientStream(ClientConn& c) {
         if (!c.streamFile) return;
-        if (c.outBuf.size() >= kStreamChunkBytes) return;
+        if (c.PendingOutBytes() >= kStreamChunkBytes) return;
 
         char chunk[16384];
-        while (c.streamLeft > 0u && c.outBuf.size() < kStreamChunkBytes) {
+        while (c.streamLeft > 0u && c.PendingOutBytes() < kStreamChunkBytes) {
             const size_t want = static_cast<size_t>((std::min)(static_cast<uint64_t>(sizeof(chunk)), c.streamLeft));
             const size_t n = std::fread(chunk, 1, want, c.streamFile);
             if (n == 0u) {
@@ -2576,7 +2994,7 @@ private:
                 c.closing = true;
                 return;
             }
-            c.outBuf.append(chunk, n);
+            c.AppendOut(std::string_view(chunk, n));
             c.streamLeft -= static_cast<uint64_t>(n);
         }
         if (c.streamLeft == 0u) {
@@ -2592,6 +3010,10 @@ private:
         const size_t headerEnd = buf.find("\r\n\r\n");
         if (headerEnd == std::string::npos) {
             if (buf.size() > kMaxHttpHeaderBytes) badRequest = true;
+            return false;
+        }
+        if (headerEnd > kMaxHttpHeaderBytes) {
+            badRequest = true;
             return false;
         }
 
@@ -2634,8 +3056,9 @@ private:
             }
         }
 
-        // Parse headers
-        size_t contentLength = 0;
+        // Parse headers (reject Transfer-Encoding & conflicting duplicate Content-Length)
+        size_t contentLength    = 0;
+        bool   sawContentLength = false;
         if (firstLineEnd != std::string_view::npos) {
             size_t pos = firstLineEnd + 2u;
             while (pos < headerBlock.size()) {
@@ -2647,6 +3070,10 @@ private:
                 if (colon != std::string_view::npos) {
                     const std::string_view k = TrimAscii(line.substr(0, colon));
                     const std::string_view v = TrimAscii(line.substr(colon + 1u));
+                    if (EqualsIgnoreCase(k, "Transfer-Encoding")) {
+                        badRequest = true;
+                        return false;
+                    }
                     out.headers.emplace_back(std::string(k), std::string(v));
                     if (EqualsIgnoreCase(k, "Content-Length")) {
                         uint64_t parsedLen = 0;
@@ -2655,7 +3082,12 @@ private:
                             badRequest = true;
                             return false;
                         }
-                        contentLength = static_cast<size_t>(parsedLen);
+                        if (sawContentLength && static_cast<size_t>(parsedLen) != contentLength) {
+                            badRequest = true;
+                            return false;
+                        }
+                        sawContentLength = true;
+                        contentLength    = static_cast<size_t>(parsedLen);
                     }
                 }
                 if (next == std::string_view::npos) break;
@@ -2671,6 +3103,156 @@ private:
         out.body.assign(buf.data() + headerEnd + 4u, contentLength);
         buf.erase(0, totalNeeded);
         return true;
+    }
+
+    static bool ParseOptionalPortSuffix(std::string_view suffix,
+                                        uint16_t*        outPort,
+                                        bool*            outHasPort) noexcept {
+        if (suffix.empty()) {
+            if (outHasPort) *outHasPort = false;
+            return true;
+        }
+        if (suffix.front() != ':' || suffix.size() < 2u || suffix.size() > 6u) {
+            return false;
+        }
+        uint32_t portVal = 0u;
+        for (size_t i = 1u; i < suffix.size(); ++i) {
+            const char c = suffix[i];
+            if (c < '0' || c > '9') return false;
+            portVal = portVal * 10u + static_cast<uint32_t>(c - '0');
+        }
+        if (portVal == 0u || portVal > 65535u) {
+            return false;
+        }
+        if (outPort) *outPort = static_cast<uint16_t>(portVal);
+        if (outHasPort) *outHasPort = true;
+        return true;
+    }
+
+    static bool HasForbiddenHostChars(std::string_view host) noexcept {
+        for (char c : host) {
+            if (c == '@' || c == '/' || c == '\\' || c == '?' || c == '#' ||
+                c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static std::string_view ExtractAuthorityHost(std::string_view hostHdr,
+                                                 uint16_t*        outPort    = nullptr,
+                                                 bool*            outHasPort = nullptr) noexcept {
+        if (outHasPort) *outHasPort = false;
+        hostHdr = TrimAscii(hostHdr);
+        if (hostHdr.empty()) return {};
+
+        if (hostHdr.front() == '[') {
+            const size_t rb = hostHdr.find(']');
+            if (rb == std::string_view::npos || rb <= 1u) {
+                return {};
+            }
+            if (!ParseOptionalPortSuffix(hostHdr.substr(rb + 1u), outPort, outHasPort)) {
+                return {}; // Reject e.g. "[::1].evil.com:9229"
+            }
+            const std::string_view host = hostHdr.substr(1u, rb - 1u);
+            return HasForbiddenHostChars(host) ? std::string_view{} : host;
+        }
+
+        const size_t firstColon = hostHdr.find(':');
+        if (firstColon == std::string_view::npos) {
+            return HasForbiddenHostChars(hostHdr) ? std::string_view{} : hostHdr;
+        }
+        const size_t lastColon = hostHdr.rfind(':');
+        if (firstColon != lastColon) {
+            // Bare IPv6 literal without port (multiple colons); must not contain brackets/userinfo.
+            if (hostHdr.find('[') != std::string_view::npos ||
+                hostHdr.find(']') != std::string_view::npos ||
+                HasForbiddenHostChars(hostHdr)) {
+                return {};
+            }
+            return hostHdr;
+        }
+
+        if (firstColon == 0u || !ParseOptionalPortSuffix(hostHdr.substr(firstColon), outPort, outHasPort)) {
+            return {}; // Reject e.g. "localhost:evil.com"
+        }
+        const std::string_view host = hostHdr.substr(0u, firstColon);
+        return HasForbiddenHostChars(host) ? std::string_view{} : host;
+    }
+
+    bool IsAllowedHost(const HttpRequest& req) const noexcept {
+        if (!IsLoopbackAddress(options_.bindAddress)) {
+            return true;
+        }
+        const std::string_view rawHost = req.Header("Host");
+        if (rawHost.empty()) {
+            return true;
+        }
+        // Block DNS-rebinding attacks (e.g. Host: evil.rebind.network:9229 or [::1].evil.com:9229).
+        const std::string_view hostOnly = ExtractAuthorityHost(rawHost);
+        return !hostOnly.empty() && IsLoopbackAddress(hostOnly);
+    }
+
+    bool IsSameOriginUrl(const HttpRequest& req, std::string_view origin) const {
+        origin = TrimAscii(origin);
+        if (origin.empty()) return true;
+        std::string_view rest;
+        bool isHttps = false;
+        if (origin.size() > 7u && EqualsIgnoreCase(origin.substr(0u, 7u), "http://")) {
+            rest = origin.substr(7u);
+        } else if (origin.size() > 8u && EqualsIgnoreCase(origin.substr(0u, 8u), "https://")) {
+            rest    = origin.substr(8u);
+            isHttps = true;
+        } else {
+            return false;
+        }
+        const size_t slash = rest.find('/');
+        if (slash != std::string_view::npos) {
+            rest = rest.substr(0u, slash);
+        }
+
+        uint16_t originPort    = 0u;
+        bool     hasOriginPort = false;
+        const std::string_view host = ExtractAuthorityHost(rest, &originPort, &hasOriginPort);
+        if (host.empty()) {
+            return false;
+        }
+        const uint16_t effectivePort = hasOriginPort ? originPort : static_cast<uint16_t>(isHttps ? 443u : 80u);
+        const uint16_t boundPort     = boundPort_.load(std::memory_order_relaxed);
+        if (effectivePort != boundPort) {
+            return false;
+        }
+        if (IsLoopbackAddress(options_.bindAddress)) {
+            return IsLoopbackAddress(host);
+        }
+        const std::string_view reqHost = ExtractAuthorityHost(req.Header("Host"));
+        const std::string_view cfgHost = StripBrackets(TrimAscii(options_.bindAddress));
+        return EqualsIgnoreCase(host, cfgHost) ||
+               IsLoopbackAddress(host) ||
+               (!reqHost.empty() && EqualsIgnoreCase(host, reqHost));
+    }
+
+    bool ValidateOriginAndCors(const HttpRequest& req, std::string& outCorsHeaders) const {
+        outCorsHeaders.clear();
+        if (!IsAllowedHost(req)) {
+            return false;
+        }
+        const std::string_view origin = TrimAscii(req.Header("Origin"));
+        if (origin.empty()) {
+            // Non-browser CLI / tool client (curl, Python, native WS): allowed without CORS headers.
+            return true;
+        }
+        if (IsSameOriginUrl(req, origin)) {
+            outCorsHeaders = "Access-Control-Allow-Origin: " + std::string(origin) + "\r\nVary: Origin\r\n";
+            return true;
+        }
+        // Cross-origin browser request: strictly forbidden on unauthenticated loopback!
+        // Only permitted if an explicit non-empty authToken is configured and verified.
+        if (authRequired_ && CheckAuth(req)) {
+            outCorsHeaders = "Access-Control-Allow-Origin: " + std::string(origin) + "\r\nVary: Origin\r\n";
+            return true;
+        }
+        return false;
     }
 
     bool CheckAuth(const HttpRequest& req) const noexcept {
@@ -2695,13 +3277,13 @@ private:
     }
 
     void ProcessHttpInput(ClientConn& c) {
-        while (!c.isWebSocket && !c.closing) {
+        while (!c.isWebSocket && !c.closing && c.PendingOutBytes() < kMaxOutBufBytes) {
             HttpRequest req;
             bool bad = false;
             if (!ParseHttpRequest(c.inBuf, req, bad)) {
                 if (bad) {
-                    c.outBuf.append(BuildHttpResponse(400, "Bad Request", "application/json",
-                                                      "{\"error\":\"Malformed HTTP request\"}", false));
+                    c.AppendOut(BuildHttpResponse(400, "Bad Request", "application/json",
+                                                  "{\"error\":\"Malformed HTTP request\"}", false));
                     c.closing = true;
                 }
                 break;
@@ -2710,10 +3292,22 @@ private:
             requestsServed_.fetch_add(1u, std::memory_order_relaxed);
             const bool keepAlive = !EqualsIgnoreCase(req.Header("Connection"), "close");
 
-            // CORS preflight
+            // Enforce DNS-rebinding Host validation & cross-origin drive-by protection
+            std::string corsHeaders;
+            if (!ValidateOriginAndCors(req, corsHeaders)) {
+                c.AppendOut(BuildHttpResponse(
+                    403, "Forbidden", "application/json; charset=utf-8",
+                    "{\"error\":\"Forbidden: cross-origin or non-loopback Host request rejected\"}",
+                    false));
+                c.closing = true;
+                break;
+            }
+
+            // CORS preflight (only reaches here for validated same-origin or authenticated cross-origin)
             if (req.method == "OPTIONS") {
-                c.outBuf.append(BuildHttpResponse(
+                c.AppendOut(BuildHttpResponse(
                     204, "No Content", "text/plain", {}, keepAlive,
+                    corsHeaders +
                     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
                     "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"));
                 if (!keepAlive) c.closing = true;
@@ -2722,11 +3316,11 @@ private:
 
             // Enforce authentication when enabled (required on non-loopback / 0.0.0.0)
             if (!CheckAuth(req)) {
-                c.outBuf.append(BuildHttpResponse(
+                c.AppendOut(BuildHttpResponse(
                     401, "Unauthorized", "application/json; charset=utf-8",
                     "{\"error\":\"Unauthorized: valid Bearer token or ?token= required\"}",
                     false,
-                    "WWW-Authenticate: Bearer realm=\"SxDevBridge\"\r\n"));
+                    corsHeaders + "WWW-Authenticate: Bearer realm=\"SxDevBridge\"\r\n"));
                 c.closing = true;
                 break;
             }
@@ -2736,14 +3330,14 @@ private:
                 const std::string_view upgrade = req.Header("Upgrade");
                 const std::string_view wsKey   = req.Header("Sec-WebSocket-Key");
                 if (!EqualsIgnoreCase(upgrade, "websocket") || wsKey.empty()) {
-                    c.outBuf.append(BuildHttpResponse(
+                    c.AppendOut(BuildHttpResponse(
                         400, "Bad Request", "application/json",
-                        "{\"error\":\"Missing WebSocket upgrade headers\"}", false));
+                        "{\"error\":\"Missing WebSocket upgrade headers\"}", false, corsHeaders));
                     c.closing = true;
                     break;
                 }
                 const std::string accept = ComputeWebSocketAccept(wsKey);
-                c.outBuf.append(
+                c.AppendOut(
                     "HTTP/1.1 101 Switching Protocols\r\n"
                     "Upgrade: websocket\r\n"
                     "Connection: Upgrade\r\n"
@@ -2758,8 +3352,8 @@ private:
 
             // Route: GET / or GET /index.html (Embedded SxExplorer Web UI)
             if (req.method == "GET" && (req.path == "/" || req.path == "/index.html")) {
-                c.outBuf.append(BuildHttpResponse(
-                    200, "OK", "text/html; charset=utf-8", GetExplorerHtml(), keepAlive));
+                c.AppendOut(BuildHttpResponse(
+                    200, "OK", "text/html; charset=utf-8", GetExplorerHtml(), keepAlive, corsHeaders));
                 if (!keepAlive) c.closing = true;
                 continue;
             }
@@ -2767,26 +3361,26 @@ private:
             // Route: POST /rpc (JSON-RPC 2.0)
             if (req.method == "POST" && req.path == "/rpc") {
                 const std::string resp = HandleJsonRpcPayload(req.body);
-                c.outBuf.append(BuildHttpResponse(
-                    200, "OK", "application/json; charset=utf-8", resp, keepAlive));
+                c.AppendOut(BuildHttpResponse(
+                    200, "OK", "application/json; charset=utf-8", resp, keepAlive, corsHeaders));
                 if (!keepAlive) c.closing = true;
                 continue;
             }
 
             // Route: GET /dump?mode=advanced|normal|json[&image=...]
             if (req.method == "GET" && req.path == "/dump") {
-                HandleDumpRoute(c, req);
+                HandleDumpRoute(c, req, corsHeaders);
                 break;
             }
 
-            c.outBuf.append(BuildHttpResponse(
+            c.AppendOut(BuildHttpResponse(
                 404, "Not Found", "application/json; charset=utf-8",
-                "{\"error\":\"Not found\"}", keepAlive));
+                "{\"error\":\"Not found\"}", keepAlive, corsHeaders));
             if (!keepAlive) c.closing = true;
         }
     }
 
-    void HandleDumpRoute(ClientConn& c, const HttpRequest& req) {
+    void HandleDumpRoute(ClientConn& c, const HttpRequest& req, std::string_view corsHeaders) {
         std::string mode = req.QueryParam("mode");
         if (mode.empty()) mode = "advanced";
         const std::string imgFilter = req.QueryParam("image");
@@ -2803,9 +3397,9 @@ private:
 
         if (EqualsIgnoreCase(mode, "json")) {
             if (!IsInitialized()) {
-                c.outBuf.append(BuildHttpResponse(
+                c.AppendOut(BuildHttpResponse(
                     503, "Service Unavailable", "application/json; charset=utf-8",
-                    "{\"error\":\"SxIL2CPP runtime is not initialized\"}", false));
+                    "{\"error\":\"SxIL2CPP runtime is not initialized\"}", false, corsHeaders));
                 c.closing = true;
                 return;
             }
@@ -2815,9 +3409,9 @@ private:
 
             std::FILE* wf = OpenFileSafe(outFilePath.c_str(), "wb");
             if (!wf) {
-                c.outBuf.append(BuildHttpResponse(
+                c.AppendOut(BuildHttpResponse(
                     500, "Internal Server Error", "application/json; charset=utf-8",
-                    "{\"error\":\"Failed to create temporary dump file\"}", false));
+                    "{\"error\":\"Failed to create temporary dump file\"}", false, corsHeaders));
                 c.closing = true;
                 return;
             }
@@ -2829,9 +3423,9 @@ private:
             std::fclose(wf);
             if (!ok) {
                 (void)std::remove(outFilePath.c_str());
-                c.outBuf.append(BuildHttpResponse(
+                c.AppendOut(BuildHttpResponse(
                     500, "Internal Server Error", "application/json; charset=utf-8",
-                    "{\"error\":\"Failed to generate JSON dump\"}", false));
+                    "{\"error\":\"Failed to generate JSON dump\"}", false, corsHeaders));
                 c.closing = true;
                 return;
             }
@@ -2844,7 +3438,7 @@ private:
             // Resolve IL2CPP module name: explicit ?module=, else auto-detected Sx::Module(), else default.
             std::string modName = req.QueryParam("module");
             if (modName.empty() && IsInitialized()) {
-                const auto& mod = Module();
+                const auto mod = Module();
 #if SX_PLATFORM_WINDOWS
                 if (mod.native) {
                     char pathBuf[512]{};
@@ -2885,9 +3479,10 @@ private:
 
             if (!dres.Success) {
                 (void)std::remove(outFilePath.c_str());
-                c.outBuf.append(BuildHttpResponse(
+                c.AppendOut(BuildHttpResponse(
                     500, "Internal Server Error", "application/json; charset=utf-8",
-                    "{\"error\":" + JsonString(dres.Error[0] ? dres.Error : "Dumper failed") + "}", false));
+                    "{\"error\":" + JsonString(dres.Error[0] ? dres.Error : "Dumper failed") + "}",
+                    false, corsHeaders));
                 c.closing = true;
                 return;
             }
@@ -2895,16 +3490,16 @@ private:
                 outFilePath = dres.Path;
             }
 #else
-            c.outBuf.append(BuildHttpResponse(
+            c.AppendOut(BuildHttpResponse(
                 501, "Not Implemented", "application/json; charset=utf-8",
-                "{\"error\":\"SX_ENABLE_DUMPER is disabled in this build\"}", false));
+                "{\"error\":\"SX_ENABLE_DUMPER is disabled in this build\"}", false, corsHeaders));
             c.closing = true;
             return;
 #endif
         } else {
-            c.outBuf.append(BuildHttpResponse(
+            c.AppendOut(BuildHttpResponse(
                 400, "Bad Request", "application/json; charset=utf-8",
-                "{\"error\":\"Invalid dump mode; expected advanced, normal, or json\"}", false));
+                "{\"error\":\"Invalid dump mode; expected advanced, normal, or json\"}", false, corsHeaders));
             c.closing = true;
             return;
         }
@@ -2912,17 +3507,23 @@ private:
         std::FILE* rf = OpenFileSafe(outFilePath.c_str(), "rb");
         if (!rf) {
             (void)std::remove(outFilePath.c_str());
-            c.outBuf.append(BuildHttpResponse(
+            c.AppendOut(BuildHttpResponse(
                 500, "Internal Server Error", "application/json; charset=utf-8",
-                "{\"error\":\"Failed to open generated dump file for streaming\"}", false));
+                "{\"error\":\"Failed to open generated dump file for streaming\"}", false, corsHeaders));
             c.closing = true;
             return;
         }
 
-        std::fseek(rf, 0, SEEK_END);
-        const long fileLen = std::ftell(rf);
-        std::fseek(rf, 0, SEEK_SET);
-        const uint64_t totalBytes = (fileLen > 0) ? static_cast<uint64_t>(fileLen) : 0u;
+        uint64_t totalBytes = 0u;
+        if (!QueryFileSize64(rf, totalBytes)) {
+            std::fclose(rf);
+            (void)std::remove(outFilePath.c_str());
+            c.AppendOut(BuildHttpResponse(
+                500, "Internal Server Error", "application/json; charset=utf-8",
+                "{\"error\":\"Failed to determine generated dump file size\"}", false, corsHeaders));
+            c.closing = true;
+            return;
+        }
 
         char hdr[384]{};
         std::snprintf(hdr, sizeof(hdr),
@@ -2930,10 +3531,13 @@ private:
                       "Content-Type: %s\r\n"
                       "Content-Length: %" PRIu64 "\r\n"
                       "Content-Disposition: attachment; filename=\"%s\"\r\n"
-                      "Connection: close\r\n"
-                      "Access-Control-Allow-Origin: *\r\n\r\n",
+                      "Connection: close\r\n",
                       contentType.c_str(), totalBytes, downloadName.c_str());
-        c.outBuf.append(hdr);
+        c.AppendOut(hdr);
+        if (!corsHeaders.empty()) {
+            c.AppendOut(corsHeaders);
+        }
+        c.AppendOut("\r\n");
         c.streamFile    = rf;
         c.streamTmpPath = std::move(outFilePath);
         c.streamLeft    = totalBytes;
@@ -2944,15 +3548,29 @@ private:
     // -------------------------------------------------------------------------
     // RFC 6455 WebSocket Frame Parser
     // -------------------------------------------------------------------------
+    static std::string BuildWsProtocolErrorClose() {
+        const char code1002[2] = {static_cast<char>(0x03), static_cast<char>(0xEA)}; // 1002 big-endian
+        return BuildWsFrame(0x8u, std::string_view(code1002, 2u));
+    }
+
     void ProcessWebSocketInput(ClientConn& c) {
-        while (c.inBuf.size() >= 2u && !c.closing) {
+        while (c.inBuf.size() >= 2u && !c.closing && c.PendingOutBytes() < kMaxOutBufBytes) {
             const uint8_t b0 = static_cast<uint8_t>(c.inBuf[0]);
             const uint8_t b1 = static_cast<uint8_t>(c.inBuf[1]);
             const bool fin    = (b0 & 0x80u) != 0u;
+            const uint8_t rsv = b0 & 0x70u;
             const uint8_t op  = b0 & 0x0Fu;
             const bool masked = (b1 & 0x80u) != 0u;
             uint64_t payLen   = b1 & 0x7Fu;
             size_t headerLen  = 2u;
+
+            // RFC 6455 §5.2/5.5: RSV bits must be 0 when no extensions are negotiated,
+            // and control frames (op >= 0x8) MUST NOT be fragmented and MUST have payload <= 125.
+            if (rsv != 0u || (op >= 0x8u && (!fin || payLen > 125u))) {
+                c.AppendOut(BuildWsProtocolErrorClose());
+                c.closing = true;
+                return;
+            }
 
             if (payLen == 126u) {
                 if (c.inBuf.size() < 4u) return;
@@ -2969,7 +3587,7 @@ private:
             }
 
             if (payLen > kMaxWsFrameBytes) {
-                c.outBuf.append(BuildWsFrame(0x8u, {}));
+                c.AppendOut(BuildWsFrame(0x8u, {}));
                 c.closing = true;
                 return;
             }
@@ -2990,12 +3608,12 @@ private:
             c.inBuf.erase(0, totalLen);
 
             if (op == 0x8u) { // Close
-                c.outBuf.append(BuildWsFrame(0x8u, payload.size() >= 2u ? payload.substr(0, 2u) : std::string{}));
+                c.AppendOut(BuildWsFrame(0x8u, payload.size() >= 2u ? payload.substr(0, 2u) : std::string{}));
                 c.closing = true;
                 return;
             }
             if (op == 0x9u) { // Ping -> Pong
-                c.outBuf.append(BuildWsFrame(0xAu, payload));
+                c.AppendOut(BuildWsFrame(0xAu, payload));
                 continue;
             }
             if (op == 0xAu) { // Pong
@@ -3003,19 +3621,25 @@ private:
             }
 
             if (op == 0x1u || op == 0x2u) {
+                // RFC 6455 §5.4: A new data frame MUST NOT start while a fragmented message is in progress.
+                if (c.wsFragOpcode != 0u) {
+                    c.AppendOut(BuildWsProtocolErrorClose());
+                    c.closing = true;
+                    return;
+                }
                 if (fin) {
                     requestsServed_.fetch_add(1u, std::memory_order_relaxed);
                     const std::string resp = HandleJsonRpcPayload(payload);
                     if (!resp.empty()) {
-                        c.outBuf.append(BuildWsFrame(0x1u, resp));
+                        c.AppendOut(BuildWsFrame(0x1u, resp));
                     }
                 } else {
                     c.wsFragOpcode = op;
                     c.wsFragBuf    = std::move(payload);
                 }
             } else if (op == 0x0u) { // Continuation
-                if (c.wsFragBuf.size() + payload.size() > kMaxWsFrameBytes) {
-                    c.outBuf.append(BuildWsFrame(0x8u, {}));
+                if (c.wsFragOpcode == 0u || c.wsFragBuf.size() + payload.size() > kMaxWsFrameBytes) {
+                    c.AppendOut(BuildWsProtocolErrorClose());
                     c.closing = true;
                     return;
                 }
@@ -3026,9 +3650,19 @@ private:
                     c.wsFragBuf.clear();
                     c.wsFragOpcode = 0u;
                     if (!resp.empty()) {
-                        c.outBuf.append(BuildWsFrame(0x1u, resp));
+                        c.AppendOut(BuildWsFrame(0x1u, resp));
                     }
                 }
+            } else {
+                c.AppendOut(BuildWsProtocolErrorClose());
+                c.closing = true;
+                return;
+            }
+
+            if (c.PendingOutBytes() > 2u * kMaxOutBufBytes) {
+                c.ClearOut();
+                c.closing = true;
+                return;
             }
         }
     }
@@ -3101,7 +3735,8 @@ private:
             return RpcError(idJson, -32600, "Invalid Request: missing 'method'");
         }
 
-        const JsonValue emptyParams{JsonValue::Kind::Object};
+        JsonValue emptyParams{};
+        emptyParams.kind = JsonValue::Kind::Object;
         const JsonValue* paramsPtr = req.Find("params");
         if (paramsPtr && !paramsPtr->IsObject() && !paramsPtr->IsNull()) {
             return RpcError(idJson, -32602, "Invalid params: expected object");
@@ -3112,9 +3747,9 @@ private:
         int errCode = 0;
         std::string errMsg;
 
-        try {
+        SX_TRY {
             RouteRpcMethod(methodNode->strVal, params, resultJson, errCode, errMsg);
-        } catch (...) {
+        } SX_CATCH_ALL {
             errCode = -32603;
             errMsg  = "Unhandled internal exception during RPC execution";
         }
@@ -3798,8 +4433,13 @@ private:
             }
 
             const Exports& ex = GetExports();
+            if (!Platform::SafeMem::IsReadable(obj, Layout().objectHeaderSize)) {
+                localErr = -32002;
+                localMsg = "Object memory for handle '" + handleId + "' is unreadable";
+                return;
+            }
             Il2CppClass* klass = ex.il2cpp_object_get_class ? ex.il2cpp_object_get_class(obj) : nullptr;
-            if (!klass) {
+            if (!IsPlausibleBridgeClassPtr(klass)) {
                 localErr = -32002;
                 localMsg = "Failed to query runtime class for handle '" + handleId + "'";
                 return;
@@ -3819,12 +4459,15 @@ private:
 
             bool firstField = true;
             const auto* objBytes = reinterpret_cast<const uint8_t*>(obj);
-            for (Il2CppClass* cur = klass; cur != nullptr;
-                 cur = ex.il2cpp_class_get_parent ? ex.il2cpp_class_get_parent(cur) : nullptr) {
+            Il2CppClass* cur = klass;
+            for (int depth = 0; cur != nullptr && depth < 64; ++depth) {
                 const std::string declName = Class(cur).FullName();
                 const void* staticData = (includeStatic && ex.il2cpp_class_get_static_field_data)
                     ? ex.il2cpp_class_get_static_field_data(cur)
                     : nullptr;
+                const uint32_t staticDataSize = (includeStatic && ex.il2cpp_class_get_data_size)
+                    ? ex.il2cpp_class_get_data_size(cur)
+                    : 0u;
 
                 void* iter = nullptr;
                 while (ex.il2cpp_class_get_fields) {
@@ -3834,8 +4477,9 @@ private:
                     const uint32_t flags = ex.il2cpp_field_get_flags
                         ? static_cast<uint32_t>(ex.il2cpp_field_get_flags(field))
                         : 0u;
-                    const bool isStatic  = (flags & FieldAttr::Static) != 0u;
-                    const bool isLiteral = (flags & FieldAttr::Literal) != 0u;
+                    const bool isStatic   = (flags & FieldAttr::Static) != 0u;
+                    const bool isLiteral  = (flags & FieldAttr::Literal) != 0u;
+                    const bool hasFieldRva = (flags & FieldAttr::HasFieldRVA) != 0u;
                     if (isLiteral) continue;
                     if (isStatic && !includeStatic) continue;
 
@@ -3843,20 +4487,36 @@ private:
                     const Il2CppType* fType = ex.il2cpp_field_get_type ? ex.il2cpp_field_get_type(field) : nullptr;
                     const size_t offset = ex.il2cpp_field_get_offset ? ex.il2cpp_field_get_offset(field) : 0u;
 
-                    const void* valAddr = nullptr;
-                    if (isStatic) {
-                        if (staticData && offset != static_cast<size_t>(-1) && offset <= 0x01000000u) {
-                            valAddr = static_cast<const uint8_t*>(staticData) + offset;
-                        }
-                    } else {
-                        valAddr = objBytes + offset;
-                    }
-
                     bool editable = false;
                     std::string childHandle;
-                    const std::string valJson = valAddr
-                        ? FormatFieldValueJson(ex, fType, valAddr, handles_, editable, childHandle)
-                        : std::string("null");
+                    std::string valJson = "null";
+
+                    if (isStatic) {
+                        if (hasFieldRva) {
+                            valJson = "\"<rva>\"";
+                        } else if (offset == static_cast<size_t>(-1) || offset > 0x01000000u) {
+                            valJson = "\"<thread-static>\"";
+                        } else if (!staticData) {
+                            valJson = "\"<uninitialized>\"";
+                        } else {
+                            const size_t elemSize = EstimateBridgeFieldSize(ex, fType);
+                            if (staticDataSize > 0u &&
+                                (offset > static_cast<size_t>(staticDataSize) ||
+                                 elemSize > static_cast<size_t>(staticDataSize) - offset)) {
+                                valJson = "\"<out-of-bounds>\"";
+                            } else {
+                                const void* valAddr = static_cast<const uint8_t*>(staticData) + offset;
+                                valJson = FormatFieldValueJson(ex, fType, valAddr, handles_, editable, childHandle);
+                            }
+                        }
+                    } else {
+                        if (offset > 0x01000000u) {
+                            valJson = "\"<invalid-offset>\"";
+                        } else {
+                            const void* valAddr = objBytes + offset;
+                            valJson = FormatFieldValueJson(ex, fType, valAddr, handles_, editable, childHandle);
+                        }
+                    }
                     if (!options_.allowWrites) editable = false;
 
                     const TypeEnum te = (fType && ex.il2cpp_type_get_type)
@@ -3880,7 +4540,10 @@ private:
                     json.push_back('}');
                 }
 
-                if (!includeInherited) break;
+                if (!includeInherited || !ex.il2cpp_class_get_parent) break;
+                Il2CppClass* next = ex.il2cpp_class_get_parent(cur);
+                if (next == cur || (next != nullptr && !IsPlausibleBridgeClassPtr(next))) break;
+                cur = next;
             }
             json.append("]}");
         }, options_.dispatchTimeoutMs);
@@ -3922,6 +4585,7 @@ private:
             return;
         }
 
+        const std::string declClass = params.GetString("declaringClass");
         bool wantStatic = false;
         const bool hasStaticParam = params.TryGetBool("static", wantStatic);
 
@@ -3945,18 +4609,57 @@ private:
                 return;
             }
 
-            const Field f = Class(klass).Field(fieldName, true);
+            Field f{};
+            if (!declClass.empty()) {
+                Il2CppClass* cur = klass;
+                for (int depth = 0; cur != nullptr && depth < 64; ++depth) {
+                    const Class curCls(cur);
+                    if (curCls.FullName() == declClass || curCls.Name() == declClass) {
+                        f = curCls.Field(fieldName, false);
+                        if (f.Valid() && (!hasStaticParam || f.IsStatic() == wantStatic)) {
+                            break;
+                        }
+                        f = Field{};
+                    }
+                    if (!ex.il2cpp_class_get_parent) break;
+                    Il2CppClass* next = ex.il2cpp_class_get_parent(cur);
+                    if (next == cur || (next != nullptr && !IsPlausibleBridgeClassPtr(next))) break;
+                    cur = next;
+                }
+            }
+            if (!f.Valid() && hasStaticParam) {
+                Il2CppClass* cur = klass;
+                for (int depth = 0; cur != nullptr && depth < 64; ++depth) {
+                    const Field cand = Class(cur).Field(fieldName, false);
+                    if (cand.Valid() && cand.IsStatic() == wantStatic) {
+                        f = cand;
+                        break;
+                    }
+                    if (!ex.il2cpp_class_get_parent) break;
+                    Il2CppClass* next = ex.il2cpp_class_get_parent(cur);
+                    if (next == cur || (next != nullptr && !IsPlausibleBridgeClassPtr(next))) break;
+                    cur = next;
+                }
+            }
+            if (!f.Valid()) {
+                f = Class(klass).Field(fieldName, true);
+            }
             if (!f.Valid()) {
                 localErr = -32602;
                 localMsg = "Field '" + fieldName + "' not found on '" + Class(klass).FullName() + "'";
                 return;
             }
-            if (f.IsLiteral()) {
+            if (f.IsLiteral() || (f.Flags() & FieldAttr::HasFieldRVA) != 0u) {
                 localErr = -32602;
-                localMsg = "Cannot modify const/literal field '" + fieldName + "'";
+                localMsg = "Cannot modify const/literal/RVA field '" + fieldName + "'";
                 return;
             }
             const bool isStatic = f.IsStatic();
+            if (!isStatic && f.Offset() > 0x01000000u) {
+                localErr = -32602;
+                localMsg = "Field '" + fieldName + "' has invalid instance offset";
+                return;
+            }
             if (hasStaticParam && isStatic != wantStatic) {
                 localErr = -32602;
                 localMsg = "Static flag mismatch for field '" + fieldName + "'";
@@ -3991,7 +4694,9 @@ private:
     std::mutex              lifecycleMutex_;
     Options                 options_{};
     bool                    authRequired_   = false;
+#if SX_PLATFORM_WINDOWS
     bool                    wsaStarted_     = false;
+#endif
     SocketFd                listenFd_       = kInvalidSocket;
     std::atomic<bool>       running_{false};
     std::atomic<bool>       stopRequested_{false};

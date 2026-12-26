@@ -19,8 +19,12 @@ class Type;
 
 namespace Detail {
 
-void FieldStaticGetRaw(FieldInfo* field, void* outBuffer) noexcept;
-void FieldStaticSetRaw(FieldInfo* field, const void* inBuffer) noexcept;
+void               FieldStaticGetRaw(FieldInfo* field, void* outBuffer) noexcept;
+void               FieldStaticSetRaw(FieldInfo* field, const void* inBuffer) noexcept;
+[[nodiscard]] void* FieldStaticGetRefRaw(FieldInfo* field) noexcept;
+void               FieldStaticGetValueRaw(FieldInfo* field, void* outBuffer, size_t outSize) noexcept;
+void               FieldStaticSetRefRaw(FieldInfo* field, void* rawObj) noexcept;
+void               FieldStaticSetValueRaw(FieldInfo* field, const void* inBuffer, size_t inSize) noexcept;
 
 } // namespace Detail
 
@@ -48,6 +52,8 @@ public:
     [[nodiscard]] bool IsStatic() const noexcept;
     [[nodiscard]] bool IsLiteral() const noexcept;
     [[nodiscard]] bool IsConst() const noexcept { return IsLiteral(); }
+    [[nodiscard]] bool IsThreadStatic() const noexcept;
+    [[nodiscard]] bool HasFieldRva() const noexcept;
     [[nodiscard]] bool IsReadonly() const noexcept;
     [[nodiscard]] bool IsPrivate() const noexcept;
     [[nodiscard]] bool IsPublic() const noexcept;
@@ -83,11 +89,20 @@ public:
         noexcept(!std::is_same_v<std::remove_cvref_t<T>, std::string>) {
         using Decayed = std::decay_t<T>;
         if constexpr (ManagedHandle<Decayed>) {
-            void* const* slot = Ptr<void*>(instance);
-            return Detail::FromRawHandle<Decayed>(slot ? *slot : nullptr);
+            const uint8_t* p = Ptr<uint8_t>(instance);
+            void* rawPtr = nullptr;
+            if (p) std::memcpy(&rawPtr, p, sizeof(void*));
+            return Detail::FromRawHandle<Decayed>(rawPtr);
         } else if constexpr (std::is_same_v<Decayed, std::string>) {
-            Il2CppString* const* slot = Ptr<Il2CppString*>(instance);
-            return Detail::ManagedStringToUtf8(slot ? *slot : nullptr);
+            const uint8_t* p = Ptr<uint8_t>(instance);
+            Il2CppString* rawStr = nullptr;
+            if (p) std::memcpy(&rawStr, p, sizeof(Il2CppString*));
+            return Detail::ManagedStringToUtf8(rawStr);
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
+            const uint8_t* p = Ptr<uint8_t>(instance);
+            void* rawPtr = nullptr;
+            if (p) std::memcpy(&rawPtr, p, sizeof(void*));
+            return reinterpret_cast<T>(rawPtr);
         } else {
             const T* p = Ptr<T>(instance);
             if (!p) return T{};
@@ -97,7 +112,7 @@ public:
         }
     }
 
-    // Instance field write (uses GC write barrier for any pointer or ManagedHandle)
+    // Instance field write (uses GC write barrier for VM object pointers or ManagedHandle)
     template <typename T, typename Obj>
     void Set(const Obj& instance, const T& value) const noexcept {
         if (!raw_ || IsStatic()) return;
@@ -121,7 +136,7 @@ public:
                              std::is_same_v<std::remove_cvref_t<T>, std::string>) {
             Il2CppString* str = Detail::AllocManagedString(value.data(), value.size());
             GcWriteField(obj, reinterpret_cast<void**>(addr), str);
-        } else if constexpr (std::is_pointer_v<Decayed>) {
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
             GcWriteField(obj,
                          reinterpret_cast<void**>(addr),
                          reinterpret_cast<void*>(
@@ -131,51 +146,53 @@ public:
         }
     }
 
-    // Static / literal field read
+    // Static / literal field read (validates static flag & value buffer bounds)
     template <typename T>
     [[nodiscard]] T GetStatic() const
         noexcept(!std::is_same_v<std::remove_cvref_t<T>, std::string>) {
         if (!raw_) return T{};
         using Decayed = std::decay_t<T>;
         if constexpr (ManagedHandle<Decayed>) {
-            void* out = nullptr;
-            Detail::FieldStaticGetRaw(raw_, &out);
-            return Detail::FromRawHandle<Decayed>(out);
+            return Detail::FromRawHandle<Decayed>(Detail::FieldStaticGetRefRaw(raw_));
         } else if constexpr (std::is_same_v<Decayed, std::string>) {
-            Il2CppString* out = nullptr;
-            Detail::FieldStaticGetRaw(raw_, &out);
-            return Detail::ManagedStringToUtf8(out);
+            return Detail::ManagedStringToUtf8(
+                static_cast<Il2CppString*>(Detail::FieldStaticGetRefRaw(raw_)));
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
+            return reinterpret_cast<T>(Detail::FieldStaticGetRefRaw(raw_));
         } else {
             T out{};
-            Detail::FieldStaticGetRaw(raw_, &out);
+            Detail::FieldStaticGetValueRaw(raw_, &out, sizeof(T));
             return out;
         }
     }
 
-    // Static field write
+    // Static field write (passes Il2CppObject* directly for managed references per IL2CPP VM ABI,
+    // and rejects non-static, Literal, HasFieldRVA, or mismatched reference/value writes)
     template <typename T>
     void SetStatic(const T& value) const noexcept {
         if (!raw_) return;
         using Decayed = std::decay_t<T>;
         if constexpr (ManagedHandle<Decayed>) {
-            void* rawVal = Detail::ToRawHandle(value);
-            Detail::FieldStaticSetRaw(raw_, &rawVal);
+            Detail::FieldStaticSetRefRaw(raw_, Detail::ToRawHandle(value));
         } else if constexpr (Detail::IsGcSmartHandleV<Decayed>) {
-            void* rawVal = reinterpret_cast<void*>(value.Get());
-            Detail::FieldStaticSetRaw(raw_, &rawVal);
+            Detail::FieldStaticSetRefRaw(raw_, reinterpret_cast<void*>(value.Get()));
         } else if constexpr (std::is_same_v<Decayed, std::nullptr_t>) {
-            void* rawVal = nullptr;
-            Detail::FieldStaticSetRaw(raw_, &rawVal);
+            Detail::FieldStaticSetRefRaw(raw_, nullptr);
         } else if constexpr (std::is_same_v<Decayed, const char*> || std::is_same_v<Decayed, char*>) {
             const char* cstr = value;
             Il2CppString* rawStr = cstr ? Detail::AllocManagedString(cstr, std::strlen(cstr)) : nullptr;
-            Detail::FieldStaticSetRaw(raw_, &rawStr);
+            Detail::FieldStaticSetRefRaw(raw_, rawStr);
         } else if constexpr (std::is_same_v<std::remove_cvref_t<T>, std::string_view> ||
                              std::is_same_v<std::remove_cvref_t<T>, std::string>) {
             Il2CppString* rawStr = Detail::AllocManagedString(value.data(), value.size());
-            Detail::FieldStaticSetRaw(raw_, &rawStr);
+            Detail::FieldStaticSetRefRaw(raw_, rawStr);
+        } else if constexpr (Detail::IsVmManagedObjectPtrV<Decayed>) {
+            Detail::FieldStaticSetRefRaw(
+                raw_,
+                reinterpret_cast<void*>(
+                    const_cast<std::remove_const_t<std::remove_pointer_t<Decayed>>*>(value)));
         } else {
-            Detail::FieldStaticSetRaw(raw_, &value);
+            Detail::FieldStaticSetValueRaw(raw_, &value, sizeof(T));
         }
     }
 

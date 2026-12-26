@@ -9,22 +9,23 @@
 
 #include "InstructionRelocation/arm/InstructionRelocationARM.h"
 #include "MemoryAllocator/NearMemoryAllocator.h"
-#include "InterceptRouting/RoutingPlugin/RoutingPlugin.h"
+#include "InterceptRouting/RoutingPlugin.h"
 
 using namespace zz::arm;
 
-static CodeMemBuffer *generate_arm_trampoline(addr32_t from, addr32_t to) {
-  TurboAssembler turbo_assembler_((void *)from);
+static Trampoline *generate_arm_trampoline(addr32_t from, addr32_t to) {
+  TurboAssembler turbo_assembler_((void *)(uintptr_t)from);
 #define _ turbo_assembler_.
 
   CodeGen codegen(&turbo_assembler_);
   codegen.LiteralLdrBranch(to);
 
-  return turbo_assembler_.code_buffer()->Copy();
+  auto tramp_block = turbo_assembler_.code_buffer()->dup();
+  return new Trampoline(TRAMPOLINE_ARM, tramp_block);
 }
 
-CodeMemBuffer *generate_thumb_trampoline(addr32_t from, addr32_t to) {
-  ThumbTurboAssembler thumb_turbo_assembler_((void *)from);
+static Trampoline *generate_thumb_trampoline(addr32_t from, addr32_t to) {
+  ThumbTurboAssembler thumb_turbo_assembler_((void *)(uintptr_t)from);
 #undef _
 #define _ thumb_turbo_assembler_.
 
@@ -32,10 +33,11 @@ CodeMemBuffer *generate_thumb_trampoline(addr32_t from, addr32_t to) {
   _ t2_ldr(pc, MemOperand(pc, 0));
   _ EmitAddress(to);
 
-  return thumb_turbo_assembler_.code_buffer()->Copy();
+  auto tramp_block = thumb_turbo_assembler_.code_buffer()->dup();
+  return new Trampoline(TRAMPOLINE_ARM, tramp_block);
 }
 
-CodeMemBuffer *GenerateNormalTrampolineBuffer(addr_t from, addr_t to) {
+Trampoline *GenerateNormalTrampolineBuffer(addr_t from, addr_t to) {
   enum ExecuteState { ARMExecuteState, ThumbExecuteState };
 
   // set instruction running state
@@ -52,11 +54,10 @@ CodeMemBuffer *GenerateNormalTrampolineBuffer(addr_t from, addr_t to) {
     from = from - THUMB_ADDRESS_FLAG;
     return generate_thumb_trampoline(from, to);
   }
-  return NULL;
 }
 
-CodeMemBuffer *GenerateNearTrampolineBuffer(InterceptRouting *routing, addr_t src, addr_t dst) {
-  return NULL;
+Trampoline *GenerateNearTrampolineBuffer(addr_t src, addr_t dst) {
+  return nullptr;
 }
 
 #endif

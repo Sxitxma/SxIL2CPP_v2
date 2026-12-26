@@ -6,12 +6,14 @@
 #include "core/arch/arm/registers-arm.h"
 #include "core/assembler/assembler.h"
 
-#include "MemoryAllocator/CodeBuffer/code_buffer_arm.h"
-
-enum ref_label_type_t { kLdrLiteral };
+#include "MemoryAllocator/CodeMemBuffer.h"
 
 namespace zz {
 namespace arm {
+
+using CodeBuffer = CodeMemBuffer;
+
+enum ref_label_type_t { kLdrLiteral, kThumb1Ldr, kThumb2LiteralLdr };
 
 // ARM design had a 3-stage pipeline (fetch-decode-execute)
 #define ARM_PC_OFFSET 8
@@ -184,21 +186,55 @@ class Assembler : public AssemblerBase {
 private:
   ExecuteState execute_state_;
 
+protected:
+  CodeBuffer *buffer_;
+
 public:
-  Assembler(void *address) : AssemblerBase(address) {
+  Assembler(addr_t address) : AssemblerBase(address) {
     execute_state_ = ARMExecuteState;
-    buffer_ = new CodeBuffer();
+    buffer_ = &code_buffer_;
+  }
+
+  Assembler(void *address) : AssemblerBase((addr_t)address) {
+    execute_state_ = ARMExecuteState;
+    buffer_ = &code_buffer_;
   }
 
   // shared_ptr is better choice
   // but we can't use it at kernelspace
-  Assembler(void *address, CodeBuffer *buffer) : AssemblerBase(address) {
+  Assembler(void *address, CodeBuffer *buffer) : AssemblerBase((addr_t)address) {
     execute_state_ = ARMExecuteState;
-    buffer_ = buffer;
+    buffer_ = buffer ? buffer : &code_buffer_;
   }
 
   void ClearCodeBuffer() {
-    buffer_ = NULL;
+    buffer_ = nullptr;
+  }
+
+  CodeBuffer *code_buffer() {
+    return buffer_;
+  }
+
+  size_t pc_offset() {
+    return buffer_->size();
+  }
+
+  void AppendRelocLabel(RelocDataLabel *label) {
+    data_labels.push_back(label);
+  }
+
+  void bindLabel(PseudoLabel *label) {
+    label->bind_to(buffer_->size());
+    if (label->has_confused_instructions()) {
+      label->link_confused_instructions(buffer_);
+    }
+  }
+
+  void relocDataLabels() {
+    for (auto *data_label : data_labels) {
+      bindLabel(data_label);
+      buffer_->EmitBuffer(data_label->data_, data_label->data_size_);
+    }
   }
 
 public:
@@ -210,8 +246,12 @@ public:
   }
 
   void SetRealizedAddress(void *address) {
-    DCHECK_EQ(0, reinterpret_cast<uint64_t>(address) % 4);
-    AssemblerBase::SetRealizedAddress(address);
+    DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % 4);
+    set_fixed_addr((addr_t)address);
+  }
+
+  void *GetRealizedAddress() {
+    return (void *)fixed_addr;
   }
 
   void EmitARMInst(arm_inst_t instr);
@@ -308,6 +348,9 @@ public:
 
 class TurboAssembler : public Assembler {
 public:
+  TurboAssembler(addr_t address) : Assembler(address) {
+  }
+
   TurboAssembler(void *address) : Assembler(address) {
   }
 
@@ -318,12 +361,12 @@ public:
   }
 
   void Ldr(Register rt, PseudoLabel *label) {
-    if (label->pos()) {
-      int offset = label->pos() - buffer_->buffer_size();
+    if (label->pos) {
+      int offset = label->pos - buffer_->size();
       ldr(rt, MemOperand(pc, offset));
     } else {
       // record this ldr, and fix later.
-      label->link_to(kLdrLiteral, buffer_->buffer_size());
+      label->link_to(kLdrLiteral, buffer_->size());
       ldr(rt, MemOperand(pc, 0));
     }
   }
@@ -333,14 +376,14 @@ public:
     bl(0);
     b(4);
     ldr(pc, MemOperand(pc, -4));
-    buffer_->Emit<int32_t>((uint32_t)(uintptr_t)function.address());
+    buffer_->Emit<int32_t>((uint32_t)(uintptr_t)function.address);
   }
 
   void Move32Immeidate(Register rd, const Operand &x, Condition cond = AL) {
   }
 
   void RelocLabelFixup(stl::unordered_map<off_t, off_t> *relocated_offset_map) {
-    for (auto *data_label : data_labels_) {
+    for (auto *data_label : data_labels) {
       auto val = data_label->data<int32_t>();
       auto iter = relocated_offset_map->find(val);
       if (iter != relocated_offset_map->end()) {

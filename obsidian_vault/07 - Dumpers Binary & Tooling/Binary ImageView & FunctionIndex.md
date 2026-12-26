@@ -37,7 +37,7 @@ platforms:
 
 > [!NOTE]
 > **Opt-In Toggle & 4-Platform Support**
-> - **Header:** `include/SxIL2CPP/Binary/ImageView.hpp` (included by `include.h`)
+> - **Header:** `include/SxIL2CPP/Binary/ImageView.hpp` (included by `binary.h` and `include.h`)
 > - **CMake Target:** `SxIL2CPP_Binary` (enabled when `-DSX_ENABLE_BINARY_ANALYSIS=ON`)
 > - **Toggle:** `SX_ENABLE_BINARY_ANALYSIS` — defaults to **`0`** (`OFF`). When disabled, every method compiles to zero-overhead inline stubs returning empty/default values.
 > - **Windows (`x64`/`x86`):** Parses PE32 / PE32+ section headers (`IMAGE_SECTION_HEADER`) and `x64` `.pdata` (`RUNTIME_FUNCTION` table, batched via `SafeMem::ReadNoFault`).

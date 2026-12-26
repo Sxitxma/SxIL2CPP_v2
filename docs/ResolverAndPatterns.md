@@ -106,8 +106,8 @@ if (res.HasException()) {
 
 | Header & Type | Key APIs | What it does |
 |---|---|---|
-| `API/Field.hpp` ([Sx::Field](features/api/Field.md)) | `Name()`, `GetType()`, `Parent()`, `Offset()`, `IsStatic()`, `IsLiteral()`, `Pattern()`, `Ptr<T>(obj)`, `Ref<T>(obj)`, `Get<T>(obj)`, `Set(obj, val)`, `GetStatic<T>()`, `SetStatic(val)` | Reads/writes instance or static fields; auto-runs GC write barrier for managed refs and UTF-8 strings |
-| `API/Method.hpp` ([Sx::Method](features/api/Method.md)) | `Name()`, `DeclaringClass()`, `ReturnType()`, `ParamCount()`, `ParamType(i)`, `ParamName(i)`, `IsStatic()`, `IsVirtual()`, `VA()`, `RVA()`, `Pattern()`, `Invoke<R>(...)`, `TryRuntimeInvoke<R>(obj, ...)`, `RuntimeInvoke<R>(obj, ...)`, `Inflate(typeArgs)` | Direct native calls (`Invoke`, zero boxing, auto-handles Unity `<2021.2` static dummy `this`) and exception-safe calls (`TryRuntimeInvoke`) |
+| `API/Field.hpp` ([Sx::Field](features/api/Field.md)) | `Name()`, `GetType()`, `Parent()`, `Offset()`, `IsStatic()`, `IsLiteral()`, `IsThreadStatic()`, `HasFieldRva()`, `Pattern()`, `Ptr<T>(obj)`, `Ref<T>(obj)`, `Get<T>(obj)`, `Set(obj, val)`, `GetStatic<T>()`, `SetStatic(val)` | Reads/writes instance or static fields; auto-runs GC write barrier for managed refs and UTF-8 strings |
+| `API/Method.hpp` ([Sx::Method](features/api/Method.md)) | `Name()`, `DeclaringClass()`, `ReturnType()`, `ParamCount()`, `ParamType(i)`, `ParamName(i)`, `IsStatic()`, `IsVirtual()`, `VA()`, `RVA()`, `Pattern()`, `Invoke<R>(...)`, `TryRuntimeInvoke<R>(obj, ...)`, `RuntimeInvoke<R>(obj, ...)`, `Inflate(typeArgs)` | Direct native calls (`Invoke`, zero boxing, supports `ByRef` `T&` args & Unity `<2021.2` static dummy `this`) and exception-safe calls (`TryRuntimeInvoke`) |
 | `API/Property.hpp` ([Sx::Property](features/api/Property.md)) | `Name()`, `Parent()`, `Getter()`, `Setter()`, `Get<T>(obj)`, `Set(obj, val)` | Calls a C# property's `get_*` / `set_*` methods |
 | `API/Event.hpp` ([Sx::Event](features/api/Event.md)) | `Name()`, `GetType()`, `Parent()`, `Adder()`, `Remover()`, `Raiser()`, `Subscribe(obj, del)`, `Unsubscribe(obj, del)` | Subscribes/unsubscribes delegates; pairs with `EventSubscription` ([ManagedTypesAndGC.md](ManagedTypesAndGC.md)) |
 
@@ -218,7 +218,7 @@ for (Enemy e : enemyList) {               // Works directly with Sx::List<Enemy>
 | `Sx::Mirror<Derived, Base>` | `IsInstance()`, `Is<T>()`, `As<T>()`, `Cast(obj)`, `New(callCtor)`, `AsObject()`, `AsBase()`, automatic `TypeMap` support |
 | `SX_MIRROR_CLASS` / `SX_MIRROR_CLASS_RESOLVER` | `ClassBinding()` (`MirrorClass<Derived>`), `StaticClass()` |
 | `SX_MIRROR_FIELD` / `SX_MIRROR_STATIC_FIELD` | `Name()`, `Set_Name(val)`, `Field_Name()` (`MirrorField<T>` / `MirrorStaticField<T>`) |
-| `SX_MIRROR_METHOD` / `SX_MIRROR_STATIC_METHOD` | `Name(...)` (direct call), `Try_Name(...)` (`InvokeResult`), `Method_Name()` (`MirrorMethod<Sig>`); supports C++ overloads |
+| `SX_MIRROR_METHOD` / `SX_MIRROR_STATIC_METHOD` | `Name(...)` (direct call), `Try_Name(...)` (`InvokeResult`), `Method_Name()` (`MirrorMethod<Sig>`); supports C++ overloads and C# `ref`/`out` `ByRef` args |
 | `SX_MIRROR_PROPERTY` / `SX_MIRROR_STATIC_PROPERTY` | `Name()`, `Set_Name(val)`, `Prop_Name()` (`MirrorProperty<T>`) |
 
 - **Must know:** Never add non-static data members to a `Mirror` struct (it must stay `sizeof(void*)`). When `SX_DEBUG_CHECKS == 1`, `MirrorMethod` and `MirrorProperty` check your C++ signature against IL2CPP automatically on first bind.
@@ -252,8 +252,8 @@ void InitBindings() {
 | Type | Key APIs | What it does |
 |---|---|---|
 | `Sx::BoundClass` | Ctors `(asm, ns, cls)` / `(nsOrAsm, cls)` / `(full)` / `(chain)` / `(fn)`, `.Or(...)`, `Raw()`, `Valid()`, `State()`, `Reset()` | Atomic cached `Il2CppClass*` |
-| `Sx::BoundField<T>` | Ctors `(owner, name)` / `(owner, fn)` / `(chain)`, `.Or(...)`, `Offset()`, `IsStatic()`, `Ptr(obj)`, `Get(obj)`, `Set(obj, v)` (GC barrier), `GetStatic()`, `SetStatic(v)` | Atomic cached field offset and typed accessor |
-| `Sx::BoundMethod<Ret(Args...)>` | Ctors `(owner, name, argCount)` / `(owner, fn)` / `(chain)`, `.Or(...)`, `CallDirect(obj, ...)`, `CallDirectStatic(...)`, `CallVirtual(obj, ...)`, `TryInvoke(obj, ...)`, `TryInvokeStatic(...)`, `Invoke(...)`, `InvokeEx(obj, &exc, ...)`, `InvokeStatic(...)` | Dual-path method calls: fast direct/virtual calls or exception-safe managed calls |
+| `Sx::BoundField<T>` | Ctors `(owner, name)` / `(owner, fn)` / `(chain)`, `.Or(...)`, `Offset()`, `IsStatic()`, `Ptr(obj)`, `Get(obj)`, `Set(obj, v)` (GC barrier), `GetStatic()`, `SetStatic(v)` | Atomic cached field offset and typed accessor (rejects `std::string_view` / `char*` at compile time) |
+| `Sx::BoundMethod<Ret(Args...)>` | Ctors `(owner, name, argCount)` / `(owner, fn)` / `(chain)`, `.Or(...)`, `CallDirect(obj, ...)`, `CallDirectStatic(...)`, `CallVirtual(obj, ...)`, `TryInvoke(obj, ...)`, `TryInvokeStatic(...)`, `Invoke(...)`, `InvokeEx(obj, &exc, ...)`, `InvokeStatic(...)` | Dual-path method calls (including `ByRef` `T&` args): fast direct/virtual calls or exception-safe managed calls |
 | `Sx::ResolveChain<PtrT>` | `Then(fn)`, `ThenName(...)`, `ThenField(owner, name)`, `ThenMethod(owner, name, argc)`, `Resolve()` | Reusable ordered list of fallback resolvers |
 | `Sx::BindingSet` & `BindingHealthReport` | `Add(binding, label, [chain,] [ExpectedStatic])`, `ResolveAll()`, `ResetAll()`, `report.AllOk()`, `report.Format()` | Batch-resolves bindings, checks ABI & static flags, lists top-3 closest candidates on failure, and works with `Sx::Profile` ([GettingStarted.md](GettingStarted.md)) |
 

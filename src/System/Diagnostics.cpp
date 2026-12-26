@@ -6,6 +6,7 @@
 #include "../../include/SxIL2CPP/API/Object.hpp"
 #include "../../include/SxIL2CPP/API/Type.hpp"
 #include "../../include/SxIL2CPP/Core/Exports.hpp"
+#include "../../include/SxIL2CPP/Core/GcHandle.hpp"
 #include "../../include/SxIL2CPP/Core/RuntimeLayout.hpp"
 
 #include <cstring>
@@ -72,9 +73,13 @@ std::vector<StackFrameInfo> StackTrace::Capture(bool needFileInfo) {
     Il2CppObject* stObj = ex.il2cpp_object_new(stCls.Raw());
     if (!stObj) return frames;
 
+    const Sx::GcRoot<Il2CppObject> stRoot(stObj);
+    Il2CppObject* liveSt = stRoot.Valid() ? stRoot.Get() : stObj;
+
     // Disambiguate StackTrace..ctor(Boolean) from .ctor(Int32), .ctor(Exception), .ctor(StackFrame)
     Sx::Method ctorBool{};
-    for (const Sx::Method& m : stCls.Methods()) {
+    for (const MethodInfo* rawMethod : stCls.MethodsSpan()) {
+        const Sx::Method m(rawMethod);
         if (m.Name() == ".ctor" && m.ParamCount() == 1 &&
             m.ParamType(0).Kind() == TypeEnum::Boolean) {
             ctorBool = m;
@@ -82,20 +87,23 @@ std::vector<StackFrameInfo> StackTrace::Capture(bool needFileInfo) {
         }
     }
     if (ctorBool.Valid()) {
-        ctorBool.RuntimeInvoke<void>(stObj, needFileInfo);
+        ctorBool.RuntimeInvoke<void>(liveSt, needFileInfo);
     } else {
         const Sx::Method ctor0 = stCls.Method(".ctor", 0);
         if (!ctor0.Valid()) return frames;
-        ctor0.RuntimeInvoke<void>(stObj);
+        ctor0.RuntimeInvoke<void>(liveSt);
     }
 
     const Sx::Method getFrames = stCls.Method("GetFrames", 0);
     if (!getFrames.Valid()) return frames;
 
-    Il2CppObject* arrObj = getFrames.RuntimeInvoke<Il2CppObject*>(stObj);
+    liveSt = stRoot.Valid() ? stRoot.Get() : liveSt;
+    Il2CppObject* arrObj = getFrames.RuntimeInvoke<Il2CppObject*>(liveSt);
     if (!arrObj) return frames;
 
-    const Array<Il2CppObject*> rawFrames(reinterpret_cast<Il2CppArray*>(arrObj));
+    const Sx::GcRoot<Il2CppArray> arrRoot(reinterpret_cast<Il2CppArray*>(arrObj));
+    const Array<Il2CppObject*> rawFrames(
+        arrRoot.Valid() ? arrRoot.Get() : reinterpret_cast<Il2CppArray*>(arrObj));
     const size_t count = rawFrames.Length();
     if (count == 0) return frames;
 

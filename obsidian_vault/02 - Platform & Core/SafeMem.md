@@ -39,8 +39,8 @@ Reverse-engineering tools frequently inspect raw pointers from managed heaps, ob
 > - **Namespace:** `Sx::Platform::SafeMem`
 > - **Toggle:** Always-On
 > - **4-Platform Support:**
->   - **Windows:** `ReadNoFault` → `ReadProcessMemory(GetCurrentProcess(), ...)`; `TryRead`/`SafeCall` → SEH `__try`/`__except`; `IsReadable` → multi-region `VirtualQuery` loop checking `MEM_COMMIT`, no `PAGE_GUARD`/`PAGE_NOACCESS`, and readable protection flags.
->   - **Linux & Android:** `ReadNoFault` → `SYS_process_vm_readv` with automatic **seccomp-safe `pipe()` `copy_from_user` fallback** on `EPERM`/`ENOSYS`; `TryRead`/`SafeCall` → chained TLS `sigaction(SIGSEGV/SIGBUS)` + `sigsetjmp`/`siglongjmp` (up to nesting depth 8; chains non-guarded faults to `libsigchain` / IL2CPP; auto-delegates to `ReadNoFault` under ASan/TSan); `IsReadable` → non-signaling 4 KB page-boundary `ReadNoFault` probes.
+>   - **Windows:** `ReadNoFault` → `ReadProcessMemory(GetCurrentProcess(), ...)`; `TryRead`/`SafeCall` → SEH `__try`/`__except` on MSVC (`_MSC_VER`), or first-chance `AddVectoredExceptionHandler` + non-SEH TLS `setjmp`/`longjmp` fault guard on MinGW-w64 GCC (with accurate `IsInSafeGuard()`); `IsReadable` → multi-region `VirtualQuery` loop checking `MEM_COMMIT`, no `PAGE_GUARD`/`PAGE_NOACCESS`, and readable protection flags.
+>   - **Linux & Android:** `ReadNoFault` → `SYS_process_vm_readv` with automatic **seccomp-safe `pipe()` `copy_from_user` fallback** on `EPERM`/`ENOSYS`; `TryRead`/`SafeCall` → one-time atomic `EnsureSignalHandlersInstalled()` (`0` steady-state syscalls, preserving `CrashGuard`/`Watch` signal chains) + TLS `sigsetjmp`/`siglongjmp` (up to nesting depth 8; chains non-guarded faults to `libsigchain` / IL2CPP; auto-delegates to `ReadNoFault` under ASan/TSan); `IsReadable` → non-signaling 4 KB page-boundary `ReadNoFault` probes.
 >   - **iOS:** `ReadNoFault` → `mach_vm_read_overwrite` (or `vm_read_overwrite`); `TryRead`/`SafeCall` → chained `sigaction` + `sigsetjmp`; `IsReadable` → non-signaling `ReadNoFault` probes.
 
 ---
@@ -86,14 +86,15 @@ template <typename T>
 - **Parameters:** `fn` (plain C function pointer to invoke), `ctx` (opaque user context pointer forwarded to `fn`).
 - **Returns:** `true` if `fn(ctx)` returned normally; `false` if `fn == nullptr` or if a hardware fault occurred inside `fn` (on Windows also traps `EXCEPTION_ILLEGAL_INSTRUCTION`, `EXCEPTION_PRIV_INSTRUCTION`, `EXCEPTION_INT_DIVIDE_BY_ZERO`).
 
-### 4. Multi-Page Readability Probe (`IsReadable`)
+### 4. Active Fault-Guard Query & Multi-Page Readability Probe (`IsInSafeGuard`, `IsReadable`)
 
 ```cpp
+[[nodiscard]] bool IsInSafeGuard() noexcept;
 [[nodiscard]] bool IsReadable(const void* addr, size_t size) noexcept;
 ```
 
-- **Parameters:** `addr` (start of range), `size` (byte length).
-- **Returns:** `true` only if **every memory page** spanned by `[addr, addr + size)` is currently readable (and never triggers `PAGE_GUARD` or `SIGSEGV`).
+- **`IsInSafeGuard()`:** Async-signal-safe and VEH-safe TLS query returning `true` whenever the calling thread is currently executing inside `TryReadBytes`, `TryRead`, or `SafeCall`. Used by `CrashGuard` so intentional probe faults never emit false crash dumps.
+- **`IsReadable(addr, size)`:** Returns `true` only if **every memory page** spanned by `[addr, addr + size)` is currently readable (and never triggers `PAGE_GUARD` or `SIGSEGV`).
 
 ---
 

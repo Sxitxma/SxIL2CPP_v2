@@ -2,7 +2,7 @@
 
 `GlobalMetadataView` scans readable process memory safely to locate IL2CPP's loaded, decrypted `global-metadata.dat` (magic `0xFAB11BAF`, versions `24..31`). Use it to search C# string literals at runtime, feed C# strings into `XRefEngine`, or dump decrypted metadata to disk when the file on disk is encrypted or packed.
 
-- **Include:** `#include "./SxIL2CPP_v2/include.h"`
+- **Include:** `#include "./SxIL2CPP_v2/binary.h"` (or `#include "./SxIL2CPP_v2/include.h"`)
 - **Opt-In Macro:** `#define SX_ENABLE_BINARY_ANALYSIS 1` in `config.h` (default `0`; compiles to zero-cost no-op stubs when off)
 - **Header:** `include/SxIL2CPP/Binary/GlobalMetadata.hpp`
 
